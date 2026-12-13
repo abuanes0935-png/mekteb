@@ -1,0 +1,477 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Award,
+  Bell,
+  BookMarked,
+  BookOpen,
+  CalendarOff,
+  ChartPie,
+  ClipboardList,
+  Clock,
+  Database,
+  ExternalLink,
+  FileText,
+  Globe,
+  Headphones,
+  HeartHandshake,
+  HelpCircle,
+  KeyRound,
+  LayoutDashboard,
+  Library,
+  ListChecks,
+  LogOut,
+  Menu,
+  NotebookPen,
+  Palette,
+  Radio,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  UserCog,
+  Users,
+  UsersRound,
+  Video,
+  Wallet,
+  X,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { AdminSecurityModal } from '../components/AdminSecurityModal.tsx';
+import { E2eeVaultModal } from '../components/E2eeVaultModal.tsx';
+import { PWAInstallButton, PushAlertsButton } from '../components/PWAControls.tsx';
+import { LanguageSwitch, ROLE_ICONS, cn } from '../components/ui.tsx';
+import { CENTER_LOGO_URL } from '../lib/centerAssets.ts';
+import {
+  AppDataProvider,
+  apiFetch,
+  getClientLocalClock,
+  setStoredToken,
+  useAppData,
+  useToast,
+} from '../lib/api.tsx';
+import { E2eeProvider, useE2ee } from '../lib/e2eeContext.tsx';
+import { useFirebase } from '../lib/firebaseProvider.tsx';
+import { useI18n } from '../lib/i18n.tsx';
+import { StudyAudioProvider } from '../lib/studyAudio.tsx';
+import { StudyProvider } from '../lib/studyProgress.tsx';
+import { ROLE_TABS, isAdminOrOwnerRole, isValidRole, perms } from '../shared/roles.ts';
+import type { NavTab, Role, StudentMeetingAssignment } from '../shared/types.ts';
+
+const NAV_CONFIG: Record<NavTab, { segment: string; icon: LucideIcon; label: string }> = {
+  dashboard: { segment: '', icon: LayoutDashboard, label: 'dashboard' },
+  users: { segment: 'users', icon: UserCog, label: 'users' },
+  submissions: { segment: 'submissions', icon: FileText, label: 'submissions' },
+  attendance: { segment: 'attendance', icon: UserCheck, label: 'attendance' },
+  activity: { segment: 'activity', icon: NotebookPen, label: 'activity' },
+  payroll: { segment: 'payroll', icon: Wallet, label: 'payroll' },
+  students: { segment: 'students', icon: Users, label: 'students' },
+  groups: { segment: 'groups', icon: UsersRound, label: 'groups' },
+  courses: { segment: 'courses', icon: BookMarked, label: 'courses' },
+  exams: { segment: 'exams', icon: ListChecks, label: 'exams' },
+  reports: { segment: 'reports', icon: ChartPie, label: 'reports' },
+  leave: { segment: 'leave', icon: CalendarOff, label: 'leave' },
+  followups: { segment: 'followups', icon: HeartHandshake, label: 'followups' },
+  aiCheck: { segment: 'ai-check', icon: Sparkles, label: 'aiCheck' },
+  myExams: { segment: 'my-exams', icon: ClipboardList, label: 'myExams' },
+  notifications: { segment: 'notifications', icon: Bell, label: 'notifications' },
+  meetings: { segment: 'meetings', icon: Video, label: 'meetings' },
+  liveStream: { segment: 'live', icon: Radio, label: 'liveStream' },
+  websiteCms: { segment: 'website', icon: Globe, label: 'websiteCms' },
+  studyHome: { segment: 'study', icon: BookOpen, label: 'studyHome' },
+  studyLibrary: { segment: 'study/library', icon: Library, label: 'studyLibrary' },
+  studyBook: { segment: 'study/book', icon: FileText, label: 'studyBook' },
+  studyAudio: { segment: 'study/audio', icon: Headphones, label: 'studyAudio' },
+  studyQuiz: { segment: 'study/quiz', icon: HelpCircle, label: 'studyQuiz' },
+  studyAdmin: { segment: 'study/manage', icon: Award, label: 'studyAdmin' },
+  studyCertificate: { segment: 'study/certificate', icon: Award, label: 'viewCertificate' },
+  quranStudy: { segment: 'quran', icon: BookOpen, label: 'quranStudy' },
+  nooraniyaStudy: { segment: 'nooraniya', icon: Palette, label: 'nooraniyaStudy' },
+};
+
+interface DueMeetingInfo extends StudentMeetingAssignment {
+  ustaz_name: string;
+  is_due_now: boolean;
+}
+
+function ShellInner({ role }: { role: Role }) {
+  const { t, roleLabel, lang } = useI18n();
+  const { data, loading, error, refresh } = useAppData();
+  const { fingerprint, hasKeyMismatchWithBackup } = useE2ee();
+  const { firebaseUser, syncing, connectGoogle, disconnectGoogle, ensureUserDocs } = useFirebase();
+  const toast = useToast();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [e2eeModalOpen, setE2eeModalOpen] = useState(false);
+  const [adminSecurityOpen, setAdminSecurityOpen] = useState(false);
+  const [dueMeeting, setDueMeeting] = useState<DueMeetingInfo | null>(null);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const RoleIcon = ROLE_ICONS?.[role] ?? ShieldCheck;
+
+  useEffect(() => {
+    if (role !== 'student' || !data) {
+      setDueMeeting(null);
+      return;
+    }
+    let cancelled = false;
+    async function checkSchedule() {
+      try {
+        const { localTime, localDate } = getClientLocalClock();
+        const res = await apiFetch<{
+          assignment: DueMeetingInfo | null;
+          linkJustDispatched: boolean;
+        }>(
+          `/api/meetings/my-schedule?localTime=${encodeURIComponent(localTime)}&localDate=${encodeURIComponent(localDate)}`,
+          { role: 'student' }
+        );
+        if (cancelled) return;
+        if (res.assignment?.is_due_now) {
+          setDueMeeting(res.assignment);
+        } else {
+          setDueMeeting(null);
+        }
+        if (res.linkJustDispatched && res.assignment) {
+          toast.success(t('linkAutoSentNote', { time: res.assignment.scheduled_time }));
+          refresh();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }
+    checkSchedule();
+    const timer = window.setInterval(checkSchedule, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [role, data, toast, t, refresh]);
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        {t('appName')}…
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return <Navigate to={`/login/${role}`} replace />;
+  }
+
+  const unreadCount = (data.notifications ?? []).filter((n) => !n.is_read).length;
+  const unreadMessages = data.counts?.messages ?? 0;
+  const totalAlertBadge = unreadCount + unreadMessages;
+  const reviewCount = data.counts?.review ?? 0;
+
+  async function handleConnectCloud() {
+    try {
+      const user = await connectGoogle();
+      await ensureUserDocs(user, role, data?.user.id);
+      toast.success(t('cloudDbConnected'));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('popup-closed-by-user')) toast.error(msg);
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST', role });
+    } catch {
+      // ignore
+    }
+    try {
+      if (firebaseUser) await disconnectGoogle();
+    } catch {
+      // ignore
+    }
+    setStoredToken(null);
+    navigate(`/login/${role}`, { replace: true });
+  }
+
+  const navContent = (
+    <nav className="space-y-1">
+      {(ROLE_TABS?.[role] ?? []).map((tab) => {
+        const cfg = NAV_CONFIG?.[tab];
+        if (!cfg) return null;
+        const targetPath = cfg.segment ? `/app/${role}/${cfg.segment}` : `/app/${role}`;
+        const active =
+          tab === 'dashboard' || tab === 'studyHome'
+            ? location.pathname === targetPath || location.pathname === `${targetPath}/`
+            : location.pathname.startsWith(targetPath);
+        const Icon = cfg.icon;
+        return (
+          <Link
+            key={tab}
+            to={targetPath}
+            onClick={() => setDrawerOpen(false)}
+            className={cn(
+              'flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors',
+              active
+                ? 'bg-sidebar-primary font-semibold text-sidebar-primary-foreground'
+                : 'text-sidebar-foreground/85 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+            )}
+          >
+            <Icon className="size-4 shrink-0" />
+            <span className="flex-1 truncate">{t(cfg.label)}</span>
+            {tab === 'notifications' && totalAlertBadge > 0 && (
+              <span className="rounded bg-gold px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-gold-foreground">
+                {totalAlertBadge}
+              </span>
+            )}
+            {tab === 'submissions' && reviewCount > 0 && (
+              <span className="rounded bg-gold px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-gold-foreground">
+                {reviewCount}
+              </span>
+            )}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+
+  const sidebarBody = (
+    <div className="flex h-full flex-col gap-6 bg-sidebar bg-pattern p-4 text-sidebar-foreground">
+      <div className="flex items-center gap-3 px-1 pt-1">
+        <img
+          src={CENTER_LOGO_URL}
+          alt={t('appName')}
+          referrerPolicy="no-referrer"
+          className="size-12 shrink-0 rounded-xl bg-white p-1 object-contain shadow-soft ring-2 ring-gold/50"
+        />
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-1.5 font-display text-base font-semibold leading-tight truncate">
+            <RoleIcon className="size-3.5 shrink-0 text-gold" />
+            <span className="truncate">{roleLabel(role)}</span>
+          </p>
+          <p className="truncate text-xs opacity-70">{t('appName')}</p>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto">{navContent}</div>
+
+      <div className="space-y-3 border-t border-sidebar-border pt-4">
+        <p className="truncate px-1 text-xs opacity-80">
+          {data.user?.full_name || (data.user?.is_exclusive_admin ? roleLabel(role) : data.user?.email) || ''}
+        </p>
+        {firebaseUser ? (
+          <div className="flex items-center gap-2 rounded-lg bg-sidebar-accent/70 px-3 py-1.5 text-xs text-sidebar-foreground">
+            <Database className="size-3.5 shrink-0 text-gold" />
+            <span className="truncate">{syncing ? t('cloudDbSyncing') : t('cloudDbConnected')}</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={handleConnectCloud}
+            className="flex w-full items-center gap-2 rounded-lg border border-sidebar-border px-3 py-1.5 text-xs text-sidebar-foreground/90 transition-colors hover:bg-sidebar-accent"
+          >
+            <Database className="size-3.5 shrink-0 text-gold" />
+            <span className="truncate">{t('connectCloudDb')}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setE2eeModalOpen(true)}
+          className="flex w-full items-center justify-between gap-2 rounded-lg border border-sidebar-border px-3 py-1.5 text-xs text-sidebar-foreground/90 transition-colors hover:bg-sidebar-accent"
+        >
+          <span className="flex items-center gap-2 truncate">
+            <ShieldCheck className="size-3.5 shrink-0 text-gold" />
+            <span className="truncate">{t('e2eeSecurity')}</span>
+          </span>
+          <span className="shrink-0 font-mono text-[10px] opacity-75">
+            {hasKeyMismatchWithBackup ? '!' : fingerprint.slice(0, 9)}
+          </span>
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <PushAlertsButton tone="dark" compact role={role} />
+          <PWAInstallButton tone="dark" compact />
+          <LanguageSwitch tone="dark" />
+        </div>
+        {isAdminOrOwnerRole(role) ? (
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerOpen(false);
+              setAdminSecurityOpen(true);
+            }}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
+          >
+            <KeyRound className="size-4 text-gold" />
+            <span className="truncate">{t('adminSecurityCenter')}</span>
+          </button>
+        ) : (
+          <Link
+            to={`/reset-password?role=${role}`}
+            onClick={() => setDrawerOpen(false)}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
+          >
+            <KeyRound className="size-4" />
+            {t('newPassword')}
+          </Link>
+        )}
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
+        >
+          <LogOut className="size-4" />
+          {t('signOut')}
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen md:grid md:grid-cols-[256px_1fr]">
+      <aside className="sticky top-0 hidden h-screen md:block">{sidebarBody}</aside>
+
+      <div className="flex items-center justify-between gap-2 border-b border-sidebar-border bg-sidebar px-4 py-3 text-sidebar-foreground md:hidden">
+        <span className="flex items-center gap-2 font-display font-semibold">
+          <RoleIcon className="size-4" />
+          {roleLabel(role)}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <PushAlertsButton tone="dark" compact role={role} />
+          <PWAInstallButton tone="dark" compact />
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Menu"
+            className="rounded-lg p-1.5 hover:bg-sidebar-accent"
+          >
+            <Menu className="size-5" />
+          </button>
+        </div>
+      </div>
+
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 md:hidden">
+          <div
+            className="absolute inset-0 bg-foreground/40"
+            onClick={() => setDrawerOpen(false)}
+          />
+          <div className="absolute inset-y-0 left-0 w-72">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label="Close"
+              className="absolute right-3 top-3 z-10 rounded-lg p-1 text-sidebar-foreground hover:bg-sidebar-accent"
+            >
+              <X className="size-5" />
+            </button>
+            {sidebarBody}
+          </div>
+        </div>
+      )}
+
+      <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">
+        <div className="mx-auto max-w-6xl">
+          {data.liveStream?.is_live &&
+            !location.pathname.endsWith('/live') &&
+            (perms.manageLiveStream(role) ||
+              (location.pathname !== `/app/${role}` && location.pathname !== `/app/${role}/`)) &&
+            (Boolean(data.liveHostActive) ||
+              Boolean(data.liveStream.embed_url) ||
+              perms.manageLiveStream(role)) && (
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/35 bg-rose-500/5 px-5 py-3.5 shadow-soft">
+                <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white ${
+                      data.liveHostActive || data.liveStream.embed_url ? 'bg-rose-600' : 'bg-amber-600'
+                    }`}
+                  >
+                    <Radio
+                      className={`size-3 ${data.liveHostActive || data.liveStream.embed_url ? 'animate-pulse' : ''}`}
+                    />
+                    {data.liveHostActive || data.liveStream.embed_url
+                      ? t('liveNowBadge')
+                      : t('waitingForHostCamera')}
+                  </span>
+                  <span className="truncate text-sm font-semibold text-foreground">
+                    {lang === 'en' ? data.liveStream.title_en : data.liveStream.title_am}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    to={`/app/${role}/live`}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                  >
+                    <Radio className="size-3.5" />
+                    {!data.liveHostActive && !data.liveStream.embed_url && perms.manageLiveStream(role)
+                      ? t('openLiveStudioToBroadcast')
+                      : t('watchOnPlatform')}
+                  </Link>
+                  {perms.manageLiveStream(role) && data.liveStream.url && (
+                    <a
+                      href={data.liveStream.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
+                    >
+                      <ExternalLink className="size-3.5" />
+                      StreamYard
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          {role === 'student' && dueMeeting && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-primary/40 bg-primary/10 px-5 py-4 shadow-soft">
+              <div className="space-y-1">
+                <p className="flex items-center gap-2 text-sm font-semibold text-primary">
+                  <Video className="size-4" />
+                  {t('liveMeetingReady')}
+                </p>
+                <p className="text-sm text-foreground">
+                  <span className="font-semibold">{dueMeeting.ustaz_name}</span>
+                  {' · '}
+                  <span className="inline-flex items-center gap-1 font-mono text-xs">
+                    <Clock className="size-3" />
+                    {dueMeeting.scheduled_time} – {dueMeeting.end_time}
+                  </span>
+                </p>
+              </div>
+              <a
+                href={dueMeeting.meeting_link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-soft transition-opacity hover:opacity-95"
+              >
+                <ExternalLink className="size-4" />
+                {t('joinMeetingNow')}
+              </a>
+            </div>
+          )}
+          <Outlet />
+          <E2eeVaultModal open={e2eeModalOpen} onClose={() => setE2eeModalOpen(false)} />
+          {isAdminOrOwnerRole(role) && data.user?.id && (
+            <AdminSecurityModal
+              open={adminSecurityOpen}
+              onClose={() => setAdminSecurityOpen(false)}
+              role={role}
+              userId={data.user.id}
+              publicAppUrl={data.publicAppUrl}
+            />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export function AppShell() {
+  const { role } = useParams<{ role: string }>();
+  if (!isValidRole(role)) {
+    return <Navigate to="/" replace />;
+  }
+  return (
+    <AppDataProvider role={role}>
+      <E2eeProvider role={role}>
+        <StudyProvider>
+          <StudyAudioProvider>
+            <ShellInner role={role} />
+          </StudyAudioProvider>
+        </StudyProvider>
+      </E2eeProvider>
+    </AppDataProvider>
+  );
+}

@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+:root {
+  --radius: 0.875rem;
+  --background: #f4f7fc;
+  --foreground: #0f1d36;
+  --card: #ffffff;
+  --card-foreground: #0f1d36;
+  --popover: #ffffff;
+  --popover-foreground: #0f1d36;
+  --primary: #1e355e;
+  --primary-foreground: #ffffff;
+  --primary-deep: #142342;
+  --secondary: #eaeff8;
+  --secondary-foreground: #142342;
+  --muted: #e8eef7;
+  --muted-foreground: #3a4b6c;
+  --accent: #f7f1de;
+  --accent-foreground: #7a5404;
+  --gold: #9a6d08;
+  --gold-foreground: #0f1d36;
+  --success: #0f766e;
+  --success-foreground: #ffffff;
+  --warning: #b45309;
+  --warning-foreground: #ffffff;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: rgba(30, 53, 94, 0.16);
+  --input: rgba(30, 53, 94, 0.24);
+  --ring: #c89b26;
+  --sidebar: #1a2b4d;
+  --sidebar-foreground: #f4f7fc;
+  --sidebar-primary: #e5be53;
+  --sidebar-primary-foreground: #0f1d36;
+  --sidebar-accent: #243b68;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: rgba(240, 206, 104, 0.22);
+  --gradient-hero: radial-gradient(circle at 82% 18%, rgba(240, 206, 104, 0.22) 0%, rgba(240, 206, 104, 0) 48%), linear-gradient(135deg, #172747 0%, #1f3764 52%, #28467e 100%);
+  --gradient-gold: linear-gradient(125deg, #d4af37 0%, #f0ce68 52%, #c99e28 100%);
+  --shadow-soft: 0 2px 8px rgba(15, 29, 54, 0.06), 0 12px 26px -14px rgba(15, 29, 54, 0.11);
+  --shadow-lift: 0 18px 38px -16px rgba(15, 29, 54, 0.2), 0 0 0 1px rgba(201, 152, 34, 0.24);
+  --pattern-geo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23d4af37' stroke-opacity='0.14' stroke-width='0.9'%3E%3Cpath d='M32 4l7.5 19.5L59 31l-19.5 7.5L32 58l-7.5-19.5L5 31l19.5-7.5z'/%3E%3Crect x='18' y='18' width='28' height='28' transform='rotate(45 32 32)'/%3E%3Ccircle cx='32' cy='32' r='4'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+@theme {
+  --font-display: "Cormorant Garamond", "Noto Serif Ethiopic", "Fraunces", "Noto Sans Arabic", Georgia, serif;
+  --font-sans: "Outfit", "Noto Sans Ethiopic", "Noto Sans Arabic", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-gold: var(--gold);
+  --color-gold-foreground: var(--gold-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--background);
+    background-image: radial-gradient(circle at 12% 0%, rgba(212, 175, 55, 0.08) 0%, transparent 42%),
+      radial-gradient(circle at 88% 12%, rgba(35, 59, 107, 0.06) 0%, transparent 45%);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  html[dir="rtl"] body,
+  html[dir="rtl"] h1,
+  html[dir="rtl"] h2,
+  html[dir="rtl"] h3,
+  html[dir="rtl"] .font-display {
+    font-family: "Noto Sans Arabic", "Amiri", "Outfit", system-ui, sans-serif;
+  }
+}
+
+.bg-pattern,
+.pattern-star {
+  background-image: var(--pattern-geo);
+  background-size: 64px 64px;
+}
+
+.bg-hero,
+.bg-hero.bg-pattern {
+  background-color: #172747;
+  background-image: var(--pattern-geo), var(--gradient-hero);
+  background-size: 64px 64px, cover;
+}
+
+.luxury-card {
+  background: linear-gradient(170deg, #ffffff 0%, #fafbfd 100%);
+  border: 1px solid rgba(184, 138, 30, 0.28);
+  box-shadow: var(--shadow-soft);
+}
+
+.luxury-card:hover {
+  border-color: rgba(201, 152, 34, 0.56);
+  box-shadow: var(--shadow-lift);
+}
+
+.gold-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, rgba(184, 138, 30, 0.45) 50%, transparent 100%);
+}
+
+.font-arabic {
+  font-family: "Amiri", "Noto Sans Arabic", "Noto Serif Ethiopic", serif;
+}
+
+.bg-gold-gradient {
+  background-image: var(--gradient-gold);
+}
+
+.shadow-soft {
+  box-shadow: var(--shadow-soft);
+}
+
+.shadow-lift {
+  box-shadow: var(--shadow-lift);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-rise {
+  animation: rise 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise {
+    animation: none;
+  }
+}

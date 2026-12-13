@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="am">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1A2B4D" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Al-Falah" />
+    <title>Al-Falah Center | አል-ፈላህ የቁርዓን እና የኢስላማዊ እውቀት ማዕከል</title>
+    <meta
+      name="description"
+      content="Learn Quran, Safinat al-Naja Fiqh in Amharic & Arabic, watch live Islamic classes, ask the AI Fiqh Assistant, and register online at Al-Falah Center."
+    />
+    <meta
+      name="keywords"
+      content="Al-Falah Center, Al-Falah Academy, አል-ፈላህ, الفلاح, Safinat al-Naja, ሰፊነቱ አነ-ነጃ, ሰፊና ኪታብ, Shafi Fiqh Amharic, Quran Online Ethiopia, Islamic AI Assistant, የቁርዓን ትምህርት"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Al-Falah Quran &amp; Islamic Knowledge Center" />
+    <meta property="og:locale" content="am_ET" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:title" content="Al-Falah Center | አል-ፈላህ የቁርዓን እና የኢስላማዊ እውቀት ማዕከል" />
+    <meta
+      property="og:description"
+      content="Interactive Safinat al-Naja Kitab with Arabic Matn, Amharic phonetics & explanation, audio lessons, AI Fiqh Helper, and live classes."
+    />
+    <meta property="og:image" content="/assets/aistudio/alfalah-logo.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Al-Falah Center | አል-ፈላህ የቁርዓን እና የኢስላማዊ እውቀት ማዕከል" />
+    <meta
+      name="twitter:description"
+      content="Study Safinat al-Naja Fiqh in Amharic & Arabic, listen to audio lessons, watch live classes, and ask our AI Fiqh Assistant."
+    />
+    <meta name="twitter:image" content="/assets/aistudio/alfalah-logo.png" />
+    <script id="alfewz-jsonld" type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "EducationalOrganization",
+            "name": "Al-Falah Center",
+            "alternateName": "አል-ፈላህ የቁርዓን እና የኢስላማዊ እውቀት ማዕከል",
+            "description": "Bilingual Amharic and Arabic Islamic academy teaching Quran, Tajweed, and Safinat al-Naja Shafi'i Fiqh online with live classes, audio lessons, and AI study assistance.",
+            "inLanguage": ["am", "ar", "en"]
+          },
+          {
+            "@type": "Book",
+            "name": "Safinat al-Naja (ሰፊነቱ አነ-ነጃ)",
+            "inLanguage": ["ar", "am"],
+            "genre": "Islamic Jurisprudence (Fiqh)",
+            "description": "Complete 10-chapter Safinat al-Naja Kitab with Arabic Matn, Amharic phonetic reading, translation, Fiqh explanation, audio lessons, and interactive quiz."
+          }
+        ]
+      }
+    </script>
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Cormorant+Garamond:wght@500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Ethiopic:wght@400;500;600;700&family=Noto+Serif+Ethiopic:wght@500;600;700&family=Outfit:wght@400;500;600;700&display=swap"
+    />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Cormorant+Garamond:wght@500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Ethiopic:wght@400;500;600;700&family=Noto+Serif+Ethiopic:wght@500;600;700&family=Outfit:wght@400;500;600;700&display=swap"
+      />
+    </noscript>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      (function () {
+        if (typeof window === 'undefined') return;
+        function recoverFromStaleCache(msg) {
+          if (!msg) return;
+          var isStale =
+            msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('Loading chunk') !== -1 ||
+            msg.indexOf("Cannot read properties of undefined (reading 'admin')") !== -1 ||
+            msg.indexOf("Cannot read properties of undefined (reading 'student')") !== -1;
+          if (!isStale) return;
+          try {
+            if (window.sessionStorage.getItem('alfewz_cache_heal')) return;
+            window.sessionStorage.setItem('alfewz_cache_heal', '1');
+          } catch (e) {}
+          var tasks = [];
+          if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+            tasks.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (r) { return r.unregister(); }));
+              })
+            );
+          }
+          if ('caches' in window && caches.keys) {
+            tasks.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+              })
+            );
+          }
+          Promise.all(tasks).finally(function () {
+            window.location.reload();
+          });
+        }
+        window.addEventListener('error', function (e) {
+          recoverFromStaleCache((e && e.message) || '');
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+          var r = e && e.reason;
+          recoverFromStaleCache(typeof r === 'string' ? r : (r && r.message) || '');
+        });
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

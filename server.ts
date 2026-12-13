@@ -1,0 +1,9778 @@
+import 'dotenv/config';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  analyzeStudentNotes,
+  askSafinatAssistant,
+  generateNooraniyaTileSpeech,
+  generateQuranCoachSpeech,
+  generateStudyCallSpeech,
+  getCoachPresetClip,
+  hasGeminiApiKey,
+  isNooraniyaTileCached,
+  parseNooraniyaTimingMode,
+  prioritizeFollowupCases,
+  startLiveTranscriptionSession,
+  verifyNooraniyaRecitationAudio,
+  verifyQuranRecitationAudio,
+  warmInitialNooraniyaLessonsOnIdle,
+  type CoachPresetKind,
+  type CoachVoiceId,
+  type LiveTranscriptionHandle,
+  type NooraniyaTimingMode,
+  type NooraniyaVoiceId,
+} from './server/ai.ts';
+import { QURAN_RECITERS, getQuranMeta, getQuranPage } from './server/quranService.ts';
+import {
+  EXCLUSIVE_ADMIN_EMAIL,
+  generateAdminRecoveryCode,
+  generateAdminTransferCode,
+  hasAnyRecoveryKey,
+  hashRecoveryKey,
+  isExclusiveAdminEmail,
+  isRecoveryKeyConfigured,
+  normalizeTransferCode,
+  verifyAnyAdminRecoveryKey,
+  verifyRecoveryKeyHash,
+} from './server/adminConfig.ts';
+import {
+  dispatchPushForNotification,
+  ensureVapidConfig,
+  filterSubscriptionsByAudience,
+  isValidPushEndpoint,
+  sendWebPushToTargets,
+  type PushBroadcastAudience,
+} from './server/pushService.ts';
+import {
+  loadDb,
+  makeId,
+  pushNotification,
+  sanitizeAccount,
+  saveDb,
+  setOnPushNotificationHook,
+  type PushSubscriptionRecord,
+} from './server/store.ts';
+import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
+import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
+import {
+  buildPublicPortalUrl,
+  normalizeOrigin,
+  resolvePublicPortalOrigin,
+  toPublicOrigin,
+} from './src/shared/publicUrl.ts';
+import {
+  isAdminOrOwnerRole,
+  isValidRole,
+  perms,
+  submissionTarget,
+} from './src/shared/roles.ts';
+import type {
+  AccountRecord,
+  BlogPost,
+  CenterComment,
+  CenterMediaItem,
+  CenterPresetImageKey,
+  CenterProfile,
+  Course,
+  E2eeEncryptedBackup,
+  E2eeEnvelope,
+  E2eePublicKeyRecord,
+  Exam,
+  LearnerStudyEvent,
+  LeaveReason,
+  PayrollAdjustment,
+  PayrollRunLine,
+  QuranBookmark,
+  QuranStudentSchedule,
+  Role,
+  StaffAttendanceRecord,
+  StaffAttendanceStatus,
+  StaffMessage,
+  Student,
+  StudentGroup,
+  StudentLoginLinkRecord,
+  StudentMeetingAssignment,
+  StudentSrsProgress,
+  StudyContentReviewItem,
+  StudyEventType,
+  StudyExamAttempt,
+  StudyExamPayment,
+  Submission,
+  UstazSlot,
+} from './src/shared/types.ts';
+
+interface AuthedRequest extends Request {
+  authUser?: AccountRecord;
+  activeRole?: Role;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): { ok: boolean; needsRehash: boolean } {
+  if (!password || !stored) return { ok: false, needsRehash: false };
+  if (stored.startsWith('scrypt:')) {
+    const parts = stored.split(':');
+    if (parts.length !== 3) return { ok: false, needsRehash: false };
+    const [, salt, hashHex] = parts;
+    try {
+      const expected = Buffer.from(hashHex, 'hex');
+      const actual = crypto.scryptSync(password, salt, 64);
+      if (expected.length !== actual.length) return { ok: false, needsRehash: false };
+      return { ok: crypto.timingSafeEqual(expected, actual), needsRehash: false };
+    } catch {
+      return { ok: false, needsRehash: false };
+    }
+  }
+  // Legacy seed password comparison (auto-migrated to scrypt on first successful sign-in)
+  const a = Buffer.from(password, 'utf8');
+  const b = Buffer.from(stored, 'utf8');
+  if (a.length !== b.length) return { ok: false, needsRehash: false };
+  const ok = crypto.timingSafeEqual(a, b);
+  return { ok, needsRehash: ok };
+}
+
+const SESSION_SIGNING_SECRET =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function passwordVersionTag(storedPassword: string): string {
+  return crypto.createHash('sha256').update(storedPassword || '', 'utf8').digest('hex').slice(0, 12);
+}
+
+function issueSessionToken(user: AccountRecord, role: Role): string {
+  const now = Date.now();
+  const payload = {
+    uid: user.id,
+    role,
+    pv: passwordVersionTag(user.password),
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+    jti: crypto.randomBytes(8).toString('hex'),
+  };
+  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(b64).digest('base64url');
+  return `v2.${b64}.${sig}`;
+}
+
+function registerSession(db: ReturnType<typeof loadDb>, account: AccountRecord, role: Role): string {
+  const now = Date.now();
+  for (const [k, s] of Object.entries(db.sessions)) {
+    const createdMs = Date.parse(s.createdAt);
+    if (!Number.isFinite(createdMs) || now - createdMs > SESSION_TTL_MS) {
+      delete db.sessions[k];
+    }
+  }
+  const sameRoleEntries = Object.entries(db.sessions)
+    .filter(([, s]) => s.userId === account.id && s.role === role)
+    .sort((a, b) => (a[1].createdAt < b[1].createdAt ? -1 : 1));
+  while (sameRoleEntries.length >= 8) {
+    const oldest = sameRoleEntries.shift();
+    if (oldest) delete db.sessions[oldest[0]];
+  }
+  const token = issueSessionToken(account, role);
+  db.sessions[token] = { userId: account.id, role, createdAt: new Date(now).toISOString() };
+  return token;
+}
+
+function resolveSessionFromToken(
+  db: ReturnType<typeof loadDb>,
+  token: string | null | undefined
+): { user: AccountRecord; role?: Role; issuedAtMs: number } | null {
+  if (!token) return null;
+  const sess = db.sessions[token];
+  if (sess) {
+    const user = db.accounts.find((a) => a.id === sess.userId && a.is_active);
+    if (!user) return null;
+    const createdMs = Date.parse(sess.createdAt);
+    if (!Number.isFinite(createdMs) || Date.now() - createdMs > SESSION_TTL_MS) {
+      delete db.sessions[token];
+      return null;
+    }
+    if (user.sessions_revoked_before && createdMs < user.sessions_revoked_before) {
+      delete db.sessions[token];
+      return null;
+    }
+    return { user, role: sess.role, issuedAtMs: createdMs };
+  }
+  if (!token.startsWith('v2.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, b64, sig] = parts;
+  if (!b64 || !sig) return null;
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_SIGNING_SECRET)
+      .update(b64)
+      .digest('base64url');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    const actualBuf = Buffer.from(sig, 'utf8');
+    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8')) as {
+      uid?: string;
+      role?: Role;
+      pv?: string;
+      iat?: number;
+      exp?: number;
+    };
+    if (!payload.uid || typeof payload.exp !== 'number' || typeof payload.iat !== 'number') {
+      return null;
+    }
+    if (Date.now() > payload.exp) return null;
+    const user = db.accounts.find((a) => a.id === payload.uid && a.is_active);
+    if (!user) return null;
+    if (payload.pv !== passwordVersionTag(user.password)) return null;
+    if (user.sessions_revoked_before && payload.iat < user.sessions_revoked_before) return null;
+    db.sessions[token] = {
+      userId: user.id,
+      role: payload.role,
+      createdAt: new Date(payload.iat).toISOString(),
+    };
+    return { user, role: payload.role, issuedAtMs: payload.iat };
+  } catch {
+    return null;
+  }
+}
+
+function hashStudentLinkToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+const studentLinkAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkStudentLinkRateLimit(ipKey: string): boolean {
+  const now = Date.now();
+  if (studentLinkAttempts.size > 1000) {
+    for (const [k, v] of studentLinkAttempts.entries()) {
+      if (now > v.resetAt) studentLinkAttempts.delete(k);
+    }
+  }
+  const entry = studentLinkAttempts.get(ipKey);
+  if (!entry || now > entry.resetAt) {
+    studentLinkAttempts.set(ipKey, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 25) return false;
+  entry.count += 1;
+  return true;
+}
+
+function revokeUserLinksAndSessions(
+  db: ReturnType<typeof loadDb>,
+  opts: { studentId?: string | null; userId?: string | null; allRoles?: boolean }
+): void {
+  for (const link of db.studentLoginLinks) {
+    if (
+      (opts.studentId && link.student_id === opts.studentId) ||
+      (opts.userId && link.user_id === opts.userId)
+    ) {
+      link.revoked = true;
+    }
+  }
+  if (opts.userId) {
+    for (const [tok, sess] of Object.entries(db.sessions)) {
+      if (sess.userId === opts.userId && (opts.allRoles || sess.role === 'student')) {
+        delete db.sessions[tok];
+      }
+    }
+  }
+}
+
+function revokeStudentLinksAndSessions(
+  db: ReturnType<typeof loadDb>,
+  opts: { studentId?: string | null; userId?: string | null }
+): void {
+  revokeUserLinksAndSessions(db, opts);
+}
+
+function verifyPortableLoginLinkToken(rawToken: string): {
+  jti: string;
+  uid: string;
+  sid: string | null;
+  role: Role;
+  iat: number;
+  exp: number;
+} | null {
+  if (!rawToken.startsWith('pl1.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const [, b64, sig] = parts;
+  if (!b64 || !sig) return null;
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_SIGNING_SECRET)
+      .update(`pl1:${b64}`)
+      .digest('base64url');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    const actualBuf = Buffer.from(sig, 'utf8');
+    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8')) as {
+      jti?: string;
+      uid?: string;
+      sid?: string | null;
+      role?: string;
+      iat?: number;
+      exp?: number;
+    };
+    if (
+      !payload.jti ||
+      !payload.uid ||
+      !isValidRole(payload.role) ||
+      typeof payload.iat !== 'number' ||
+      typeof payload.exp !== 'number'
+    ) {
+      return null;
+    }
+    return {
+      jti: payload.jti,
+      uid: payload.uid,
+      sid: payload.sid ?? null,
+      role: payload.role,
+      iat: payload.iat,
+      exp: payload.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function issuePortalLoginLinkRecord(
+  db: ReturnType<typeof loadDb>,
+  opts: { studentId: string | null; userId: string; targetRole: Role; createdBy: string }
+): { loginPath: string; expiresAt: string; role: Role } {
+  const activeForUser = db.studentLoginLinks.filter(
+    (l) => l.user_id === opts.userId && !l.revoked && Date.parse(l.expires_at) > Date.now()
+  );
+  if (activeForUser.length >= 5) {
+    activeForUser.sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+    for (let i = 0; i <= activeForUser.length - 5; i++) {
+      activeForUser[i].revoked = true;
+    }
+  }
+  const linkId = makeId('slink');
+  const now = Date.now();
+  const expiresAtMs = now + 30 * 24 * 60 * 60 * 1000;
+  const expiresAt = new Date(expiresAtMs).toISOString();
+  const payloadObj = {
+    jti: linkId,
+    uid: opts.userId,
+    sid: opts.studentId,
+    role: opts.targetRole,
+    iat: now,
+    exp: expiresAtMs,
+  };
+  const b64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(`pl1:${b64}`)
+    .digest('base64url');
+  const rawToken = `pl1.${b64}.${sig}`;
+  const record: StudentLoginLinkRecord = {
+    id: linkId,
+    token_hash: hashStudentLinkToken(rawToken),
+    student_id: opts.studentId,
+    user_id: opts.userId,
+    target_role: opts.targetRole,
+    created_by: opts.createdBy,
+    created_at: new Date(now).toISOString(),
+    expires_at: expiresAt,
+    last_used_at: null,
+    use_count: 0,
+    revoked: false,
+  };
+  db.studentLoginLinks.unshift(record);
+  if (db.studentLoginLinks.length > 1000) {
+    db.studentLoginLinks = db.studentLoginLinks.filter(
+      (l) => !l.revoked && Date.parse(l.expires_at) > now
+    );
+  }
+  return {
+    loginPath: `/login/${opts.targetRole}?token=${encodeURIComponent(rawToken)}`,
+    expiresAt,
+    role: opts.targetRole,
+  };
+}
+
+function issueStudentLoginLinkRecord(
+  db: ReturnType<typeof loadDb>,
+  opts: { studentId: string | null; userId: string; createdBy: string }
+): { loginPath: string; expiresAt: string } {
+  const issued = issuePortalLoginLinkRecord(db, { ...opts, targetRole: 'student' });
+  return { loginPath: issued.loginPath, expiresAt: issued.expiresAt };
+}
+
+function getRequestOrigin(req?: Request): string {
+  if (!req) return '';
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim();
+  const host = forwardedHost || String(req.headers.host || '').trim();
+  if (!host) return '';
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim();
+  const proto = forwardedProto || (host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : 'https');
+  return normalizeOrigin(`${proto}://${host}`);
+}
+
+function getServerPublicAppUrl(db: ReturnType<typeof loadDb>, req?: Request): string {
+  const envPublic = process.env.PUBLIC_APP_URL || process.env.SHARED_APP_URL || '';
+  const envApp = process.env.APP_URL || '';
+  const reqOrigin = getRequestOrigin(req);
+  return resolvePublicPortalOrigin({
+    configuredPortalUrl: db.centerProfile?.portal_base_url,
+    envPublicUrl: envPublic,
+    serverPublicUrl: envApp,
+    currentOrigin: reqOrigin,
+  });
+}
+
+type ServerFirebaseConfig = {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+};
+
+function isValidFirebaseApiKey(v: string): boolean {
+  return /^AIza[0-9A-Za-z_-]{20,}$/.test(v);
+}
+
+function isRealFirebaseEnv(v: string): boolean {
+  return Boolean(v) && !/^(MY_|YOUR_|REPLACE_|CHANGE_|PLACEHOLDER)/i.test(v);
+}
+
+function readFileFirebaseConfig(): ServerFirebaseConfig {
+  const cfgPath = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(import.meta.dirname, 'firebase-applet-config.json'),
+  ].find((p) => fs.existsSync(p));
+  if (!cfgPath) return {};
+  try {
+    return JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as ServerFirebaseConfig;
+  } catch {
+    return {};
+  }
+}
+
+let warnedIncompleteFirebaseOverride = false;
+
+function getServerFirebaseConfigOverride(): Partial<ServerFirebaseConfig> | null {
+  const fileCfg = readFileFirebaseConfig();
+  const rawApiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
+  const apiKey = isValidFirebaseApiKey(rawApiKey) ? rawApiKey : '';
+  const rawProjectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  const rawValidProjectId = isRealFirebaseEnv(rawProjectId) ? rawProjectId : '';
+  const isForeignProjectOverride =
+    Boolean(rawValidProjectId) && Boolean(fileCfg.projectId) && rawValidProjectId !== fileCfg.projectId;
+  if (isForeignProjectOverride && !apiKey) {
+    if (!warnedIncompleteFirebaseOverride) {
+      warnedIncompleteFirebaseOverride = true;
+      console.warn(
+        '[firebase-auth] Ignoring incomplete custom FIREBASE_PROJECT_ID override because a valid FIREBASE_API_KEY was not provided.'
+      );
+    }
+    return null;
+  }
+  const projectId = rawValidProjectId;
+  const explicitAuthDomain = (
+    process.env.FIREBASE_AUTH_DOMAIN ||
+    process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+    ''
+  ).trim();
+  const authDomain = isRealFirebaseEnv(explicitAuthDomain)
+    ? explicitAuthDomain
+    : projectId
+    ? `${projectId}.firebaseapp.com`
+    : '';
+  const rawStorageBucket = (process.env.FIREBASE_STORAGE_BUCKET || process.env.VITE_FIREBASE_STORAGE_BUCKET || '').trim();
+  const storageBucket = isRealFirebaseEnv(rawStorageBucket) ? rawStorageBucket : '';
+  const rawMessagingSenderId = (
+    process.env.FIREBASE_MESSAGING_SENDER_ID ||
+    process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+    ''
+  ).trim();
+  const messagingSenderId = isRealFirebaseEnv(rawMessagingSenderId) ? rawMessagingSenderId : '';
+  const rawAppId = (process.env.FIREBASE_APP_ID || process.env.VITE_FIREBASE_APP_ID || '').trim();
+  const appId = isRealFirebaseEnv(rawAppId) ? rawAppId : '';
+  const rawFirestoreDatabaseId = (
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    ''
+  ).trim();
+  const firestoreDatabaseId = isRealFirebaseEnv(rawFirestoreDatabaseId) ? rawFirestoreDatabaseId : '';
+  const override: Partial<ServerFirebaseConfig> = {
+    ...(apiKey ? { apiKey } : {}),
+    ...(authDomain ? { authDomain } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(storageBucket ? { storageBucket } : {}),
+    ...(messagingSenderId ? { messagingSenderId } : {}),
+    ...(appId ? { appId } : {}),
+    ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
+  };
+  return Object.keys(override).length > 0 ? override : null;
+}
+
+function getServerFirebaseConfig(): ServerFirebaseConfig {
+  const fileCfg = readFileFirebaseConfig();
+  const override = getServerFirebaseConfigOverride();
+  return override ? { ...fileCfg, ...override } : fileCfg;
+}
+
+function injectFirebaseRuntimeOverride(html: string): string {
+  const override = getServerFirebaseConfigOverride();
+  if (!override) return html;
+  const serialized = JSON.stringify(override).replace(/</g, '\\u003c');
+  const scriptTag = `<script>window.__ALFEWZ_FIREBASE_CONFIG__=${serialized};</script>`;
+  return html.includes('</head>') ? html.replace('</head>', `${scriptTag}</head>`) : `${scriptTag}${html}`;
+}
+
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const FIREBASE_JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+let cachedFirebaseCerts: Record<string, string> | null = null;
+let cachedFirebaseCertsExpiresAt = 0;
+let cachedFirebaseJwks: Array<Record<string, unknown>> | null = null;
+let cachedFirebaseJwksExpiresAt = 0;
+
+async function fetchFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string> | null> {
+  const now = Date.now();
+  if (!forceRefresh && cachedFirebaseCerts && now < cachedFirebaseCertsExpiresAt) {
+    return cachedFirebaseCerts;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) return cachedFirebaseCerts;
+  const certs = (await res.json()) as Record<string, string>;
+  const cc = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch ? Math.max(60, Math.min(86_400, Number(maxAgeMatch[1]))) : 3600;
+  cachedFirebaseCerts = certs;
+  cachedFirebaseCertsExpiresAt = now + ttlSec * 1000;
+  return certs;
+}
+
+async function fetchFirebasePublicJwks(
+  forceRefresh = false
+): Promise<Array<Record<string, unknown>> | null> {
+  const now = Date.now();
+  if (!forceRefresh && cachedFirebaseJwks && now < cachedFirebaseJwksExpiresAt) {
+    return cachedFirebaseJwks;
+  }
+  const res = await fetch(FIREBASE_JWKS_URL, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) return cachedFirebaseJwks;
+  const data = (await res.json()) as { keys?: Array<Record<string, unknown>> };
+  if (!Array.isArray(data.keys) || data.keys.length === 0) return cachedFirebaseJwks;
+  const cc = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch ? Math.max(60, Math.min(86_400, Number(maxAgeMatch[1]))) : 3600;
+  cachedFirebaseJwks = data.keys;
+  cachedFirebaseJwksExpiresAt = now + ttlSec * 1000;
+  return data.keys;
+}
+
+async function resolveFirebaseVerifyKey(kid: string): Promise<{
+  key: crypto.KeyObject | null;
+  unavailable: boolean;
+}> {
+  let anySourceSucceeded = false;
+  try {
+    let certs = await fetchFirebasePublicCerts(false);
+    if (certs && Object.keys(certs).length > 0) {
+      anySourceSucceeded = true;
+      if (!certs[kid]) {
+        certs = await fetchFirebasePublicCerts(true);
+      }
+      if (certs?.[kid]) {
+        return { key: new crypto.X509Certificate(certs[kid]).publicKey, unavailable: false };
+      }
+    }
+  } catch {
+    // fallback to JWK endpoint below
+  }
+
+  try {
+    let jwks = await fetchFirebasePublicJwks(false);
+    if (jwks && jwks.length > 0) {
+      anySourceSucceeded = true;
+      let match = jwks.find((k) => k.kid === kid);
+      if (!match) {
+        jwks = await fetchFirebasePublicJwks(true);
+        match = jwks?.find((k) => k.kid === kid);
+      }
+      if (match) {
+        return {
+          key: crypto.createPublicKey({ key: match as crypto.JsonWebKey, format: 'jwk' }),
+          unavailable: false,
+        };
+      }
+    }
+  } catch {
+    // ignore and report availability below
+  }
+
+  return { key: null, unavailable: !anySourceSucceeded };
+}
+
+function decodeJwtPart(b64Url: string): Record<string, unknown> | null {
+  try {
+    const padLen = (4 - (b64Url.length % 4)) % 4;
+    const b64 = b64Url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen);
+    return JSON.parse(Buffer.from(b64, 'base64').toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+type VerifiedFirebaseUser = {
+  email: string;
+  emailVerified: boolean;
+  displayName?: string;
+  localId?: string;
+};
+
+type FirebaseVerifyFailureCode =
+  | 'MALFORMED_TOKEN'
+  | 'INVALID_ALG'
+  | 'PROJECT_NOT_CONFIGURED'
+  | 'CERTS_UNAVAILABLE'
+  | 'UNKNOWN_KID'
+  | 'INVALID_SIGNATURE'
+  | 'PROJECT_MISMATCH'
+  | 'ISSUER_MISMATCH'
+  | 'INVALID_SUB'
+  | 'TOKEN_EXPIRED'
+  | 'TOKEN_IAT_FUTURE'
+  | 'EMAIL_UNVERIFIED'
+  | 'LOOKUP_FAILED';
+
+type FirebaseVerifyResult =
+  | { ok: true; user: VerifiedFirebaseUser }
+  | { ok: false; code: FirebaseVerifyFailureCode; tokenAud?: string; serverProjectId?: string };
+
+async function verifyFirebaseIdTokenDetailed(idToken: string): Promise<FirebaseVerifyResult> {
+  const cfg = getServerFirebaseConfig();
+  const cleanToken = idToken.trim();
+  const parts = cleanToken.split('.');
+  if (parts.length !== 3) return { ok: false, code: 'MALFORMED_TOKEN' };
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeJwtPart(headerB64);
+  const payload = decodeJwtPart(payloadB64);
+  if (!header || !payload) {
+    return { ok: false, code: 'MALFORMED_TOKEN' };
+  }
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || header.kid.length === 0) {
+    return { ok: false, code: 'INVALID_ALG' };
+  }
+
+  let certLookupUnavailable = false;
+  if (cfg.projectId) {
+    const resolvedKey = await resolveFirebaseVerifyKey(header.kid);
+    if (resolvedKey.unavailable) {
+      certLookupUnavailable = true;
+    } else if (!resolvedKey.key) {
+      return { ok: false, code: 'UNKNOWN_KID' };
+    } else {
+      const verifier = crypto.createVerify('RSA-SHA256');
+      verifier.update(`${headerB64}.${payloadB64}`);
+      verifier.end();
+      const padLen = (4 - (sigB64.length % 4)) % 4;
+      const sigBuf = Buffer.from(
+        sigB64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen),
+        'base64'
+      );
+      const sigValid = verifier.verify(resolvedKey.key, sigBuf);
+      if (!sigValid) {
+        return { ok: false, code: 'INVALID_SIGNATURE' };
+      }
+
+      const tokenAud = typeof payload.aud === 'string' ? payload.aud : '';
+      const expectedIss = `https://securetoken.google.com/${cfg.projectId}`;
+      if (tokenAud !== cfg.projectId) {
+        return {
+          ok: false,
+          code: 'PROJECT_MISMATCH',
+          tokenAud,
+          serverProjectId: cfg.projectId,
+        };
+      }
+      if (payload.iss !== expectedIss) {
+        return {
+          ok: false,
+          code: 'ISSUER_MISMATCH',
+          tokenAud,
+          serverProjectId: cfg.projectId,
+        };
+      }
+
+      const sub = typeof payload.sub === 'string' ? payload.sub : '';
+      if (sub.length === 0 || sub.length > 128) {
+        return { ok: false, code: 'INVALID_SUB' };
+      }
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const exp = typeof payload.exp === 'number' ? payload.exp : 0;
+      const iat = typeof payload.iat === 'number' ? payload.iat : 0;
+      if (exp <= nowSec - 120) {
+        return { ok: false, code: 'TOKEN_EXPIRED' };
+      }
+      if (iat > nowSec + 600) {
+        return { ok: false, code: 'TOKEN_IAT_FUTURE' };
+      }
+
+      const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+      if (!email || payload.email_verified !== true) {
+        return { ok: false, code: 'EMAIL_UNVERIFIED' };
+      }
+
+      return {
+        ok: true,
+        user: {
+          email,
+          emailVerified: true,
+          displayName: typeof payload.name === 'string' ? payload.name : undefined,
+          localId: sub,
+        },
+      };
+    }
+  } else {
+    certLookupUnavailable = true;
+  }
+
+  if (!certLookupUnavailable || !cfg.apiKey || !isValidFirebaseApiKey(cfg.apiKey)) {
+    return { ok: false, code: cfg.projectId ? 'CERTS_UNAVAILABLE' : 'PROJECT_NOT_CONFIGURED' };
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (cfg.authDomain) {
+    headers.Referer = `https://${cfg.authDomain}/`;
+  }
+  const lookupRes = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ idToken: cleanToken }),
+      signal: AbortSignal.timeout(5000),
+    }
+  );
+  if (!lookupRes.ok) {
+    return { ok: false, code: 'LOOKUP_FAILED' };
+  }
+  const lookupData = (await lookupRes.json()) as {
+    users?: Array<{ email?: string; emailVerified?: boolean; displayName?: string; localId?: string }>;
+  };
+  const fbUser = lookupData.users?.[0];
+  if (!fbUser?.email) return { ok: false, code: 'LOOKUP_FAILED' };
+  if (!fbUser.emailVerified) return { ok: false, code: 'EMAIL_UNVERIFIED' };
+  return {
+    ok: true,
+    user: {
+      email: fbUser.email.trim().toLowerCase(),
+      emailVerified: true,
+      displayName: fbUser.displayName,
+      localId: fbUser.localId,
+    },
+  };
+}
+
+function getToken(req: Request): string | null {
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith('Bearer ')) return auth.slice(7).trim();
+  return null;
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const token = getToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Not signed in' });
+    return;
+  }
+  const db = loadDb();
+  const resolved = resolveSessionFromToken(db, token);
+  if (!resolved) {
+    res.status(401).json({ error: 'Session expired' });
+    return;
+  }
+  const user = resolved.user;
+  const requestedRole = (req.headers['x-active-role'] as string | undefined) || (req.query.role as string | undefined);
+  if (isValidRole(requestedRole)) {
+    if (!user.roles.includes(requestedRole)) {
+      res.status(403).json({ error: 'Role access denied' });
+      return;
+    }
+    if (isAdminOrOwnerRole(requestedRole) && !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    req.activeRole = requestedRole;
+  } else {
+    const fallbackRole =
+      (resolved.role && user.roles.includes(resolved.role) ? resolved.role : undefined) ??
+      user.roles.find((r) => !isAdminOrOwnerRole(r) || isExclusiveAdminEmail(user.email)) ??
+      user.roles[0];
+    if (isAdminOrOwnerRole(fallbackRole) && !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    req.activeRole = fallbackRole;
+  }
+  req.authUser = user;
+  next();
+}
+
+function getEffectiveSalary(db: ReturnType<typeof loadDb>, userId: string, upToMonth: string): number {
+  const cutoff = `${upToMonth}-31`;
+  const candidates = db.salaries
+    .filter((s) => s.user_id === userId && s.effective_from <= cutoff)
+    .sort((a, b) => (a.effective_from < b.effective_from ? 1 : -1));
+  return candidates[0]?.monthly_salary ?? 0;
+}
+
+function getScopedNotifications(db: ReturnType<typeof loadDb>, user: AccountRecord, role: Role) {
+  return db.notifications
+    .filter((n) => n.user_id === user.id || (!n.user_id && (!n.target_role || n.target_role === role)))
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+    .slice(0, 200);
+}
+
+function getScopedMessages(db: ReturnType<typeof loadDb>, user: AccountRecord, role: Role): StaffMessage[] {
+  return db.staffMessages
+    .filter((m) => m.target_role === role || m.sender_id === user.id || (role === 'owner' && m.target_role === 'admin'))
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+    .slice(0, 200);
+}
+
+function parseMinutesHHMM(hhmm: string): number | null {
+  if (!/^\d{2}:\d{2}$/.test(hhmm)) return null;
+  const [h, m] = hhmm.split(':').map(Number);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function isValidMeetingUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isLiveStreamManager(role?: Role | null): boolean {
+  return role === 'admin' || role === 'owner' || role === 'media_officer';
+}
+
+function hasActiveLiveManagerSession(db: ReturnType<typeof loadDb>): boolean {
+  return Object.values(db.sessions).some((s) => isLiveStreamManager(s.role));
+}
+
+function sanitizeLiveStreamForRole(db: ReturnType<typeof loadDb>, role: Role) {
+  if (db.liveStream.is_live || isLiveStreamManager(role)) {
+    return db.liveStream;
+  }
+  return {
+    title_en: db.liveStream.title_en,
+    title_am: db.liveStream.title_am,
+    url: '',
+    embed_url: '',
+    is_live: false,
+    updated_at: db.liveStream.updated_at,
+  };
+}
+
+function activateLiveStreamForManager(db: ReturnType<typeof loadDb>, account: AccountRecord, role: Role): void {
+  if (!isLiveStreamManager(role)) return;
+  const wasLive = db.liveStream.is_live;
+  db.liveStream.is_live = true;
+  db.liveStream.updated_by = account.id;
+  db.liveStream.updated_at = new Date().toISOString();
+  if (!wasLive) {
+    pushNotification(db, {
+      target_role: null,
+      title_en: `Live stream started: ${db.liveStream.title_en}`,
+      title_am: `ቀጥታ ስርጭት ተጀምሯል፦ ${db.liveStream.title_am}`,
+      link: '/live',
+    });
+  }
+}
+
+interface LiveSignalMsg {
+  id: string;
+  fromId: string;
+  fromUserId?: string;
+  fromName: string;
+  fromPubKey?: JsonWebKey;
+  type:
+    | 'viewer-join'
+    | 'offer'
+    | 'answer'
+    | 'ice'
+    | 'viewer-leave'
+    | 'host-stopped'
+    | 'stage-offer'
+    | 'stage-answer'
+    | 'stage-ice'
+    | 'stage-stop';
+  payload?: unknown;
+  ts: number;
+}
+
+interface LiveAnnotationStroke {
+  id: string;
+  color: string;
+  width: number;
+  points: Array<{ x: number; y: number }>;
+}
+
+interface LivePollState {
+  id: string;
+  question: string;
+  options: Array<{ id: string; text: string }>;
+  votesByUser: Record<string, string>;
+  isOpen: boolean;
+  createdAt: string;
+}
+
+const liveBroadcast = {
+  active: false,
+  sessionId: '',
+  hostUserId: '',
+  hostName: '',
+  hostPubKey: null as JsonWebKey | null,
+  hostFingerprint: '',
+  mode: 'camera' as 'camera' | 'screen' | 'audio',
+  quality: 'hd' as 'sd' | 'hd' | 'fhd',
+  hostMicMuted: false,
+  startedAt: 0,
+  hostHeartbeat: 0,
+};
+
+const liveRelay = {
+  sessionId: '',
+  mimeType: '',
+  epoch: 0,
+  needKeyframe: false,
+  lastResetAt: 0,
+  initChunk: null as Buffer | null,
+  chunks: [] as Array<{ seq: number; data: Buffer; ts: number }>,
+};
+
+const liveUniversalRelay = {
+  sessionId: '',
+  frameSeq: 0,
+  frameB64: '',
+  frameMime: 'image/jpeg',
+  frameTs: 0,
+  audioSeq: 0,
+  audioChunks: [] as Array<{ seq: number; sampleRate: number; b64: string; ts: number }>,
+  requestedUntil: 0,
+};
+
+function clearLiveRelay(): void {
+  liveRelay.sessionId = '';
+  liveRelay.mimeType = '';
+  liveRelay.epoch = 0;
+  liveRelay.needKeyframe = false;
+  liveRelay.lastResetAt = 0;
+  liveRelay.initChunk = null;
+  liveRelay.chunks = [];
+  liveUniversalRelay.sessionId = '';
+  liveUniversalRelay.frameSeq = 0;
+  liveUniversalRelay.frameB64 = '';
+  liveUniversalRelay.frameMime = 'image/jpeg';
+  liveUniversalRelay.frameTs = 0;
+  liveUniversalRelay.audioSeq = 0;
+  liveUniversalRelay.audioChunks = [];
+  liveUniversalRelay.requestedUntil = 0;
+}
+
+const liveViewers = new Map<
+  string,
+  { id: string; userId: string; name: string; role: Role; lastSeen: number }
+>();
+const liveSignals = new Map<string, LiveSignalMsg[]>();
+const liveAnnotations: LiveAnnotationStroke[] = [];
+let liveAnnotationRev = 0;
+let liveActivePoll: LivePollState | null = null;
+const liveMutedUserIds = new Set<string>();
+let liveMuteAllViewers = false;
+let liveAllowAllStage = false;
+const liveStageAllowedUserIds = new Set<string>();
+const liveStageDeniedUserIds = new Set<string>();
+
+interface LiveCaptionEntry {
+  id: string;
+  text: string;
+  ts: number;
+}
+
+const ALLOWED_CAPTION_LANGS = new Set(['auto', 'am-ET', 'ar-SA', 'en-US']);
+
+const liveCaptions = {
+  active: false,
+  sessionId: '',
+  language: 'auto',
+  interimText: '',
+  entries: [] as LiveCaptionEntry[],
+  engine: null as 'gemini' | 'browser' | null,
+  session: null as LiveTranscriptionHandle | null,
+  sessionPromise: null as Promise<LiveTranscriptionHandle | null> | null,
+  lastFinalAt: 0,
+};
+
+function normalizeCaptionLang(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return ALLOWED_CAPTION_LANGS.has(s) ? s : 'auto';
+}
+
+function serializeLiveCaptions() {
+  return {
+    active: liveCaptions.active,
+    language: liveCaptions.language,
+    interimText: liveCaptions.interimText,
+    entries: liveCaptions.entries.slice(-80),
+    engine: liveCaptions.engine,
+  };
+}
+
+function isViewerStageAllowed(userId: string): boolean {
+  if (liveMuteAllViewers || liveMutedUserIds.has(userId) || liveStageDeniedUserIds.has(userId)) {
+    return false;
+  }
+  return liveAllowAllStage || liveStageAllowedUserIds.has(userId);
+}
+
+function serializeLivePoll(poll: LivePollState | null, userId: string) {
+  if (!poll) return null;
+  const voteCounts: Record<string, number> = {};
+  for (const opt of poll.options) voteCounts[opt.id] = 0;
+  for (const v of Object.values(poll.votesByUser)) {
+    if (v in voteCounts) voteCounts[v] += 1;
+  }
+  const totalVotes = Object.values(voteCounts).reduce((sum, n) => sum + n, 0);
+  return {
+    id: poll.id,
+    question: poll.question,
+    isOpen: poll.isOpen,
+    createdAt: poll.createdAt,
+    totalVotes,
+    myVote: poll.votesByUser[userId] ?? null,
+    options: poll.options.map((o) => ({
+      id: o.id,
+      text: o.text,
+      votes: voteCounts[o.id] ?? 0,
+    })),
+  };
+}
+
+function getUniqueViewerRoster() {
+  const byUser = new Map<
+    string,
+    { userId: string; name: string; role: Role; muted: boolean; stageAllowed: boolean }
+  >();
+  for (const v of liveViewers.values()) {
+    byUser.set(v.userId, {
+      userId: v.userId,
+      name: v.name,
+      role: v.role,
+      muted: liveMuteAllViewers || liveMutedUserIds.has(v.userId),
+      stageAllowed: isViewerStageAllowed(v.userId),
+    });
+  }
+  const viewers = [...byUser.values()];
+  return { count: viewers.length, viewers };
+}
+
+function isValidEcPublicJwk(raw: unknown): raw is JsonWebKey {
+  if (!raw || typeof raw !== 'object') return false;
+  const k = raw as Record<string, unknown>;
+  return (
+    k.kty === 'EC' &&
+    k.crv === 'P-256' &&
+    typeof k.x === 'string' &&
+    k.x.length >= 20 &&
+    k.x.length <= 120 &&
+    typeof k.y === 'string' &&
+    k.y.length >= 20 &&
+    k.y.length <= 120 &&
+    !('d' in k)
+  );
+}
+
+function sanitizeEcPublicJwk(k: JsonWebKey): JsonWebKey {
+  return {
+    kty: 'EC',
+    crv: 'P-256',
+    x: k.x,
+    y: k.y,
+    ext: true,
+  };
+}
+
+function isValidE2eeEnvelope(raw: unknown): raw is E2eeEnvelope {
+  if (!raw || typeof raw !== 'object') return false;
+  const e = raw as Record<string, unknown>;
+  if (e.v !== 1 || !isValidEcPublicJwk(e.ephemPub)) return false;
+  if (typeof e.iv !== 'string' || e.iv.length < 8 || e.iv.length > 64) return false;
+  if (typeof e.ciphertext !== 'string' || e.ciphertext.length < 8 || e.ciphertext.length > 48000) return false;
+  if (!e.envelopes || typeof e.envelopes !== 'object') return false;
+  const entries = Object.entries(e.envelopes as Record<string, unknown>);
+  if (entries.length === 0 || entries.length > 100) return false;
+  for (const [uid, box] of entries) {
+    if (!uid || !box || typeof box !== 'object') return false;
+    const b = box as Record<string, unknown>;
+    if (typeof b.iv !== 'string' || b.iv.length < 8 || b.iv.length > 64) return false;
+    if (typeof b.wrappedKey !== 'string' || b.wrappedKey.length < 16 || b.wrappedKey.length > 512) return false;
+  }
+  return true;
+}
+
+function computeJwkFingerprint(pub: JsonWebKey): string {
+  const canonical = JSON.stringify({ crv: pub.crv, kty: pub.kty, x: pub.x, y: pub.y });
+  const hex = crypto.createHash('sha256').update(canonical).digest('hex').toUpperCase();
+  return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
+}
+
+interface WsLiveClient {
+  ws: WebSocket;
+  peerId: string;
+  userId: string;
+  name: string;
+  role: Role;
+  isHost: boolean;
+  isPublic: boolean;
+  avSubscribed: boolean;
+  lastRelayEpoch: number;
+}
+
+const wsLiveClients = new Map<WebSocket, WsLiveClient>();
+const wsLiveByPeerId = new Map<string, Set<WebSocket>>();
+
+function sendWsJson(ws: WebSocket, data: unknown): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify(data));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function broadcastToLiveViewers(data: unknown, opts?: { avOnly?: boolean }): void {
+  for (const client of wsLiveClients.values()) {
+    if (client.isHost) continue;
+    if (opts?.avOnly && !client.avSubscribed) continue;
+    sendWsJson(client.ws, data);
+  }
+}
+
+function broadcastLivePollState(): void {
+  for (const client of wsLiveClients.values()) {
+    sendWsJson(client.ws, {
+      type: 'poll-state',
+      activePoll: serializeLivePoll(liveActivePoll, client.userId),
+    });
+  }
+}
+
+function broadcastLiveCaptions(): void {
+  const payload = {
+    type: 'caption-state',
+    captions: serializeLiveCaptions(),
+  };
+  for (const client of wsLiveClients.values()) {
+    sendWsJson(client.ws, payload);
+  }
+}
+
+function notifyHostCaptionError(code: string, message: string): void {
+  const hostSockets = wsLiveByPeerId.get('host');
+  if (!hostSockets) return;
+  for (const sock of hostSockets) {
+    sendWsJson(sock, { type: 'caption-error', code, message });
+  }
+}
+
+function appendCaptionFinalText(raw: string): void {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  liveCaptions.interimText = '';
+  if (!text) return;
+  const now = Date.now();
+  const prev = liveCaptions.entries[liveCaptions.entries.length - 1];
+  const prevEndsSentence = prev ? /[.!?።؟\n]$/.test(prev.text) : true;
+  if (
+    prev &&
+    now - liveCaptions.lastFinalAt <= 4500 &&
+    !prevEndsSentence &&
+    prev.text.length + 1 + text.length <= 160
+  ) {
+    prev.text = `${prev.text} ${text}`;
+    prev.ts = now;
+  } else {
+    liveCaptions.entries.push({
+      id: makeId('cap'),
+      text: text.slice(0, 400),
+      ts: now,
+    });
+    if (liveCaptions.entries.length > 80) {
+      liveCaptions.entries.splice(0, liveCaptions.entries.length - 80);
+    }
+  }
+  liveCaptions.lastFinalAt = now;
+}
+
+function closeLiveCaptionAiSession(): void {
+  const cur = liveCaptions.session;
+  liveCaptions.session = null;
+  liveCaptions.sessionPromise = null;
+  if (cur) {
+    try {
+      cur.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function stopLiveCaptionSession(keepEntries = true): void {
+  closeLiveCaptionAiSession();
+  liveCaptions.active = false;
+  liveCaptions.interimText = '';
+  liveCaptions.engine = null;
+  if (!keepEntries) {
+    liveCaptions.entries = [];
+    liveCaptions.lastFinalAt = 0;
+  }
+  broadcastLiveCaptions();
+}
+
+async function ensureLiveCaptionSession(language: string): Promise<LiveTranscriptionHandle | null> {
+  const cleanLang = normalizeCaptionLang(language);
+  if (liveCaptions.session && liveCaptions.language === cleanLang) {
+    return liveCaptions.session;
+  }
+  if (liveCaptions.session && liveCaptions.language !== cleanLang) {
+    closeLiveCaptionAiSession();
+  }
+  liveCaptions.language = cleanLang;
+  if (!hasGeminiApiKey()) {
+    notifyHostCaptionError('AI_CREDITS', 'GEMINI_API_KEY is not configured');
+    return null;
+  }
+  if (liveCaptions.sessionPromise) {
+    return liveCaptions.sessionPromise;
+  }
+  const targetLang = cleanLang;
+  const targetSessionId = liveBroadcast.sessionId;
+  const promise = startLiveTranscriptionSession({
+    languageCode: targetLang === 'auto' ? '' : targetLang,
+    onInterim: (text) => {
+      if (!liveCaptions.active || liveBroadcast.sessionId !== targetSessionId) return;
+      liveCaptions.interimText = text.replace(/\s+/g, ' ').trim().slice(0, 260);
+      broadcastLiveCaptions();
+    },
+    onFinal: (text) => {
+      if (!liveCaptions.active || liveBroadcast.sessionId !== targetSessionId) return;
+      appendCaptionFinalText(text);
+      broadcastLiveCaptions();
+    },
+    onError: (err) => {
+      closeLiveCaptionAiSession();
+      notifyHostCaptionError(err.code || 'CAPTION_FAILED', err.message || 'Live transcription error');
+    },
+    onClose: () => {
+      liveCaptions.session = null;
+      liveCaptions.sessionPromise = null;
+    },
+  })
+    .then((handle) => {
+      liveCaptions.sessionPromise = null;
+      if (!liveCaptions.active || !liveBroadcast.active || liveBroadcast.sessionId !== targetSessionId) {
+        handle.close();
+        return null;
+      }
+      liveCaptions.session = handle;
+      liveCaptions.engine = 'gemini';
+      return handle;
+    })
+    .catch((err: unknown) => {
+      liveCaptions.sessionPromise = null;
+      const e = err as Error & { code?: string };
+      notifyHostCaptionError(e?.code || 'CAPTION_FAILED', e?.message || 'Could not start live transcription');
+      return null;
+    });
+  liveCaptions.sessionPromise = promise;
+  return promise;
+}
+
+function notifyHostAvDemand(): void {
+  const hostSockets = wsLiveByPeerId.get('host');
+  if (!hostSockets) return;
+  for (const sock of hostSockets) {
+    sendWsJson(sock, { type: 'av-demand', requested: true });
+  }
+}
+
+function pushRelayChunkToWsViewers(sessionId: string, seq: number, chunkBuf: Buffer): void {
+  const chunkB64 = chunkBuf.toString('base64');
+  const initB64 = liveRelay.initChunk ? liveRelay.initChunk.toString('base64') : '';
+  for (const client of wsLiveClients.values()) {
+    if (client.isHost) continue;
+    const needsInit = seq === 0 || client.lastRelayEpoch !== liveRelay.epoch;
+    if (needsInit && !initB64) continue;
+    client.lastRelayEpoch = liveRelay.epoch;
+    sendWsJson(client.ws, {
+      type: 'relay-chunk',
+      sessionId,
+      epoch: liveRelay.epoch,
+      mimeType: liveRelay.mimeType,
+      seq,
+      ...(needsInit ? { initB64 } : {}),
+      ...(seq > 0 ? { b64: chunkB64 } : {}),
+    });
+  }
+}
+
+function enqueueLiveSignal(toId: string, msg: Omit<LiveSignalMsg, 'id' | 'ts'>): void {
+  const full: LiveSignalMsg = {
+    ...msg,
+    id: makeId('sig'),
+    ts: Date.now(),
+  };
+  const targetSockets = wsLiveByPeerId.get(toId);
+  let deliveredOverWs = 0;
+  if (targetSockets && targetSockets.size > 0) {
+    for (const sock of targetSockets) {
+      if (sendWsJson(sock, { type: 'signal', signal: full })) {
+        deliveredOverWs += 1;
+      }
+    }
+  }
+  if (deliveredOverWs > 0) {
+    return;
+  }
+  const list = liveSignals.get(toId) ?? [];
+  list.push(full);
+  if (list.length > 200) list.splice(0, list.length - 200);
+  liveSignals.set(toId, list);
+}
+
+function stopNativeBroadcast(): void {
+  if (liveBroadcast.active) {
+    for (const viewerId of liveViewers.keys()) {
+      enqueueLiveSignal(viewerId, {
+        fromId: 'host',
+        fromName: liveBroadcast.hostName || 'Admin',
+        type: 'host-stopped',
+      });
+    }
+  }
+  broadcastToLiveViewers({ type: 'host-state', hostActive: false, sessionId: '' });
+  liveBroadcast.active = false;
+  liveBroadcast.sessionId = '';
+  liveBroadcast.hostUserId = '';
+  liveBroadcast.hostPubKey = null;
+  liveBroadcast.hostFingerprint = '';
+  liveBroadcast.hostMicMuted = false;
+  liveSignals.delete('host');
+  clearLiveRelay();
+  stopLiveCaptionSession(true);
+  liveAnnotations.length = 0;
+  liveAnnotationRev += 1;
+  liveAllowAllStage = false;
+  liveStageAllowedUserIds.clear();
+  liveStageDeniedUserIds.clear();
+}
+
+function pruneLiveBroadcastState(): void {
+  const now = Date.now();
+  for (const [vid, v] of liveViewers.entries()) {
+    if (now - v.lastSeen > 45_000) {
+      liveViewers.delete(vid);
+      liveSignals.delete(vid);
+      if (liveBroadcast.active) {
+        enqueueLiveSignal('host', {
+          fromId: vid,
+          fromName: v.name,
+          type: 'viewer-leave',
+        });
+      }
+    }
+  }
+  if (liveBroadcast.active && now - liveBroadcast.hostHeartbeat > 180_000) {
+    stopNativeBroadcast();
+  }
+  for (const [pid, list] of liveSignals.entries()) {
+    const fresh = list.filter((m) => now - m.ts < 30_000);
+    if (fresh.length === 0) liveSignals.delete(pid);
+    else liveSignals.set(pid, fresh);
+  }
+}
+
+function getLocalTimeInfo(localTime?: string, localDate?: string): { time: string; date: string; minutes: number } {
+  const now = new Date();
+  const validTime = typeof localTime === 'string' && parseMinutesHHMM(localTime) !== null ? localTime : null;
+  const validDate = typeof localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(localDate) ? localDate : null;
+  const time = validTime ?? `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const date = validDate ?? now.toISOString().slice(0, 10);
+  return {
+    time,
+    date,
+    minutes: parseMinutesHHMM(time) ?? now.getHours() * 60 + now.getMinutes(),
+  };
+}
+
+function isSlotDueWindow(startTime: string, endTime: string, nowMinutes: number): boolean {
+  const startM = parseMinutesHHMM(startTime);
+  const endM = parseMinutesHHMM(endTime);
+  if (startM === null || endM === null) return false;
+  const leadStart = Math.max(0, startM - 15);
+  if (endM >= startM) {
+    return nowMinutes >= leadStart && nowMinutes <= endM;
+  }
+  return nowMinutes >= leadStart || nowMinutes <= endM;
+}
+
+function countSlotOccupancy(db: ReturnType<typeof loadDb>, slotId: string, excludeUserId?: string): number {
+  return db.studentMeetingAssignments.filter(
+    (a) => a.slot_id === slotId && (!excludeUserId || a.student_user_id !== excludeUserId)
+  ).length;
+}
+
+function pickBestFreeUstazSlot(
+  db: ReturnType<typeof loadDb>,
+  nowMinutes: number,
+  preferredUstazId?: string | null,
+  preferredStartTime?: string | null
+): UstazSlot | null {
+  const activeUstazIds = new Set(
+    db.accounts.filter((a) => a.is_active && a.roles.includes('ustaz')).map((a) => a.id)
+  );
+  const candidates = db.ustazSlots.filter(
+    (slot) =>
+      slot.is_active &&
+      activeUstazIds.has(slot.ustaz_id) &&
+      isValidMeetingUrl(slot.meeting_link) &&
+      countSlotOccupancy(db, slot.id) < slot.max_students
+  );
+  if (candidates.length === 0) return null;
+
+  const prefMinutes = preferredStartTime ? parseMinutesHHMM(preferredStartTime) : null;
+
+  candidates.sort((a, b) => {
+    if (preferredUstazId) {
+      const aMatch = a.ustaz_id === preferredUstazId ? 0 : 1;
+      const bMatch = b.ustaz_id === preferredUstazId ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+    }
+
+    if (prefMinutes !== null) {
+      const aStart = parseMinutesHHMM(a.start_time) ?? 0;
+      const bStart = parseMinutesHHMM(b.start_time) ?? 0;
+      const aDiff = Math.min(Math.abs(aStart - prefMinutes), 1440 - Math.abs(aStart - prefMinutes));
+      const bDiff = Math.min(Math.abs(bStart - prefMinutes), 1440 - Math.abs(bStart - prefMinutes));
+      if (aDiff !== bDiff) return aDiff - bDiff;
+    }
+
+    const aDue = isSlotDueWindow(a.start_time, a.end_time, nowMinutes) ? 0 : 1;
+    const bDue = isSlotDueWindow(b.start_time, b.end_time, nowMinutes) ? 0 : 1;
+    if (aDue !== bDue) return aDue - bDue;
+
+    const aWait = ((parseMinutesHHMM(a.start_time) ?? 0) - nowMinutes + 1440) % 1440;
+    const bWait = ((parseMinutesHHMM(b.start_time) ?? 0) - nowMinutes + 1440) % 1440;
+    const aSoon = aWait <= 120 ? 0 : 1;
+    const bSoon = bWait <= 120 ? 0 : 1;
+    if (aSoon !== bSoon) return aSoon - bSoon;
+
+    const aLoad = countSlotOccupancy(db, a.id);
+    const bLoad = countSlotOccupancy(db, b.id);
+    if (aLoad !== bLoad) return aLoad - bLoad;
+
+    return aWait - bWait;
+  });
+
+  return candidates[0] ?? null;
+}
+
+function findStudentForAccount(db: ReturnType<typeof loadDb>, account: AccountRecord): Student | null {
+  return (
+    (account.student_id ? db.students.find((s) => s.id === account.student_id) : undefined) ??
+    db.students.find((s) => s.user_id === account.id) ??
+    null
+  );
+}
+
+function ensureStudentRecordForAccount(
+  db: ReturnType<typeof loadDb>,
+  account: AccountRecord,
+  preferredUstazId?: string
+): Student {
+  let st = findStudentForAccount(db, account) ?? undefined;
+  const matchingGroup =
+    (preferredUstazId ? db.groups.find((g) => g.ustaz_id === preferredUstazId) : undefined) ?? db.groups[0];
+
+  if (!st) {
+    st = {
+      id: makeId('st'),
+      full_name: account.full_name || account.email.split('@')[0],
+      phone: account.phone || '',
+      group_id: matchingGroup?.id ?? null,
+      ustaz_id: preferredUstazId ?? null,
+      course_id: db.courses[0]?.id ?? null,
+      status: 'approved',
+      referrer_id: null,
+      registered_by: null,
+      source: 'Auto-Assigned Portal Login',
+      start_date: new Date().toISOString().slice(0, 10),
+      approved_at: new Date().toISOString(),
+      user_id: account.id,
+      created_at: new Date().toISOString(),
+    };
+    db.students.push(st);
+    account.student_id = st.id;
+  } else {
+    if (!account.student_id) account.student_id = st.id;
+    if (!st.user_id) st.user_id = account.id;
+    if (preferredUstazId && !st.ustaz_id && st.status === 'approved') {
+      st.ustaz_id = preferredUstazId;
+    }
+    if (preferredUstazId && matchingGroup && !st.group_id) {
+      st.group_id = matchingGroup.id;
+    }
+  }
+  return st;
+}
+
+function deliverDueMeetingLinkIfTime(
+  db: ReturnType<typeof loadDb>,
+  assignment: StudentMeetingAssignment,
+  timeInfo: { time: string; date: string; minutes: number },
+  forceNow = false
+): boolean {
+  if (!isValidMeetingUrl(assignment.meeting_link)) return false;
+  const dueNow = isSlotDueWindow(assignment.scheduled_time, assignment.end_time, timeInfo.minutes);
+  const alreadySentToday = assignment.last_link_sent_date === timeInfo.date;
+  if (!forceNow && (!dueNow || alreadySentToday)) {
+    return false;
+  }
+
+  const ustaz = db.accounts.find((a) => a.id === assignment.ustaz_id);
+  const ustazName = ustaz?.full_name || 'Ustaz';
+  const nowIso = new Date().toISOString();
+  assignment.last_link_sent_date = timeInfo.date;
+  assignment.last_link_sent_at = nowIso;
+  assignment.updated_at = nowIso;
+
+  pushNotification(db, {
+    user_id: assignment.student_user_id,
+    title_en: `Class time (${assignment.scheduled_time}) with ${ustazName}! Join link: ${assignment.meeting_link}`,
+    title_am: `የክፍልዎ ሰዓት (${assignment.scheduled_time}) ከ${ustazName} ጋር ደርሷል! ቀጥታ የMeeting ሊንክ፦ ${assignment.meeting_link}`,
+    link: '/meetings',
+  });
+  return true;
+}
+
+function assignStudentToSlot(
+  db: ReturnType<typeof loadDb>,
+  account: AccountRecord,
+  slot: UstazSlot,
+  timeInfo: { time: string; date: string; minutes: number }
+): { assignment: StudentMeetingAssignment; linkDispatched: boolean } {
+  const st = ensureStudentRecordForAccount(db, account, slot.ustaz_id);
+  const matchingGroup = db.groups.find((g) => g.ustaz_id === slot.ustaz_id);
+  if (matchingGroup) {
+    st.group_id = matchingGroup.id;
+  }
+
+  const nowIso = new Date().toISOString();
+  let assignment = db.studentMeetingAssignments.find((a) => a.student_user_id === account.id);
+  if (!assignment) {
+    assignment = {
+      id: makeId('assign'),
+      student_user_id: account.id,
+      student_id: st.id,
+      ustaz_id: slot.ustaz_id,
+      slot_id: slot.id,
+      scheduled_time: slot.start_time,
+      end_time: slot.end_time,
+      slot_label: slot.label,
+      meeting_link: slot.meeting_link,
+      last_link_sent_date: null,
+      last_link_sent_at: null,
+      assigned_at: nowIso,
+      updated_at: nowIso,
+    };
+    db.studentMeetingAssignments.push(assignment);
+  } else {
+    assignment.student_id = st.id;
+    assignment.ustaz_id = slot.ustaz_id;
+    assignment.slot_id = slot.id;
+    assignment.scheduled_time = slot.start_time;
+    assignment.end_time = slot.end_time;
+    assignment.slot_label = slot.label;
+    assignment.meeting_link = slot.meeting_link;
+    assignment.last_link_sent_date = null;
+    assignment.last_link_sent_at = null;
+    assignment.updated_at = nowIso;
+  }
+
+  const ustaz = db.accounts.find((a) => a.id === slot.ustaz_id);
+  const ustazName = ustaz?.full_name || 'Ustaz';
+  pushNotification(db, {
+    user_id: account.id,
+    title_en: `Assigned to ${ustazName} (${slot.start_time}–${slot.end_time}). Meeting link auto-delivers at class time.`,
+    title_am: `ክፍት ሰዓት ካላቸው ${ustazName} (${slot.start_time}–${slot.end_time}) ጋር ተመድበዋል። ሰዓትዎ ሲደርስ ሊንኩ በቀጥታ ይላክልዎታል።`,
+    link: '/meetings',
+  });
+
+  const linkDispatched = deliverDueMeetingLinkIfTime(db, assignment, timeInfo, false);
+  return { assignment, linkDispatched };
+}
+
+function ensureStudentAssignedAndCheckLink(
+  db: ReturnType<typeof loadDb>,
+  account: AccountRecord,
+  localTime?: string,
+  localDate?: string
+): {
+  assignment: StudentMeetingAssignment | null;
+  newlyAssigned: boolean;
+  linkJustDispatched: boolean;
+  isDueNow: boolean;
+} {
+  const linkedStudent = findStudentForAccount(db, account);
+  if (linkedStudent && linkedStudent.status !== 'approved') {
+    return {
+      assignment: null,
+      newlyAssigned: false,
+      linkJustDispatched: false,
+      isDueNow: false,
+    };
+  }
+
+  const timeInfo = getLocalTimeInfo(localTime, localDate);
+  let assignment = db.studentMeetingAssignments.find((a) => a.student_user_id === account.id) ?? null;
+  let newlyAssigned = false;
+  let linkJustDispatched = false;
+
+  if (assignment) {
+    const slot = db.ustazSlots.find((s) => s.id === assignment!.slot_id && s.is_active);
+    if (slot && (!linkedStudent?.ustaz_id || slot.ustaz_id === linkedStudent.ustaz_id)) {
+      assignment.scheduled_time = slot.start_time;
+      assignment.end_time = slot.end_time;
+      assignment.slot_label = slot.label;
+      assignment.meeting_link = slot.meeting_link;
+      assignment.ustaz_id = slot.ustaz_id;
+    } else {
+      assignment = null;
+    }
+  }
+
+  if (!assignment) {
+    const groupUstaz = linkedStudent?.group_id
+      ? db.groups.find((g) => g.id === linkedStudent.group_id)?.ustaz_id ?? null
+      : null;
+    const preferredUstazId = linkedStudent?.ustaz_id ?? groupUstaz;
+    const freeSlot = pickBestFreeUstazSlot(
+      db,
+      timeInfo.minutes,
+      preferredUstazId,
+      linkedStudent?.preferred_start_time ?? null
+    );
+    if (freeSlot) {
+      const res = assignStudentToSlot(db, account, freeSlot, timeInfo);
+      assignment = res.assignment;
+      newlyAssigned = true;
+      linkJustDispatched = res.linkDispatched;
+    }
+  } else {
+    linkJustDispatched = deliverDueMeetingLinkIfTime(db, assignment, timeInfo, false);
+  }
+
+  const isDueNow = assignment
+    ? isSlotDueWindow(assignment.scheduled_time, assignment.end_time, timeInfo.minutes)
+    : false;
+
+  return { assignment, newlyAssigned, linkJustDispatched, isDueNow };
+}
+
+async function startServer() {
+  const publicSubmissionsLimiter = new Map<string, { count: number; resetAt: number }>();
+
+  function checkPublicSubmissionRateLimit(ipKey: string): boolean {
+    const now = Date.now();
+    if (publicSubmissionsLimiter.size > 1000) {
+      for (const [k, v] of publicSubmissionsLimiter.entries()) {
+        if (now > v.resetAt) publicSubmissionsLimiter.delete(k);
+      }
+    }
+    const entry = publicSubmissionsLimiter.get(ipKey);
+    if (!entry || now > entry.resetAt) {
+      publicSubmissionsLimiter.set(ipKey, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    if (entry.count >= 15) return false;
+    entry.count += 1;
+    return true;
+  }
+
+  function sanitizePublicHttpUrl(raw: unknown, maxLen = 500): string {
+    const str = String(raw ?? '').trim().slice(0, maxLen);
+    if (!str) return '';
+    if (str.startsWith('/')) return str;
+    try {
+      const parsed = new URL(str);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  function sanitizeSlug(raw: unknown): string {
+    const cleaned = String(raw ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80);
+    return cleaned || `post-${Date.now().toString(36)}`;
+  }
+
+  const VALID_PRESETS: CenterPresetImageKey[] = [
+    'hero_classroom',
+    'live_studio',
+    'library_kitab',
+    'hifz_circle',
+    'logo',
+  ];
+
+  function sanitizePresetKey(raw: unknown): CenterPresetImageKey {
+    const key = String(raw ?? '').trim() as CenterPresetImageKey;
+    return VALID_PRESETS.includes(key) ? key : 'hero_classroom';
+  }
+
+  function applyPublicWebsiteCors(req: Request, res: Response, next: NextFunction): void {
+    const allowedEnv = (process.env.ALLOWED_WEBSITE_ORIGINS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+
+    if (allowedEnv.length === 0) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    } else if (reqOrigin && allowedEnv.includes(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  }
+
+  function applyConfiguredPortalCors(req: Request, res: Response, next: NextFunction): void {
+    const reqOrigin = normalizeOrigin(typeof req.headers.origin === 'string' ? req.headers.origin : '');
+    if (reqOrigin) {
+      const db = loadDb();
+      const allowedOrigins = new Set<string>(
+        [
+          ...(process.env.ALLOWED_WEBSITE_ORIGINS ?? '').split(','),
+          process.env.PUBLIC_APP_URL ?? '',
+          process.env.SHARED_APP_URL ?? '',
+          db.centerProfile?.portal_base_url ?? '',
+        ]
+          .map((s) => normalizeOrigin(s))
+          .filter(Boolean)
+      );
+      if (allowedOrigins.has(reqOrigin)) {
+        res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-active-role');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      }
+    }
+    next();
+  }
+
+  const app = express();
+  const HIGH_LIMIT_BODY_PATHS = new Set([
+    '/api/quran/check-recitation',
+    '/api/nooraniya/check-recitation',
+    '/api/live/relay/av',
+  ]);
+  const defaultJsonParser = express.json({ limit: '10mb' });
+  app.use((req, res, next) => {
+    if (HIGH_LIMIT_BODY_PATHS.has(req.path)) {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
+  app.use((_req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self)');
+    next();
+  });
+  // Route-scoped CORS strictly limited to unauthenticated public & live-watch endpoints
+  app.use('/api/public', applyPublicWebsiteCors);
+  app.use('/api/live/public', applyPublicWebsiteCors);
+  // Exact-origin CORS for explicitly configured portal domains (e.g. Altcloud + VITE_API_BASE_URL)
+  app.use('/api', applyConfiguredPortalCors);
+
+  // Auth & setup endpoints
+  app.get('/api/auth/setup-status', (_req, res) => {
+    const db = loadDb();
+    const hasAdmin = db.accounts.some((a) => a.roles.includes('admin'));
+    res.json({ hasAdmin });
+  });
+
+  app.get('/api/live-stream', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    pruneLiveBroadcastState();
+    res.json({
+      liveStream: sanitizeLiveStreamForRole(db, req.activeRole!),
+      liveHostActive: liveBroadcast.active,
+      liveHostMode: liveBroadcast.mode,
+    });
+  });
+
+  app.get('/api/auth/demo-accounts', (_req, res) => {
+    const db = loadDb();
+    const byRole: Partial<Record<Role, { email: string; full_name: string }>> = {};
+    for (const acc of db.accounts) {
+      if (!acc.is_active || isExclusiveAdminEmail(acc.email)) continue;
+      for (const r of acc.roles) {
+        if (r === 'student' || isAdminOrOwnerRole(r)) continue;
+        if (!byRole[r]) {
+          byRole[r] = { email: acc.email, full_name: acc.full_name };
+        }
+      }
+    }
+    res.json({ accounts: byRole });
+  });
+
+  app.post('/api/auth/setup', (req, res) => {
+    const db = loadDb();
+    if (db.accounts.some((a) => a.roles.includes('admin'))) {
+      res.status(400).json({ error: 'Setup is already complete' });
+      return;
+    }
+    const { fullName, email, password } = req.body as { fullName?: string; email?: string; password?: string };
+    if (!fullName?.trim() || !email?.trim() || !password || password.length < 8) {
+      res.status(400).json({ error: 'Valid name, email, and password (8+ chars) required' });
+      return;
+    }
+    if (!isExclusiveAdminEmail(email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const admin: AccountRecord = {
+      id: makeId('u'),
+      email: EXCLUSIVE_ADMIN_EMAIL,
+      password: hashPassword(password),
+      full_name: fullName.trim(),
+      phone: '',
+      is_active: true,
+      roles: ['owner', 'admin'],
+      created_at: new Date().toISOString(),
+    };
+    db.accounts.push(admin);
+    saveDb();
+    res.json({ ok: true, user: sanitizeAccount(admin) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const ipKey = `login:${(req.ip || req.socket?.remoteAddress || 'unknown').toString()}`;
+    if (!checkStudentLinkRateLimit(ipKey)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute.' });
+      return;
+    }
+    const { email, password, role, localTime, localDate } = req.body as {
+      email?: string;
+      password?: string;
+      role?: string;
+      localTime?: string;
+      localDate?: string;
+    };
+    if (!isValidRole(role)) {
+      res.status(400).json({ error: 'Invalid role' });
+      return;
+    }
+    const db = loadDb();
+    const typedEmail = (email ?? '').trim().toLowerCase();
+    if (isAdminOrOwnerRole(role) && typedEmail && !isExclusiveAdminEmail(typedEmail)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const cleanEmail = isAdminOrOwnerRole(role) ? typedEmail || EXCLUSIVE_ADMIN_EMAIL : typedEmail;
+    if (!cleanEmail) {
+      res.status(400).json({ error: 'Email required' });
+      return;
+    }
+    const account = db.accounts.find((a) => a.email.toLowerCase() === cleanEmail);
+    const pwCheck =
+      account && typeof password === 'string'
+        ? verifyPassword(password, account.password)
+        : { ok: false, needsRehash: false };
+    if (!account || !pwCheck.ok) {
+      res.status(401).json({ error: 'Invalid email or password' });
+      return;
+    }
+    if (!account.is_active) {
+      res.status(403).json({ error: 'INACTIVE' });
+      return;
+    }
+    if (!account.roles.includes(role)) {
+      res.status(403).json({ error: 'WRONG_ROLE', allowedRoles: account.roles });
+      return;
+    }
+    studentLinkAttempts.delete(ipKey);
+    if (pwCheck.needsRehash && typeof password === 'string') {
+      account.password = hashPassword(password);
+    }
+    let assignedMeeting: StudentMeetingAssignment | null = null;
+    if (role === 'student') {
+      assignedMeeting = ensureStudentAssignedAndCheckLink(db, account, localTime, localDate).assignment;
+    }
+    const token = registerSession(db, account, role);
+    activateLiveStreamForManager(db, account, role);
+    saveDb();
+    res.json({
+      token,
+      user: sanitizeAccount(account, { maskExclusiveEmail: isAdminOrOwnerRole(role) }),
+      assignedMeeting,
+    });
+  });
+
+  function completePortalLinkLogin(req: Request, res: Response, requireStudentOnly: boolean) {
+    const ipKey = (req.ip || req.socket?.remoteAddress || 'unknown').toString();
+    if (!checkStudentLinkRateLimit(ipKey)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute.' });
+      return;
+    }
+    const { token: rawToken, role: requestedRole, localTime, localDate } = req.body as {
+      token?: string;
+      role?: string;
+      localTime?: string;
+      localDate?: string;
+    };
+    const cleanToken = typeof rawToken === 'string' ? rawToken.trim() : '';
+    if (cleanToken.length < 32 || cleanToken.length > 512) {
+      res.status(400).json({ error: 'LINK_INVALID' });
+      return;
+    }
+    const candidateBuf = Buffer.from(hashStudentLinkToken(cleanToken), 'hex');
+    const db = loadDb();
+    const anyStoredMatch = db.studentLoginLinks.find((entry) => {
+      if (!entry.token_hash) return false;
+      try {
+        const storedBuf = Buffer.from(entry.token_hash, 'hex');
+        if (storedBuf.length !== candidateBuf.length) return false;
+        return crypto.timingSafeEqual(storedBuf, candidateBuf);
+      } catch {
+        return false;
+      }
+    });
+    if (anyStoredMatch && anyStoredMatch.revoked) {
+      res.status(401).json({ error: 'LINK_INVALID' });
+      return;
+    }
+    const matched = anyStoredMatch && !anyStoredMatch.revoked ? anyStoredMatch : null;
+    const portable = !matched ? verifyPortableLoginLinkToken(cleanToken) : null;
+
+    if (!matched && !portable) {
+      res.status(401).json({ error: 'LINK_INVALID' });
+      return;
+    }
+    if (matched && Date.parse(matched.expires_at) <= Date.now()) {
+      res.status(401).json({ error: 'LINK_EXPIRED' });
+      return;
+    }
+    if (portable && portable.exp <= Date.now()) {
+      res.status(401).json({ error: 'LINK_EXPIRED' });
+      return;
+    }
+
+    const targetUserId = matched ? matched.user_id : portable!.uid;
+    const account = db.accounts.find((a) => a.id === targetUserId);
+    if (!account) {
+      res.status(401).json({ error: 'LINK_INVALID' });
+      return;
+    }
+    if (!account.is_active) {
+      res.status(403).json({ error: 'INACTIVE' });
+      return;
+    }
+    const issuedAtMs = matched ? Date.parse(matched.created_at) : portable!.iat;
+    if (account.sessions_revoked_before && issuedAtMs < account.sessions_revoked_before) {
+      res.status(401).json({ error: 'LINK_INVALID' });
+      return;
+    }
+
+    const preferredRole = matched ? matched.target_role : portable!.role;
+    const resolvedRole: Role =
+      preferredRole && isValidRole(preferredRole) && account.roles.includes(preferredRole)
+        ? preferredRole
+        : requestedRole && isValidRole(requestedRole) && account.roles.includes(requestedRole)
+        ? requestedRole
+        : account.roles.find((r) => r !== 'student') ?? account.roles[0];
+
+    if (!resolvedRole || !account.roles.includes(resolvedRole)) {
+      res.status(401).json({ error: 'LINK_INVALID' });
+      return;
+    }
+    if (isAdminOrOwnerRole(resolvedRole) && !isExclusiveAdminEmail(account.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    if (requireStudentOnly && resolvedRole !== 'student') {
+      res.status(401).json({ error: 'LINK_INVALID' });
+      return;
+    }
+
+    let assignedMeeting: StudentMeetingAssignment | null = null;
+    if (resolvedRole === 'student') {
+      const linkedStudentId = (matched ? matched.student_id : portable!.sid) || account.student_id || null;
+      if (linkedStudentId) {
+        const st = db.students.find((s) => s.id === linkedStudentId);
+        if (st && (st.status === 'left' || st.status === 'cancelled')) {
+          res.status(403).json({ error: 'INACTIVE' });
+          return;
+        }
+      }
+      assignedMeeting = ensureStudentAssignedAndCheckLink(db, account, localTime, localDate).assignment;
+    }
+
+    const sessionToken = registerSession(db, account, resolvedRole);
+    activateLiveStreamForManager(db, account, resolvedRole);
+    if (matched) {
+      matched.use_count += 1;
+      matched.last_used_at = new Date().toISOString();
+    }
+    saveDb();
+    res.json({
+      token: sessionToken,
+      user: sanitizeAccount(account, { maskExclusiveEmail: isAdminOrOwnerRole(resolvedRole) }),
+      role: resolvedRole,
+      assignedMeeting,
+    });
+  }
+
+  app.post('/api/auth/login-link', (req, res) => {
+    completePortalLinkLogin(req, res, false);
+  });
+
+  app.post('/api/auth/student-link', (req, res) => {
+    completePortalLinkLogin(req, res, true);
+  });
+
+  app.post('/api/auth/firebase', async (req, res) => {
+    const { idToken, role, localTime, localDate, clientProjectId } = req.body as {
+      idToken?: string;
+      role?: string;
+      localTime?: string;
+      localDate?: string;
+      clientProjectId?: string;
+    };
+    if (!isValidRole(role)) {
+      res.status(400).json({ error: 'Invalid role' });
+      return;
+    }
+    if (!isAdminOrOwnerRole(role)) {
+      res.status(403).json({ error: 'GOOGLE_ADMIN_ONLY' });
+      return;
+    }
+    if (!idToken || typeof idToken !== 'string' || idToken.length < 20) {
+      res.status(400).json({ error: 'Valid Firebase ID token required' });
+      return;
+    }
+    try {
+      const serverCfg = getServerFirebaseConfig();
+      const verifyResult = await verifyFirebaseIdTokenDetailed(idToken);
+      if (verifyResult.ok === false) {
+        const failCode = verifyResult.code;
+        console.warn(
+          '[firebase-auth] Token rejected:',
+          failCode,
+          failCode === 'PROJECT_MISMATCH' || failCode === 'ISSUER_MISMATCH'
+            ? `(aud=${verifyResult.tokenAud || '?'}, server=${verifyResult.serverProjectId || '?'})`
+            : ''
+        );
+        if (
+          failCode === 'PROJECT_MISMATCH' ||
+          failCode === 'ISSUER_MISMATCH' ||
+          (clientProjectId && serverCfg.projectId && clientProjectId !== serverCfg.projectId)
+        ) {
+          res.status(401).json({ error: 'GOOGLE_PROJECT_MISMATCH', detailCode: failCode });
+          return;
+        }
+        if (failCode === 'EMAIL_UNVERIFIED') {
+          res.status(401).json({ error: 'GOOGLE_EMAIL_UNVERIFIED', detailCode: failCode });
+          return;
+        }
+        res.status(401).json({ error: 'Invalid or expired Google token', detailCode: failCode });
+        return;
+      }
+      const fbUser = verifyResult.user;
+      const cleanEmail = fbUser.email;
+      const db = loadDb();
+      let account = db.accounts.find((a) => a.email.toLowerCase() === cleanEmail);
+      const isAppOwnerEmail = isExclusiveAdminEmail(cleanEmail);
+      if (!isAppOwnerEmail) {
+        res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+        return;
+      }
+
+      if (!account) {
+        if (!isAppOwnerEmail) {
+          res.status(403).json({
+            error: role === 'student' ? 'ACCOUNT_NOT_PROVISIONED' : 'WRONG_ROLE',
+          });
+          return;
+        }
+        account = {
+          id: makeId('u-fb'),
+          email: cleanEmail,
+          password: hashPassword(crypto.randomBytes(24).toString('hex')),
+          full_name: fbUser.displayName?.trim() || cleanEmail.split('@')[0],
+          phone: '',
+          is_active: true,
+          roles: ['owner', 'admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz', 'student'],
+          created_at: new Date().toISOString(),
+        };
+        db.accounts.push(account);
+      } else {
+        if (!account.is_active) {
+          res.status(403).json({ error: 'INACTIVE' });
+          return;
+        }
+        if (isAppOwnerEmail && !account.roles.includes(role)) {
+          account.roles.push(role);
+        }
+        if (!account.roles.includes(role)) {
+          res.status(403).json({ error: 'WRONG_ROLE', allowedRoles: account.roles });
+          return;
+        }
+      }
+
+      let assignedMeeting: StudentMeetingAssignment | null = null;
+      if (role === 'student') {
+        assignedMeeting = ensureStudentAssignedAndCheckLink(db, account, localTime, localDate).assignment;
+      }
+
+      const token = registerSession(db, account, role);
+      activateLiveStreamForManager(db, account, role);
+      saveDb();
+      res.json({
+        token,
+        user: sanitizeAccount(account, { maskExclusiveEmail: isAdminOrOwnerRole(role) }),
+        assignedMeeting,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to verify Firebase sign-in' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = getToken(req);
+    if (token) {
+      const db = loadDb();
+      delete db.sessions[token];
+      if (!hasActiveLiveManagerSession(db)) {
+        db.liveStream.is_live = false;
+        db.liveStream.updated_at = new Date().toISOString();
+        stopNativeBroadcast();
+      }
+      saveDb();
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/reset-options', (_req, res) => {
+    const db = loadDb();
+    res.json({
+      recoveryKeyConfigured: hasAnyRecoveryKey(db.adminSecurity?.recoveryKeyHash),
+      hasEnvRecoveryKey: isRecoveryKeyConfigured(),
+      hasPersonalRecoveryKey: Boolean(db.adminSecurity?.recoveryKeyHash),
+    });
+  });
+
+  app.post('/api/auth/reset-password', async (req, res) => {
+    const ipKey = `pwreset:${(req.ip || req.socket?.remoteAddress || 'unknown').toString()}`;
+    if (!checkStudentLinkRateLimit(ipKey)) {
+      res.status(429).json({ error: 'Too many password reset attempts. Please wait a minute.' });
+      return;
+    }
+
+    const { email, newPassword, currentPassword, idToken, recoveryKey, role: requestedResetRole } = req.body as {
+      email?: string;
+      newPassword?: string;
+      currentPassword?: string;
+      idToken?: string;
+      recoveryKey?: string;
+      role?: string;
+    };
+    const typedEmail = (email ?? '').trim().toLowerCase();
+    const isAdminContext = isValidRole(requestedResetRole) && isAdminOrOwnerRole(requestedResetRole);
+    if (isAdminContext && typedEmail && !isExclusiveAdminEmail(typedEmail)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const cleanEmail = isAdminContext ? typedEmail || EXCLUSIVE_ADMIN_EMAIL : typedEmail;
+    if (!cleanEmail) {
+      res.status(400).json({ error: 'Email required' });
+      return;
+    }
+
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters' });
+      return;
+    }
+
+    const db = loadDb();
+    const acc = db.accounts.find((a) => a.email.toLowerCase() === cleanEmail);
+
+    let authorized = false;
+    let sessionUserForRefresh: { user: AccountRecord; role: Role } | null = null;
+    const currentBearerToken = getToken(req);
+
+    // Path 1: Google ID token ownership verification (Admin/Owner only)
+    if (typeof idToken === 'string' && idToken.length >= 20) {
+      if (!isAdminContext) {
+        res.status(403).json({ error: 'GOOGLE_ADMIN_ONLY' });
+        return;
+      }
+      try {
+        const verifyResult = await verifyFirebaseIdTokenDetailed(idToken);
+        if (verifyResult.ok === false) {
+          const failCode = verifyResult.code;
+          console.warn('[firebase-auth] Reset-password token rejected:', failCode);
+          if (failCode === 'PROJECT_MISMATCH' || failCode === 'ISSUER_MISMATCH') {
+            res.status(401).json({ error: 'GOOGLE_PROJECT_MISMATCH', detailCode: failCode });
+            return;
+          }
+          if (failCode === 'EMAIL_UNVERIFIED') {
+            res.status(401).json({ error: 'GOOGLE_EMAIL_UNVERIFIED', detailCode: failCode });
+            return;
+          }
+          if (!currentBearerToken && !(typeof recoveryKey === 'string' && recoveryKey.trim())) {
+            res.status(401).json({ error: 'Invalid or expired Google token', detailCode: failCode });
+            return;
+          }
+        } else {
+          const fbUser = verifyResult.user;
+          if (!isExclusiveAdminEmail(fbUser.email)) {
+            res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+            return;
+          }
+          if (fbUser.email === cleanEmail) {
+            authorized = true;
+          }
+        }
+      } catch {
+        authorized = false;
+      }
+    }
+
+    // Path 2: Active authenticated session (matching user with current password, or Admin/Owner session)
+    if (!authorized && currentBearerToken) {
+      const resolved = resolveSessionFromToken(db, currentBearerToken);
+      const sessionUser = resolved?.user;
+      if (sessionUser) {
+        const requestedRole = req.headers['x-active-role'] as string | undefined;
+        const effectiveRole =
+          isValidRole(requestedRole) && sessionUser.roles.includes(requestedRole)
+            ? requestedRole
+            : resolved?.role && isValidRole(resolved.role) && sessionUser.roles.includes(resolved.role)
+            ? resolved.role
+            : sessionUser.roles[0];
+        const isAuthenticatedExclusiveAdmin =
+          isExclusiveAdminEmail(sessionUser.email) &&
+          (isAdminOrOwnerRole(effectiveRole) || sessionUser.roles.some((r) => isAdminOrOwnerRole(r)));
+
+        if (perms.createAccounts(effectiveRole) || (acc && acc.id === sessionUser.id && isAuthenticatedExclusiveAdmin)) {
+          authorized = true;
+          if (acc && acc.id === sessionUser.id) {
+            sessionUserForRefresh = { user: acc, role: effectiveRole };
+          }
+        } else if (
+          acc &&
+          acc.id === sessionUser.id &&
+          typeof currentPassword === 'string' &&
+          verifyPassword(currentPassword, acc.password).ok
+        ) {
+          authorized = true;
+          sessionUserForRefresh = { user: acc, role: effectiveRole };
+        }
+      }
+    }
+
+    // Path 3: Configured ADMIN_RECOVERY_KEY or personal hashed recovery code for exclusive admin
+    if (!authorized && typeof recoveryKey === 'string' && recoveryKey.trim()) {
+      const personalHash = db.adminSecurity?.recoveryKeyHash;
+      if (!hasAnyRecoveryKey(personalHash)) {
+        res.status(400).json({ error: 'RECOVERY_KEY_NOT_CONFIGURED' });
+        return;
+      }
+      if (!isExclusiveAdminEmail(cleanEmail) || !verifyAnyAdminRecoveryKey(recoveryKey, personalHash)) {
+        res.status(401).json({ error: 'RECOVERY_KEY_INVALID' });
+        return;
+      }
+      authorized = true;
+    }
+
+    if (!authorized) {
+      res.status(401).json({ error: 'Identity verification required to change password' });
+      return;
+    }
+
+    if (!acc) {
+      res.status(404).json({ error: 'No account found for this email' });
+      return;
+    }
+
+    acc.password = hashPassword(newPassword);
+    acc.sessions_revoked_before = Date.now();
+    if (isExclusiveAdminEmail(acc.email) && db.adminSecurity) {
+      db.adminSecurity.transferCodeHash = null;
+      db.adminSecurity.transferCodeExpiresAt = null;
+      db.adminSecurity.transferCodeRole = null;
+      db.adminSecurity.transferCodeAttempts = 0;
+    }
+    for (const [tok, sess] of Object.entries(db.sessions)) {
+      if (sess.userId === acc.id) {
+        delete db.sessions[tok];
+      }
+    }
+    const refreshedToken = sessionUserForRefresh
+      ? registerSession(db, sessionUserForRefresh.user, sessionUserForRefresh.role)
+      : undefined;
+    saveDb();
+    res.json({ ok: true, ...(refreshedToken ? { token: refreshedToken } : {}) });
+  });
+
+  app.get('/api/auth/admin-security', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    if (!isAdminOrOwnerRole(role) || !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const db = loadDb();
+    const now = Date.now();
+    const activeSessionCount = Object.values(db.sessions).filter(
+      (s) => s.userId === user.id && Number.isFinite(Date.parse(s.createdAt)) && now - Date.parse(s.createdAt) <= SESSION_TTL_MS
+    ).length;
+    const activeLinkCount = db.studentLoginLinks.filter(
+      (l) => l.user_id === user.id && !l.revoked && Date.parse(l.expires_at) > now
+    ).length;
+    const transferExp = db.adminSecurity?.transferCodeExpiresAt ?? null;
+    const hasActiveTransferCode = Boolean(
+      db.adminSecurity?.transferCodeHash && transferExp && Date.parse(transferExp) > now
+    );
+    res.json({
+      hasPersonalRecoveryKey: Boolean(db.adminSecurity?.recoveryKeyHash),
+      hasEnvRecoveryKey: isRecoveryKeyConfigured(),
+      recoveryUpdatedAt: db.adminSecurity?.updatedAt ?? null,
+      activeSessionCount,
+      activeLinkCount,
+      hasActiveTransferCode,
+      transferCodeExpiresAt: hasActiveTransferCode ? transferExp : null,
+    });
+  });
+
+  app.post('/api/auth/admin-security/password', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    if (!isAdminOrOwnerRole(role) || !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const { newPassword, revokeOtherSessions } = req.body as {
+      newPassword?: string;
+      revokeOtherSessions?: boolean;
+    };
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters' });
+      return;
+    }
+    const db = loadDb();
+    const acc = db.accounts.find((a) => a.id === user.id);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    acc.password = hashPassword(newPassword);
+    acc.sessions_revoked_before = Date.now();
+    if (revokeOtherSessions !== false && db.adminSecurity) {
+      db.adminSecurity.transferCodeHash = null;
+      db.adminSecurity.transferCodeExpiresAt = null;
+      db.adminSecurity.transferCodeRole = null;
+      db.adminSecurity.transferCodeAttempts = 0;
+    }
+    const currentTok = getToken(req);
+    for (const [tok, sess] of Object.entries(db.sessions)) {
+      if (sess.userId === acc.id && (revokeOtherSessions !== false || tok === currentTok)) {
+        delete db.sessions[tok];
+      }
+    }
+    const nextToken = registerSession(db, acc, role);
+    saveDb();
+    res.json({ ok: true, token: nextToken });
+  });
+
+  app.post('/api/auth/admin-security/recovery-key', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    if (!isAdminOrOwnerRole(role) || !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const { customCode, autoGenerate } = req.body as {
+      customCode?: string;
+      autoGenerate?: boolean;
+    };
+    let plainCode = (customCode ?? '').trim();
+    if (autoGenerate || !plainCode) {
+      plainCode = generateAdminRecoveryCode();
+    } else if (plainCode.length < 8) {
+      res.status(400).json({ error: 'Recovery code must be at least 8 characters' });
+      return;
+    }
+    const db = loadDb();
+    const updatedAt = new Date().toISOString();
+    db.adminSecurity = {
+      ...(db.adminSecurity ?? {}),
+      recoveryKeyHash: hashRecoveryKey(plainCode),
+      updatedAt,
+    };
+    saveDb();
+    res.json({
+      ok: true,
+      generatedCode: plainCode,
+      recoveryUpdatedAt: updatedAt,
+      hasPersonalRecoveryKey: true,
+    });
+  });
+
+  app.post('/api/auth/admin-security/transfer-code', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    if (!isAdminOrOwnerRole(role) || !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const reqRoleRaw = (req.body as { role?: string } | undefined)?.role;
+    const targetRole: Role =
+      reqRoleRaw && isValidRole(reqRoleRaw) && isAdminOrOwnerRole(reqRoleRaw) && user.roles.includes(reqRoleRaw)
+        ? reqRoleRaw
+        : role;
+    const code = generateAdminTransferCode();
+    const norm = normalizeTransferCode(code);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const db = loadDb();
+    db.adminSecurity = {
+      ...(db.adminSecurity ?? {}),
+      transferCodeHash: hashRecoveryKey(norm),
+      transferCodeExpiresAt: expiresAt,
+      transferCodeRole: targetRole,
+      transferCodeAttempts: 0,
+    };
+    saveDb();
+    res.json({
+      ok: true,
+      code,
+      expiresAt,
+      role: targetRole,
+    });
+  });
+
+  app.post('/api/auth/admin-transfer-login', (req, res) => {
+    const ipKey = `xfer:${(req.ip || req.socket?.remoteAddress || 'unknown').toString()}`;
+    if (!checkStudentLinkRateLimit(ipKey)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute.' });
+      return;
+    }
+    const { email, code, role } = req.body as {
+      email?: string;
+      code?: string;
+      role?: string;
+    };
+    const requestedRole: Role = isValidRole(role) ? role : 'admin';
+    if (!isAdminOrOwnerRole(requestedRole)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const typedEmail = (email ?? '').trim().toLowerCase();
+    if (typedEmail && !isExclusiveAdminEmail(typedEmail)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const normCode = normalizeTransferCode(code);
+    if (normCode.length < 6) {
+      res.status(400).json({ error: 'TRANSFER_CODE_INVALID' });
+      return;
+    }
+    const db = loadDb();
+    const sec = db.adminSecurity;
+    if (!sec?.transferCodeHash || !sec.transferCodeExpiresAt) {
+      res.status(401).json({ error: 'TRANSFER_CODE_INVALID' });
+      return;
+    }
+    if (Date.parse(sec.transferCodeExpiresAt) <= Date.now()) {
+      sec.transferCodeHash = null;
+      sec.transferCodeExpiresAt = null;
+      sec.transferCodeRole = null;
+      sec.transferCodeAttempts = 0;
+      saveDb();
+      res.status(401).json({ error: 'TRANSFER_CODE_EXPIRED' });
+      return;
+    }
+    if (!verifyRecoveryKeyHash(normCode, sec.transferCodeHash)) {
+      const attempts = (sec.transferCodeAttempts ?? 0) + 1;
+      sec.transferCodeAttempts = attempts;
+      if (attempts >= 5) {
+        sec.transferCodeHash = null;
+        sec.transferCodeExpiresAt = null;
+        sec.transferCodeRole = null;
+        sec.transferCodeAttempts = 0;
+      }
+      saveDb();
+      res.status(401).json({ error: 'TRANSFER_CODE_INVALID' });
+      return;
+    }
+    const account = db.accounts.find((a) => isExclusiveAdminEmail(a.email));
+    if (!account) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    if (!account.is_active) {
+      res.status(403).json({ error: 'INACTIVE' });
+      return;
+    }
+    const resolvedRole: Role = account.roles.includes(requestedRole)
+      ? requestedRole
+      : sec.transferCodeRole && account.roles.includes(sec.transferCodeRole)
+      ? sec.transferCodeRole
+      : 'admin';
+
+    sec.transferCodeHash = null;
+    sec.transferCodeExpiresAt = null;
+    sec.transferCodeRole = null;
+    sec.transferCodeAttempts = 0;
+    studentLinkAttempts.delete(ipKey);
+
+    const token = registerSession(db, account, resolvedRole);
+    activateLiveStreamForManager(db, account, resolvedRole);
+    saveDb();
+    res.json({
+      token,
+      user: sanitizeAccount(account, { maskExclusiveEmail: true }),
+      role: resolvedRole,
+    });
+  });
+
+  app.post('/api/auth/admin-security/revoke-all', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    if (!isAdminOrOwnerRole(role) || !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const db = loadDb();
+    revokeUserLinksAndSessions(db, { userId: user.id, allRoles: true });
+    if (db.adminSecurity) {
+      db.adminSecurity.transferCodeHash = null;
+      db.adminSecurity.transferCodeExpiresAt = null;
+      db.adminSecurity.transferCodeRole = null;
+      db.adminSecurity.transferCodeAttempts = 0;
+    }
+    const acc = db.accounts.find((a) => a.id === user.id);
+    if (acc) {
+      acc.sessions_revoked_before = Date.now();
+    }
+    const nextToken = acc ? registerSession(db, acc, role) : undefined;
+    saveDb();
+    res.json({ ok: true, ...(nextToken ? { token: nextToken } : {}) });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    res.json({
+      user: sanitizeAccount(req.authUser!, { maskExclusiveEmail: isAdminOrOwnerRole(req.activeRole!) }),
+    });
+  });
+
+  // Bootstrap shared lookups + dashboard summary
+  app.get('/api/bootstrap', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const notifications = getScopedNotifications(db, user, role);
+    const scopedMessages = getScopedMessages(db, user, role);
+
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    const scopedStudents =
+      role === 'supervisor'
+        ? db.students.filter((s) => s.group_id && ownGroupIds.has(s.group_id))
+        : db.students;
+
+    const counts: Record<string, number> = {
+      unread: notifications.filter((n) => !n.is_read).length,
+      messages: scopedMessages.filter(
+        (m) => (m.target_role === role || (role === 'owner' && m.target_role === 'admin')) && !m.is_read
+      ).length,
+    };
+
+    if (perms.reviewSubmissions(role)) {
+      counts.review = db.submissions.filter(
+        (s) => s.status === 'submitted' && s.submitted_to_role === role
+      ).length;
+    }
+    if (submissionTarget(role)) {
+      counts.drafts = db.submissions.filter(
+        (s) => s.author_id === user.id && (s.status === 'draft' || s.status === 'returned')
+      ).length;
+    }
+    if (role === 'owner' || role === 'admin' || role === 'finance' || role === 'operator') {
+      counts.pending = db.students.filter((s) => s.status === 'pending').length;
+    }
+    if (role === 'owner' || role === 'admin' || role === 'finance' || role === 'supervisor') {
+      counts.active = scopedStudents.filter((s) => s.status === 'approved').length;
+    }
+
+    const activeUstazIds = new Set(
+      db.accounts.filter((a) => a.is_active && a.roles.includes('ustaz')).map((a) => a.id)
+    );
+    const ustazSlots = db.ustazSlots.filter((s) => s.is_active && activeUstazIds.has(s.ustaz_id));
+
+    pruneLiveBroadcastState();
+    res.json({
+      user: sanitizeAccount(user, { maskExclusiveEmail: isAdminOrOwnerRole(role) }),
+      people: db.accounts.map((a) => sanitizeAccount(a, { maskExclusiveEmail: true })),
+      groups: db.groups,
+      courses: db.courses,
+      leaveReasons: db.leaveReasons,
+      ustazSlots,
+      notifications,
+      counts,
+      publicAppUrl: getServerPublicAppUrl(db, req),
+      liveStream: sanitizeLiveStreamForRole(db, role),
+      liveHostActive: liveBroadcast.active,
+      liveHostMode: liveBroadcast.mode,
+    });
+  });
+
+  // Notifications
+  app.get('/api/notifications', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    res.json({ notifications: getScopedNotifications(db, req.authUser!, req.activeRole!) });
+  });
+
+  app.post('/api/notifications/mark-read', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const { id } = req.body as { id?: string };
+    const scoped = getScopedNotifications(db, req.authUser!, req.activeRole!);
+    const scopedIds = new Set(scoped.map((n) => n.id));
+    for (const n of db.notifications) {
+      if (!scopedIds.has(n.id)) continue;
+      if (!id || n.id === id) n.is_read = true;
+    }
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // Web Push Notifications (background delivery even when installed PWA is closed)
+  setOnPushNotificationHook((db, item) => {
+    void dispatchPushForNotification(db, item);
+  });
+  ensureVapidConfig(loadDb());
+
+  const pushTestCooldown = new Map<string, number>();
+
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    const cfg = ensureVapidConfig(loadDb());
+    res.json({ publicKey: cfg.publicKey });
+  });
+
+  app.post('/api/push/subscribe', (req, res) => {
+    const ipKey = `pushsub:${(req.ip || req.socket?.remoteAddress || 'unknown').toString()}`;
+    if (!checkPublicSubmissionRateLimit(ipKey)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+      return;
+    }
+    const { subscription, lang } = (req.body ?? {}) as {
+      subscription?: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+      lang?: unknown;
+    };
+    const endpoint = typeof subscription?.endpoint === 'string' ? subscription.endpoint.trim() : '';
+    const p256dh = typeof subscription?.keys?.p256dh === 'string' ? subscription.keys.p256dh.trim() : '';
+    const authKey = typeof subscription?.keys?.auth === 'string' ? subscription.keys.auth.trim() : '';
+
+    if (!isValidPushEndpoint(endpoint) || p256dh.length < 20 || p256dh.length > 300 || authKey.length < 8 || authKey.length > 200) {
+      res.status(400).json({ error: 'Valid browser push subscription required' });
+      return;
+    }
+
+    const db = loadDb();
+    const bearer = getToken(req);
+    const resolved = bearer ? resolveSessionFromToken(db, bearer) : null;
+    const requestedHeaderRole = req.headers['x-active-role'] as string | undefined;
+    let boundUserId: string | null = null;
+    let boundRole: Role | null = null;
+    if (resolved?.user && resolved.user.is_active) {
+      boundUserId = resolved.user.id;
+      boundRole =
+        isValidRole(requestedHeaderRole) && resolved.user.roles.includes(requestedHeaderRole)
+          ? requestedHeaderRole
+          : resolved.role && isValidRole(resolved.role) && resolved.user.roles.includes(resolved.role)
+          ? resolved.role
+          : resolved.user.roles[0] ?? null;
+    }
+
+    const cleanLang: 'am' | 'ar' | 'en' =
+      lang === 'en' || lang === 'ar' || lang === 'am' ? lang : 'am';
+    const nowIso = new Date().toISOString();
+    if (!Array.isArray(db.pushSubscriptions)) db.pushSubscriptions = [];
+    const existing = db.pushSubscriptions.find((s) => s.endpoint === endpoint);
+
+    if (existing) {
+      existing.keys = { p256dh, auth: authKey };
+      existing.lang = cleanLang;
+      if (boundUserId) {
+        existing.user_id = boundUserId;
+        existing.role = boundRole;
+      }
+      existing.updated_at = nowIso;
+    } else {
+      const created: PushSubscriptionRecord = {
+        id: makeId('psub'),
+        endpoint,
+        keys: { p256dh, auth: authKey },
+        user_id: boundUserId,
+        role: boundRole,
+        lang: cleanLang,
+        created_at: nowIso,
+        updated_at: nowIso,
+        last_sent_at: null,
+      };
+      db.pushSubscriptions.unshift(created);
+      if (db.pushSubscriptions.length > 5000) {
+        db.pushSubscriptions = db.pushSubscriptions.slice(0, 5000);
+      }
+    }
+
+    saveDb();
+    res.json({
+      ok: true,
+      subscribed: true,
+      boundRole,
+    });
+  });
+
+  app.post('/api/push/unsubscribe', (req, res) => {
+    const endpoint = typeof (req.body as { endpoint?: unknown })?.endpoint === 'string'
+      ? String((req.body as { endpoint?: string }).endpoint).trim()
+      : '';
+    if (!endpoint) {
+      res.status(400).json({ error: 'Endpoint required' });
+      return;
+    }
+    const db = loadDb();
+    if (Array.isArray(db.pushSubscriptions)) {
+      db.pushSubscriptions = db.pushSubscriptions.filter((s) => s.endpoint !== endpoint);
+      saveDb();
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/test', async (req, res) => {
+    const ipKey = (req.ip || req.socket?.remoteAddress || 'unknown').toString();
+    const now = Date.now();
+    const last = pushTestCooldown.get(ipKey) ?? 0;
+    if (now - last < 5000) {
+      res.status(429).json({ error: 'Please wait a few seconds before testing again.' });
+      return;
+    }
+    pushTestCooldown.set(ipKey, now);
+    const endpoint = typeof (req.body as { endpoint?: unknown })?.endpoint === 'string'
+      ? String((req.body as { endpoint?: string }).endpoint).trim()
+      : '';
+    if (!isValidPushEndpoint(endpoint)) {
+      res.status(400).json({ error: 'Valid push endpoint required' });
+      return;
+    }
+    const db = loadDb();
+    const sub = (db.pushSubscriptions ?? []).find((s) => s.endpoint === endpoint);
+    if (!sub) {
+      res.status(404).json({ error: 'Subscription not registered on server' });
+      return;
+    }
+    const result = await sendWebPushToTargets(db, [sub], {
+      title_am: 'አል-ፈላህ ማሳወቂያ ተሳክቷል!',
+      title_en: 'Al-Falah Background Alerts Ready!',
+      title_ar: 'تم تفعيل إشعارات مركز الفلاح بنجاح!',
+      body_am: 'አፑ ቢዘጋም እንኳ ቀጥታ ስርጭት፣ መልዕክቶች እና የቁርዓን ሰዓት ማሳወቂያዎች በስልክዎ ላይ ይደርሱዎታል።',
+      body_en: 'Notifications for live classes, messages, and Quran study times will now reach your device even when the app is closed.',
+      body_ar: 'ستصلك تنبيهات البث المباشر والرسائل ومواعيد القرآن حتى عندما يكون التطبيق مغلقاً.',
+      url: '/',
+      tag: 'alfalah-test',
+    });
+    res.json({ ok: result.sent > 0, ...result });
+  });
+
+  app.get('/api/push/stats', requireAuth, (req: AuthedRequest, res) => {
+    if (!isAdminOrOwnerRole(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const subs = db.pushSubscriptions ?? [];
+    res.json({
+      total: subs.length,
+      staff: subs.filter((s) => Boolean(s.role) && s.role !== 'student').length,
+      students: subs.filter((s) => s.role === 'student').length,
+      publicGuests: subs.filter((s) => !s.role).length,
+    });
+  });
+
+  app.post('/api/push/broadcast', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    if (!isAdminOrOwnerRole(role) || !isExclusiveAdminEmail(user.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      title_am?: string;
+      title_en?: string;
+      body_am?: string;
+      body_en?: string;
+      url?: string;
+      audience?: string;
+    };
+    const cleanBodyAm = (body.body_am ?? '').trim().slice(0, 260);
+    const cleanBodyEn = (body.body_en ?? '').trim().slice(0, 260);
+    if (!cleanBodyAm && !cleanBodyEn) {
+      res.status(400).json({ error: 'Announcement message is required' });
+      return;
+    }
+    const cleanTitleAm = (body.title_am ?? '').trim().slice(0, 120) || 'የአል-ፈላህ ማዕከል ማሳወቂያ';
+    const cleanTitleEn = (body.title_en ?? '').trim().slice(0, 120) || 'Al-Falah Center Notice';
+    const rawUrl = (body.url ?? '/').trim();
+    const safeUrl = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? rawUrl.slice(0, 160) : '/';
+    const audience: PushBroadcastAudience =
+      body.audience === 'staff' ||
+      body.audience === 'students' ||
+      body.audience === 'public'
+        ? body.audience
+        : 'all';
+
+    const db = loadDb();
+    const targets = filterSubscriptionsByAudience(db, audience);
+    const result = await sendWebPushToTargets(db, targets, {
+      title_am: cleanTitleAm,
+      title_en: cleanTitleEn,
+      title_ar: cleanTitleEn,
+      body_am: cleanBodyAm || cleanBodyEn,
+      body_en: cleanBodyEn || cleanBodyAm,
+      body_ar: cleanBodyEn || cleanBodyAm,
+      url: safeUrl,
+      tag: `admin-broadcast-${audience}`,
+      urgent: true,
+    });
+
+    // Also record in portal alerts when targeting portal audiences
+    if (audience === 'all' || audience === 'staff' || audience === 'students') {
+      db.notifications.unshift({
+        id: makeId('not'),
+        user_id: null,
+        target_role: audience === 'students' ? 'student' : null,
+        title_en: `${cleanTitleEn}: ${cleanBodyEn || cleanBodyAm}`,
+        title_am: `${cleanTitleAm}: ${cleanBodyAm || cleanBodyEn}`,
+        link: safeUrl,
+        is_read: false,
+        created_at: new Date().toISOString(),
+      });
+      saveDb();
+    }
+
+    res.json({
+      ok: true,
+      audience,
+      total: targets.length,
+      ...result,
+    });
+  });
+
+  // End-to-End Encryption (E2EE) Public Key Registry & Zero-Knowledge Backup Vault
+  app.get('/api/e2ee/keys', requireAuth, (_req: AuthedRequest, res) => {
+    const db = loadDb();
+    res.json({ keys: db.e2eeKeys ?? {} });
+  });
+
+  app.post('/api/e2ee/public-key', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const { public_key } = req.body as { public_key?: unknown };
+    if (!isValidEcPublicJwk(public_key)) {
+      res.status(400).json({ error: 'Valid ECDH P-256 public JWK required (no private key allowed)' });
+      return;
+    }
+    const cleanPub = sanitizeEcPublicJwk(public_key);
+    const fingerprint = computeJwkFingerprint(cleanPub);
+    const db = loadDb();
+    const record: E2eePublicKeyRecord = {
+      user_id: user.id,
+      public_key: cleanPub,
+      fingerprint,
+      updated_at: new Date().toISOString(),
+    };
+    db.e2eeKeys[user.id] = record;
+    if (liveBroadcast.active && liveBroadcast.hostUserId === user.id) {
+      liveBroadcast.hostPubKey = cleanPub;
+      liveBroadcast.hostFingerprint = fingerprint;
+    }
+    saveDb();
+    res.json({ key: record });
+  });
+
+  app.get('/api/e2ee/backup', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const backup = db.e2eeBackups?.[req.authUser!.id] ?? null;
+    res.json({ backup });
+  });
+
+  app.post('/api/e2ee/backup', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const { salt, iv, ciphertext, fingerprint } = req.body as Partial<E2eeEncryptedBackup>;
+    if (
+      typeof salt !== 'string' ||
+      salt.length < 12 ||
+      salt.length > 128 ||
+      typeof iv !== 'string' ||
+      iv.length < 8 ||
+      iv.length > 64 ||
+      typeof ciphertext !== 'string' ||
+      ciphertext.length < 24 ||
+      ciphertext.length > 16000 ||
+      typeof fingerprint !== 'string' ||
+      fingerprint.length < 8 ||
+      fingerprint.length > 64
+    ) {
+      res.status(400).json({ error: 'Valid client-encrypted key backup payload required' });
+      return;
+    }
+    const db = loadDb();
+    const backup: E2eeEncryptedBackup = {
+      v: 1,
+      salt,
+      iv,
+      ciphertext,
+      fingerprint,
+      updated_at: new Date().toISOString(),
+    };
+    db.e2eeBackups[user.id] = backup;
+    saveDb();
+    res.json({ ok: true, backup });
+  });
+
+  // Direct Staff-to-Admin / Owner Messages
+  app.get('/api/messages', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    res.json({ messages: getScopedMessages(db, req.authUser!, req.activeRole!) });
+  });
+
+  app.post('/api/messages', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const { subject, body, target_role, e2ee } = req.body as {
+      subject?: string;
+      body?: string;
+      target_role?: Role;
+      e2ee?: unknown;
+    };
+    const hasE2ee = e2ee !== undefined && e2ee !== null;
+    if (hasE2ee && !isValidE2eeEnvelope(e2ee)) {
+      res.status(400).json({ error: 'Invalid end-to-end encrypted envelope' });
+      return;
+    }
+    const cleanSubject = hasE2ee ? '[E2EE]' : (subject ?? '').trim().slice(0, 180);
+    const cleanBody = hasE2ee ? '[Encrypted]' : (body ?? '').trim().slice(0, 3000);
+    if (!hasE2ee && (!cleanSubject || !cleanBody)) {
+      res.status(400).json({ error: 'Subject and message are required' });
+      return;
+    }
+    const target: Role =
+      role === 'admin' || role === 'owner'
+        ? isValidRole(target_role) && target_role !== 'student'
+          ? target_role
+          : 'supervisor'
+        : target_role === 'owner'
+          ? 'owner'
+          : 'admin';
+    const msg: StaffMessage = {
+      id: makeId('smsg'),
+      sender_id: user.id,
+      sender_name: user.full_name || user.email,
+      sender_role: role,
+      target_role: target,
+      subject: cleanSubject,
+      body: cleanBody,
+      e2ee: hasE2ee ? (e2ee as E2eeEnvelope) : null,
+      is_read: false,
+      created_at: new Date().toISOString(),
+    };
+    db.staffMessages.unshift(msg);
+    pushNotification(db, {
+      target_role: target,
+      title_en: hasE2ee
+        ? `Encrypted direct message (E2EE) from ${user.full_name} (${role})`
+        : `Direct message from ${user.full_name} (${role}): ${cleanSubject}`,
+      title_am: hasE2ee
+        ? `ከ${user.full_name} (${role}) የተመሰጠረ (E2EE) ቀጥታ መልዕክት ደርሷል`
+        : `ከ${user.full_name} (${role}) ቀጥታ መልዕክት፦ ${cleanSubject}`,
+      link: '/notifications',
+    });
+    saveDb();
+    res.json({ message: msg });
+  });
+
+  app.post('/api/messages/:id/reply', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const msg = db.staffMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found' });
+      return;
+    }
+    if (msg.target_role !== role && !(role === 'owner' && msg.target_role === 'admin')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const { reply_body, reply_e2ee } = req.body as { reply_body?: string; reply_e2ee?: unknown };
+    const hasE2ee = reply_e2ee !== undefined && reply_e2ee !== null;
+    if (hasE2ee && !isValidE2eeEnvelope(reply_e2ee)) {
+      res.status(400).json({ error: 'Invalid end-to-end encrypted reply envelope' });
+      return;
+    }
+    const cleanReply = hasE2ee ? '[Encrypted]' : (reply_body ?? '').trim().slice(0, 3000);
+    if (!hasE2ee && !cleanReply) {
+      res.status(400).json({ error: 'Reply message is required' });
+      return;
+    }
+    msg.reply_body = cleanReply;
+    msg.reply_e2ee = hasE2ee ? (reply_e2ee as E2eeEnvelope) : null;
+    msg.replied_by = user.id;
+    msg.replied_at = new Date().toISOString();
+    msg.is_read = true;
+    const senderLabel = user.full_name || role;
+    pushNotification(db, {
+      user_id: msg.sender_id,
+      title_en: hasE2ee ? `Encrypted reply (E2EE) from ${senderLabel}` : `Reply from ${senderLabel}: ${msg.subject}`,
+      title_am: hasE2ee ? `ከ${senderLabel} የተመሰጠረ (E2EE) መልስ ደርሷል` : `ከ${senderLabel} የተላከ መልስ፦ ${msg.subject}`,
+      link: '/notifications',
+    });
+    saveDb();
+    res.json({ message: msg });
+  });
+
+  app.post('/api/messages/mark-all-read', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    for (const m of db.staffMessages) {
+      if (m.target_role === role || (role === 'owner' && m.target_role === 'admin')) {
+        m.is_read = true;
+      }
+    }
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/messages/:id/read', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    const msg = db.staffMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found' });
+      return;
+    }
+    if (msg.target_role !== role && !(role === 'owner' && msg.target_role === 'admin')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    msg.is_read = true;
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // Users / Accounts
+  app.get('/api/users', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.createAccounts(role) && !perms.issueUserLoginLink(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    res.json({
+      users: db.accounts.map((a) => sanitizeAccount(a, { maskExclusiveEmail: true })),
+      students: db.students,
+    });
+  });
+
+  app.post('/api/users', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.createAccounts(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { full_name, email, phone, password, roles, student_id } = req.body as {
+      full_name?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      roles?: Role[];
+      student_id?: string | null;
+    };
+    if (!full_name?.trim() || !email?.trim() || !password || password.length < 8 || !roles?.length) {
+      res.status(400).json({ error: 'Full name, email, 8+ char password, and at least one role are required' });
+      return;
+    }
+    const validRoles = roles.filter((r): r is Role => isValidRole(r));
+    if (validRoles.length === 0) {
+      res.status(400).json({ error: 'Valid roles required' });
+      return;
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    if (validRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(cleanEmail)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    if (db.accounts.some((a) => a.email.toLowerCase() === cleanEmail)) {
+      res.status(400).json({ error: 'An account with this email already exists' });
+      return;
+    }
+    const account: AccountRecord = {
+      id: makeId('u'),
+      email: cleanEmail,
+      password: hashPassword(password),
+      full_name: full_name.trim(),
+      phone: (phone ?? '').trim(),
+      is_active: true,
+      roles: validRoles,
+      student_id: student_id || null,
+      created_at: new Date().toISOString(),
+    };
+    if (student_id) {
+      const st = db.students.find((s) => s.id === student_id);
+      if (st) st.user_id = account.id;
+    }
+    db.accounts.push(account);
+    const primaryRole: Role = validRoles.find((r) => r !== 'student') ?? validRoles[0];
+    const issued = issuePortalLoginLinkRecord(db, {
+      studentId: account.student_id ?? null,
+      userId: account.id,
+      targetRole: primaryRole,
+      createdBy: req.authUser!.id,
+    });
+    saveDb();
+    const publicAppUrl = getServerPublicAppUrl(db, req);
+    const directLoginUrl = buildPublicPortalUrl(issued.loginPath, { serverPublicUrl: publicAppUrl });
+    res.json({
+      user: sanitizeAccount(account),
+      directLoginPath: issued.loginPath,
+      directLoginUrl,
+      directLoginRole: primaryRole,
+      publicAppUrl,
+    });
+  });
+
+  app.patch('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.createAccounts(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const acc = db.accounts.find((a) => a.id === req.params.id);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    const { full_name, phone, is_active, roles, password, student_id } = req.body as Partial<AccountRecord>;
+    if (full_name !== undefined) acc.full_name = full_name.trim();
+    if (phone !== undefined) acc.phone = phone.trim();
+    if (is_active !== undefined) acc.is_active = Boolean(is_active);
+    if (roles && roles.length > 0) {
+      const validRoles = roles.filter((r): r is Role => isValidRole(r));
+      if (validRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
+        res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+        return;
+      }
+      if (validRoles.length > 0) acc.roles = validRoles;
+    }
+    if (password && password.length >= 8) {
+      acc.password = hashPassword(password);
+      acc.sessions_revoked_before = Date.now();
+    }
+    if (student_id !== undefined) {
+      acc.student_id = student_id || null;
+      if (student_id) {
+        const st = db.students.find((s) => s.id === student_id);
+        if (st) st.user_id = acc.id;
+      }
+    }
+    if (acc.is_active === false) {
+      revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
+    }
+    saveDb();
+    res.json({ user: sanitizeAccount(acc, { maskExclusiveEmail: true }) });
+  });
+
+  app.delete('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.deleteAccounts(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const acc = db.accounts.find((a) => a.id === req.params.id);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    if (acc.id === req.authUser!.id || isExclusiveAdminEmail(acc.email)) {
+      res.status(400).json({ error: 'CANNOT_DELETE_SELF' });
+      return;
+    }
+    revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
+    db.ustazSlots = db.ustazSlots.filter((s) => s.ustaz_id !== acc.id);
+    db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
+      (a) => a.student_user_id !== acc.id && a.ustaz_id !== acc.id
+    );
+    for (const st of db.students) {
+      if (st.user_id === acc.id) st.user_id = null;
+      if (st.ustaz_id === acc.id) st.ustaz_id = null;
+    }
+    for (const grp of db.groups) {
+      if (grp.supervisor_id === acc.id) grp.supervisor_id = null;
+      if (grp.ustaz_id === acc.id) grp.ustaz_id = null;
+    }
+    db.accounts = db.accounts.filter((a) => a.id !== acc.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/users/:id/login-link', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.issueUserLoginLink(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const acc = db.accounts.find((a) => a.id === req.params.id);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    if (!acc.is_active) {
+      res.status(400).json({ error: 'INACTIVE' });
+      return;
+    }
+    const requestedRole = (req.body as { role?: string } | undefined)?.role;
+    const defaultRole = acc.roles.find((r) => r !== 'student') ?? acc.roles[0];
+    const targetRole: Role =
+      requestedRole && isValidRole(requestedRole) && acc.roles.includes(requestedRole)
+        ? requestedRole
+        : defaultRole;
+    if (!targetRole) {
+      res.status(400).json({ error: 'Account has no assigned role' });
+      return;
+    }
+    if (isAdminOrOwnerRole(targetRole) && !isExclusiveAdminEmail(acc.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    if (targetRole === 'student' && acc.student_id) {
+      const st = db.students.find((s) => s.id === acc.student_id);
+      if (st && (st.status === 'left' || st.status === 'cancelled')) {
+        res.status(400).json({ error: 'Cannot issue login link for a student who left or was cancelled' });
+        return;
+      }
+    }
+    const issued = issuePortalLoginLinkRecord(db, {
+      studentId: acc.student_id ?? null,
+      userId: acc.id,
+      targetRole,
+      createdBy: req.authUser!.id,
+    });
+    saveDb();
+    const publicAppUrl = getServerPublicAppUrl(db, req);
+    const loginUrl = buildPublicPortalUrl(issued.loginPath, { serverPublicUrl: publicAppUrl });
+    res.json({
+      ...issued,
+      loginUrl,
+      publicAppUrl,
+      fullName: acc.full_name,
+      studentName: acc.full_name,
+    });
+  });
+
+  app.post('/api/users/:id/revoke-login-links', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.issueUserLoginLink(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const acc = db.accounts.find((a) => a.id === req.params.id);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/users/:id/student-login-link', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.createAccounts(req.activeRole!) && !perms.issueUserLoginLink(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const acc = db.accounts.find((a) => a.id === req.params.id);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    if (!acc.is_active) {
+      res.status(400).json({ error: 'INACTIVE' });
+      return;
+    }
+    const targetRole: Role = acc.roles.includes('student') ? 'student' : acc.roles[0];
+    if (targetRole === 'student' && acc.student_id) {
+      const st = db.students.find((s) => s.id === acc.student_id);
+      if (st && (st.status === 'left' || st.status === 'cancelled')) {
+        res.status(400).json({ error: 'Cannot issue login link for a student who left or was cancelled' });
+        return;
+      }
+    }
+    const issued = issuePortalLoginLinkRecord(db, {
+      studentId: acc.student_id ?? null,
+      userId: acc.id,
+      targetRole,
+      createdBy: req.authUser!.id,
+    });
+    saveDb();
+    const publicAppUrl = getServerPublicAppUrl(db, req);
+    const loginUrl = buildPublicPortalUrl(issued.loginPath, { serverPublicUrl: publicAppUrl });
+    res.json({
+      ...issued,
+      loginUrl,
+      publicAppUrl,
+      fullName: acc.full_name,
+      studentName: acc.full_name,
+    });
+  });
+
+  // Students
+  app.get('/api/students', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    let list = db.students;
+    if (role === 'supervisor') {
+      const ownGroups = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+      list = list.filter((s) => (s.group_id && ownGroups.has(s.group_id)) || s.registered_by === user.id);
+    } else if (role === 'ustaz') {
+      const ownUstazGroups = new Set(db.groups.filter((g) => g.ustaz_id === user.id).map((g) => g.id));
+      list = list.filter(
+        (s) =>
+          s.ustaz_id === user.id ||
+          (s.group_id && ownUstazGroups.has(s.group_id)) ||
+          s.registered_by === user.id
+      );
+    } else if (role === 'operator' || role === 'media_officer' || role === 'qa') {
+      list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id);
+    }
+    res.json({ students: list });
+  });
+
+  function sanitizeDateYYYYMMDD(raw: unknown): string | null {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const s = String(raw).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+    return Number.isNaN(Date.parse(s)) ? null : s;
+  }
+
+  function sanitizeTimeHHMM(raw: unknown): string | null {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const s = String(raw).trim();
+    return parseMinutesHHMM(s) !== null ? s : null;
+  }
+
+  function sanitizePaidMonths(raw: unknown): number | null {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return null;
+    const rounded = Math.trunc(n);
+    if (rounded < 0 || rounded > 120) return null;
+    return rounded;
+  }
+
+  function sanitizeFeeAmountEtb(raw: unknown): number | null {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.min(1_000_000, Math.round(n));
+  }
+
+  function sanitizeEnrollmentType(raw: unknown): 'trial' | 'regular' {
+    return raw === 'trial' ? 'trial' : 'regular';
+  }
+
+  function phonesMatchForStatusLookup(storedPhone: string, providedPhone: string): boolean {
+    const a = storedPhone.replace(/\D+/g, '');
+    const b = providedPhone.replace(/\D+/g, '');
+    if (a.length < 6 || b.length < 6) return false;
+    if (a === b) return true;
+    const tailLen = Math.min(9, a.length, b.length);
+    return tailLen >= 8 && a.slice(-tailLen) === b.slice(-tailLen);
+  }
+
+  function ensureStudentAccountAndIssueLoginLink(
+    db: ReturnType<typeof loadDb>,
+    st: Student,
+    actorId: string
+  ): { ok: true; loginPath: string; expiresAt: string } | { ok: false; error: string } {
+    if (st.status === 'left' || st.status === 'cancelled') {
+      return { ok: false, error: 'Cannot issue login link for a student who left or was cancelled' };
+    }
+    let account = db.accounts.find(
+      (a) =>
+        ((st.user_id && a.id === st.user_id) || a.student_id === st.id) &&
+        a.roles.includes('student') &&
+        a.roles.every((r) => r === 'student')
+    );
+
+    if (!account && st.user_id) {
+      const linked = db.accounts.find((a) => a.id === st.user_id);
+      if (linked && linked.roles.some((r) => r !== 'student')) {
+        return {
+          ok: false,
+          error: 'Linked account holds staff roles; create a dedicated student account first',
+        };
+      }
+    }
+
+    if (account) {
+      if (!account.is_active) {
+        return { ok: false, error: 'INACTIVE' };
+      }
+      st.user_id = account.id;
+      account.student_id = st.id;
+    } else {
+      const baseSlug = st.id.replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'student';
+      let email = `student.${baseSlug}@student.alhudagateway.et`;
+      if (db.accounts.some((a) => a.email.toLowerCase() === email)) {
+        email = `student.${baseSlug}.${crypto.randomBytes(3).toString('hex')}@student.alhudagateway.et`;
+      }
+      account = {
+        id: makeId('u-st'),
+        email,
+        password: hashPassword(crypto.randomBytes(24).toString('hex')),
+        full_name: st.full_name,
+        phone: st.phone || '',
+        is_active: true,
+        roles: ['student'],
+        student_id: st.id,
+        created_at: new Date().toISOString(),
+      };
+      db.accounts.push(account);
+      st.user_id = account.id;
+    }
+
+    const issued = issueStudentLoginLinkRecord(db, {
+      studentId: st.id,
+      userId: account.id,
+      createdBy: actorId,
+    });
+    return { ok: true, loginPath: issued.loginPath, expiresAt: issued.expiresAt };
+  }
+
+  app.post('/api/students', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.registerStudents(role) && !perms.addStudentLead(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const {
+      full_name,
+      phone,
+      group_id,
+      course_id,
+      referrer_id,
+      source,
+      start_date,
+      paid_months,
+      enrollment_type,
+      fee_amount_etb,
+      remaining_lessons,
+      preferred_start_time,
+      preferred_end_time,
+      preferred_time_note,
+    } = req.body as Partial<Student>;
+    if (!full_name?.trim()) {
+      res.status(400).json({ error: 'Student name required' });
+      return;
+    }
+    const cleanGroupId = group_id && db.groups.some((g) => g.id === group_id) ? group_id : null;
+    const cleanCourseId = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
+    const cleanStartDate = sanitizeDateYYYYMMDD(start_date) ?? new Date().toISOString().slice(0, 10);
+    const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
+    const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months);
+    const cleanPrefStart = sanitizeTimeHHMM(preferred_start_time);
+    const cleanPrefEnd = sanitizeTimeHHMM(preferred_end_time);
+    const courseObj = cleanCourseId ? db.courses.find((c) => c.id === cleanCourseId) : undefined;
+    const explicitFee = sanitizeFeeAmountEtb(fee_amount_etb);
+    const computedFeeEtb =
+      explicitFee !== null
+        ? explicitFee
+        : cleanEnrollmentType === 'trial'
+        ? 0
+        : courseObj && cleanPaidMonths !== null
+        ? (courseObj.monthly_fee_etb ?? 1500) * cleanPaidMonths
+        : null;
+
+    const student: Student = {
+      id: makeId('st'),
+      full_name: full_name.trim().slice(0, 140),
+      phone: (phone ?? '').trim().slice(0, 40),
+      group_id: cleanGroupId,
+      ustaz_id: null,
+      course_id: cleanCourseId,
+      status: 'pending',
+      referrer_id: perms.registerStudents(role) ? referrer_id || null : user.id,
+      registered_by: user.id,
+      source: (source ?? '').trim().slice(0, 120),
+      start_date: cleanStartDate,
+      paid_months: cleanPaidMonths,
+      enrollment_type: cleanEnrollmentType,
+      fee_amount_etb: computedFeeEtb,
+      remaining_lessons: (remaining_lessons ?? '').trim().slice(0, 500) || null,
+      preferred_start_time: cleanPrefStart,
+      preferred_end_time: cleanPrefEnd,
+      preferred_time_note: (preferred_time_note ?? '').trim().slice(0, 200) || null,
+      created_at: new Date().toISOString(),
+    };
+    db.students.unshift(student);
+    pushNotification(db, {
+      target_role: 'finance',
+      title_en: `Pending student registration: ${student.full_name}`,
+      title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
+      link: '/students',
+    });
+    saveDb();
+    res.json({ student });
+  });
+
+  app.patch('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const db = loadDb();
+    const st = db.students.find((s) => s.id === req.params.id);
+    if (!st) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+
+    const {
+      full_name,
+      phone,
+      group_id,
+      ustaz_id,
+      course_id,
+      referrer_id,
+      source,
+      status,
+      leave_reason_id,
+      leave_note,
+      start_date,
+      paid_months,
+      enrollment_type,
+      fee_amount_etb,
+      remaining_lessons,
+      preferred_start_time,
+      preferred_end_time,
+      preferred_time_note,
+    } = req.body as Partial<Student>;
+
+    const ownSupervisorGroup =
+      role === 'supervisor' &&
+      ((st.group_id && db.groups.some((g) => g.id === st.group_id && g.supervisor_id === user.id)) ||
+        st.registered_by === user.id);
+    const canEditFields = perms.registerStudents(role) || Boolean(ownSupervisorGroup);
+
+    const hasFieldUpdates =
+      full_name !== undefined ||
+      phone !== undefined ||
+      group_id !== undefined ||
+      ustaz_id !== undefined ||
+      course_id !== undefined ||
+      referrer_id !== undefined ||
+      source !== undefined ||
+      start_date !== undefined ||
+      paid_months !== undefined ||
+      enrollment_type !== undefined ||
+      fee_amount_etb !== undefined ||
+      remaining_lessons !== undefined ||
+      preferred_start_time !== undefined ||
+      preferred_end_time !== undefined ||
+      preferred_time_note !== undefined;
+
+    if (hasFieldUpdates && !canEditFields) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const effectiveStatus = status && status !== st.status ? status : st.status;
+    if (ustaz_id !== undefined) {
+      const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
+      if (nextUstazId) {
+        if (effectiveStatus !== 'approved') {
+          res.status(400).json({ error: 'USTAZ_REQUIRES_FINANCE_APPROVAL' });
+          return;
+        }
+        const validUstaz = db.accounts.some(
+          (a) => a.id === nextUstazId && a.is_active && a.roles.includes('ustaz')
+        );
+        if (!validUstaz) {
+          res.status(400).json({ error: 'Valid active Ustaz account required' });
+          return;
+        }
+      }
+    }
+
+    if (status && status !== st.status) {
+      if ((status === 'approved' || status === 'cancelled') && !perms.approveStudentRegistration(role)) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (status === 'left' && !perms.markStudentLeft(role)) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      const prevStatus = st.status;
+      st.status = status;
+
+      if (status === 'approved' && prevStatus === 'pending') {
+        st.approved_at = new Date().toISOString();
+        if (st.referrer_id) {
+          const refAccount = db.accounts.find((a) => a.id === st.referrer_id);
+          const refRole = refAccount?.roles?.[0];
+          const amount =
+            (refRole && db.payrollSettings?.referral_by_role?.[refRole]) ??
+            db.payrollSettings?.referral_default ??
+            150;
+          if (amount > 0) {
+            const adj: PayrollAdjustment = {
+              id: makeId('adj'),
+              user_id: st.referrer_id,
+              month: st.approved_at.slice(0, 7),
+              type: 'bonus',
+              source: 'referral',
+              amount,
+              reason: `Approved student referral: ${st.full_name}`,
+              student_id: st.id,
+              waived: false,
+              created_by: user.id,
+              created_at: new Date().toISOString(),
+            };
+            db.payrollAdjustments.unshift(adj);
+            pushNotification(db, {
+              user_id: st.referrer_id,
+              title_en: `Referral bonus (${amount} ETB) added for ${st.full_name}`,
+              title_am: `ለ${st.full_name} የሪፈራል ጉርሻ (${amount} ብር) ተጨምሯል`,
+              link: '/payroll',
+            });
+          }
+        }
+      }
+
+      if (status === 'left') {
+        st.leave_reason_id = leave_reason_id || null;
+        st.leave_note = leave_note || null;
+        st.left_at = new Date().toISOString();
+        const reason = db.leaveReasons.find((r) => r.id === leave_reason_id);
+        const group = db.groups.find((g) => g.id === st.group_id);
+        if (reason?.counts_penalty && group?.supervisor_id && db.payrollSettings.supervisor_penalty > 0) {
+          const penaltyAmount = db.payrollSettings.supervisor_penalty;
+          db.payrollAdjustments.unshift({
+            id: makeId('adj'),
+            user_id: group.supervisor_id,
+            month: st.left_at.slice(0, 7),
+            type: 'deduction',
+            source: 'penalty',
+            amount: penaltyAmount,
+            reason: `Student left (${reason.name_en}): ${st.full_name}`,
+            student_id: st.id,
+            waived: false,
+            created_by: user.id,
+            created_at: new Date().toISOString(),
+          });
+          pushNotification(db, {
+            user_id: group.supervisor_id,
+            title_en: `Supervisor penalty (${penaltyAmount} ETB) recorded for ${st.full_name}`,
+            title_am: `ለ${st.full_name} የሱፐርቫይዘር ቅጣት (${penaltyAmount} ብር) ተመዝግቧል`,
+            link: '/payroll',
+          });
+        }
+      }
+    } else if (!canEditFields) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    if (canEditFields) {
+      if (full_name !== undefined) st.full_name = full_name.trim().slice(0, 140);
+      if (phone !== undefined) st.phone = phone.trim().slice(0, 40);
+      if (group_id !== undefined) {
+        st.group_id = group_id && db.groups.some((g) => g.id === group_id) ? group_id : null;
+      }
+      if (course_id !== undefined) {
+        st.course_id = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
+      }
+      if (referrer_id !== undefined && perms.registerStudents(role)) {
+        st.referrer_id = referrer_id || null;
+      }
+      if (source !== undefined) st.source = source.trim().slice(0, 120);
+      if (start_date !== undefined) st.start_date = sanitizeDateYYYYMMDD(start_date);
+      if (paid_months !== undefined) st.paid_months = sanitizePaidMonths(paid_months);
+      if (enrollment_type !== undefined) st.enrollment_type = sanitizeEnrollmentType(enrollment_type);
+      if (fee_amount_etb !== undefined) st.fee_amount_etb = sanitizeFeeAmountEtb(fee_amount_etb);
+      if (remaining_lessons !== undefined) {
+        st.remaining_lessons = (remaining_lessons ?? '').trim().slice(0, 500) || null;
+      }
+      if (preferred_start_time !== undefined) {
+        st.preferred_start_time = sanitizeTimeHHMM(preferred_start_time);
+      }
+      if (preferred_end_time !== undefined) {
+        st.preferred_end_time = sanitizeTimeHHMM(preferred_end_time);
+      }
+      if (preferred_time_note !== undefined) {
+        st.preferred_time_note = (preferred_time_note ?? '').trim().slice(0, 200) || null;
+      }
+      if (ustaz_id !== undefined) {
+        const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
+        const changed = st.ustaz_id !== nextUstazId;
+        if (changed && st.user_id) {
+          db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
+            (a) => !(a.student_user_id === st.user_id && a.ustaz_id !== nextUstazId)
+          );
+        }
+        st.ustaz_id = nextUstazId;
+        if (changed && nextUstazId) {
+          const ustazAcc = db.accounts.find((a) => a.id === nextUstazId);
+          const ustazName = ustazAcc?.full_name || 'Ustaz';
+          const grp = st.group_id ? db.groups.find((g) => g.id === st.group_id) : undefined;
+          const supAcc = grp?.supervisor_id
+            ? db.accounts.find((a) => a.id === grp.supervisor_id)
+            : undefined;
+          const supName = supAcc?.full_name || null;
+
+          if (st.user_id) {
+            pushNotification(db, {
+              user_id: st.user_id,
+              title_en: `Assigned Ustaz: ${ustazName}${supName ? ` · Supervisor: ${supName}` : ''}`,
+              title_am: `የተመደበልዎ ኡስታዝ፦ ${ustazName}${supName ? ` · ተቆጣጣሪ፦ ${supName}` : ''}`,
+              link: '/meetings',
+            });
+          }
+          if (grp?.supervisor_id) {
+            pushNotification(db, {
+              user_id: grp.supervisor_id,
+              title_en: `Student ${st.full_name} (${grp.name}) assigned to Ustaz ${ustazName}`,
+              title_am: `ተማሪ ${st.full_name} (${grp.name}) ለኡስታዝ ${ustazName} ተመድቧል`,
+              link: '/students',
+            });
+          }
+          pushNotification(db, {
+            user_id: nextUstazId,
+            title_en: `Student assigned to you: ${st.full_name}${supName ? ` (Supervisor: ${supName})` : ''}`,
+            title_am: `አዲስ ተማሪ ተመድቦልዎታል፦ ${st.full_name}${supName ? ` (ተቆጣጣሪ፦ ${supName})` : ''}`,
+            link: '/students',
+          });
+        }
+      }
+    }
+
+    if (st.status === 'left' || st.status === 'cancelled') {
+      st.ustaz_id = null;
+      db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
+        (a) => a.student_id !== st.id && (!st.user_id || a.student_user_id !== st.user_id)
+      );
+      revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
+    }
+    saveDb();
+    res.json({ student: st });
+  });
+
+  app.delete('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.deleteStudents(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const st = db.students.find((s) => s.id === req.params.id);
+    if (!st) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
+    db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
+      (a) => a.student_id !== st.id && (!st.user_id || a.student_user_id !== st.user_id)
+    );
+    for (const acc of db.accounts) {
+      if (acc.student_id === st.id) acc.student_id = null;
+    }
+    db.students = db.students.filter((s) => s.id !== st.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/students/:id/login-link', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const actor = req.authUser!;
+    if (!perms.issueStudentLoginLink(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const st = db.students.find((s) => s.id === req.params.id);
+    if (!st) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    if (role === 'supervisor') {
+      const ownGroups = new Set(db.groups.filter((g) => g.supervisor_id === actor.id).map((g) => g.id));
+      if (!st.group_id || !ownGroups.has(st.group_id)) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+    }
+    const result = ensureStudentAccountAndIssueLoginLink(db, st, actor.id);
+    if (!result.ok) {
+      const status = result.error.includes('staff roles') || result.error === 'INACTIVE' || result.error.startsWith('Cannot') ? 400 : 400;
+      res.status(status).json({ error: result.error });
+      return;
+    }
+    saveDb();
+    const publicAppUrl = getServerPublicAppUrl(db, req);
+    const loginUrl = buildPublicPortalUrl(result.loginPath, { serverPublicUrl: publicAppUrl });
+    res.json({
+      loginPath: result.loginPath,
+      loginUrl,
+      publicAppUrl,
+      expiresAt: result.expiresAt,
+      studentName: st.full_name,
+    });
+  });
+
+  app.post('/api/students/:id/revoke-login-links', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (role !== 'admin' && role !== 'owner') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const st = db.students.find((s) => s.id === req.params.id);
+    if (!st) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // Groups & Leave Reasons
+  app.get('/api/groups', requireAuth, (_req, res) => {
+    const db = loadDb();
+    res.json({ groups: db.groups, leaveReasons: db.leaveReasons, students: db.students });
+  });
+
+  app.post('/api/groups', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { name, supervisor_id, ustaz_id } = req.body as Partial<StudentGroup>;
+    if (!name?.trim()) {
+      res.status(400).json({ error: 'Group name required' });
+      return;
+    }
+    const group: StudentGroup = {
+      id: makeId('g'),
+      name: name.trim(),
+      supervisor_id: supervisor_id || null,
+      ustaz_id: ustaz_id || null,
+      created_at: new Date().toISOString(),
+    };
+    db.groups.push(group);
+    saveDb();
+    res.json({ group });
+  });
+
+  app.patch('/api/groups/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const g = db.groups.find((item) => item.id === req.params.id);
+    if (!g) {
+      res.status(404).json({ error: 'Group not found' });
+      return;
+    }
+    const { name, supervisor_id, ustaz_id } = req.body as Partial<StudentGroup>;
+    if (name !== undefined) g.name = name.trim();
+    if (supervisor_id !== undefined) g.supervisor_id = supervisor_id || null;
+    if (ustaz_id !== undefined) g.ustaz_id = ustaz_id || null;
+    saveDb();
+    res.json({ group: g });
+  });
+
+  app.delete('/api/groups/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    if (db.students.some((s) => s.group_id === req.params.id)) {
+      res.status(400).json({ error: 'GROUP_HAS_STUDENTS' });
+      return;
+    }
+    db.groups = db.groups.filter((g) => g.id !== req.params.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/leave-reasons', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { name_en, name_am, counts_penalty } = req.body as {
+      name_en?: string;
+      name_am?: string;
+      counts_penalty?: boolean;
+    };
+    if (!name_en?.trim() || !name_am?.trim()) {
+      res.status(400).json({ error: 'Both English and Amharic names required' });
+      return;
+    }
+    const item: LeaveReason = {
+      id: makeId('lr'),
+      name_en: name_en.trim(),
+      name_am: name_am.trim(),
+      counts_penalty: Boolean(counts_penalty),
+    };
+    db.leaveReasons.push(item);
+    saveDb();
+    res.json({ leaveReason: item });
+  });
+
+  app.patch('/api/leave-reasons/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const item = db.leaveReasons.find((r) => r.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Reason not found' });
+      return;
+    }
+    const { name_en, name_am, counts_penalty } = req.body as Partial<LeaveReason>;
+    if (name_en !== undefined) item.name_en = name_en.trim();
+    if (name_am !== undefined) item.name_am = name_am.trim();
+    if (counts_penalty !== undefined) item.counts_penalty = Boolean(counts_penalty);
+    saveDb();
+    res.json({ leaveReason: item });
+  });
+
+  app.delete('/api/leave-reasons/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    db.leaveReasons = db.leaveReasons.filter((r) => r.id !== req.params.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // Student Leave Requests
+  app.get('/api/leave-requests', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    const eligibleStudents = db.students.filter(
+      (s) => s.status === 'approved' && (role === 'admin' || (s.group_id && ownGroupIds.has(s.group_id)))
+    );
+    const list =
+      role === 'admin'
+        ? db.leaveRequests
+        : db.leaveRequests.filter((r) => r.requested_by === user.id);
+    res.json({ leaveRequests: list, students: db.students, eligibleStudents });
+  });
+
+  app.post('/api/leave-requests', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.requestStudentLeave(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { student_id, from_date, to_date, reason } = req.body as {
+      student_id?: string;
+      from_date?: string;
+      to_date?: string;
+      reason?: string;
+    };
+    if (!student_id || !from_date || !to_date || !reason?.trim()) {
+      res.status(400).json({ error: 'All fields are required' });
+      return;
+    }
+    if (to_date < from_date) {
+      res.status(400).json({ error: 'BAD_RANGE' });
+      return;
+    }
+    const item = {
+      id: makeId('lreq'),
+      student_id,
+      requested_by: req.authUser!.id,
+      from_date,
+      to_date,
+      reason: reason.trim(),
+      status: 'pending' as const,
+      created_at: new Date().toISOString(),
+    };
+    db.leaveRequests.unshift(item);
+    const st = db.students.find((s) => s.id === student_id);
+    pushNotification(db, {
+      target_role: 'admin',
+      title_en: `Student leave requested for ${st?.full_name ?? 'student'}`,
+      title_am: `ለ${st?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ቀርቧል`,
+      link: '/leave',
+    });
+    saveDb();
+    res.json({ leaveRequest: item });
+  });
+
+  app.patch('/api/leave-requests/:id/decide', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.decideStudentLeave(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const item = db.leaveRequests.find((r) => r.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Leave request not found' });
+      return;
+    }
+    const { status } = req.body as { status?: 'approved' | 'rejected' };
+    if (status !== 'approved' && status !== 'rejected') {
+      res.status(400).json({ error: 'Invalid status' });
+      return;
+    }
+    item.status = status;
+    item.decided_by = req.authUser!.id;
+    item.decided_at = new Date().toISOString();
+    const st = db.students.find((s) => s.id === item.student_id);
+    pushNotification(db, {
+      user_id: item.requested_by,
+      title_en: `Leave request for ${st?.full_name ?? 'student'} was ${status}`,
+      title_am: `የ${st?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ${status === 'approved' ? 'ጸድቋል' : 'ውድቅ ተደርጓል'}`,
+      link: '/leave',
+    });
+    saveDb();
+    res.json({ leaveRequest: item });
+  });
+
+  // Follow-ups & Notes & AI Priority
+  app.get('/api/followups', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    const cases =
+      role === 'supervisor'
+        ? db.studentCases.filter((c) => c.group_id && ownGroupIds.has(c.group_id))
+        : db.studentCases;
+    const caseIds = new Set(cases.map((c) => c.id));
+    const notes = db.caseNotes.filter((n) => caseIds.has(n.case_id));
+    const reviews =
+      role === 'supervisor'
+        ? db.aiFollowupReviews.filter((r) => r.user_id === user.id)
+        : db.aiFollowupReviews;
+    res.json({ cases, notes, reviews, students: db.students });
+  });
+
+  app.post('/api/followups', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.registerStudentCases(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { student_id, student_name, group_id, category, details, outcome } = req.body as {
+      student_id?: string | null;
+      student_name?: string;
+      group_id?: string | null;
+      category?: 'dropout' | 'returning' | 'needs_help';
+      details?: string;
+      outcome?: 'case_open' | 'case_in_progress' | 'case_resolved';
+    };
+    const resolvedStudent = student_id ? db.students.find((s) => s.id === student_id) : undefined;
+    const finalName = resolvedStudent?.full_name || student_name?.trim();
+    if (!finalName || !details?.trim()) {
+      res.status(400).json({ error: 'Student name and details required' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const item = {
+      id: makeId('case'),
+      student_id: resolvedStudent?.id ?? null,
+      student_name: finalName,
+      group_id: group_id ?? resolvedStudent?.group_id ?? null,
+      category: category ?? 'needs_help',
+      details: details.trim(),
+      outcome: outcome ?? 'case_open',
+      priority: null,
+      next_action: null,
+      created_by: req.authUser!.id,
+      created_at: now,
+      updated_at: now,
+    };
+    db.studentCases.unshift(item);
+    saveDb();
+    res.json({ item });
+  });
+
+  app.patch('/api/followups/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.registerStudentCases(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const item = db.studentCases.find((c) => c.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Case not found' });
+      return;
+    }
+    const { category, details, outcome, group_id } = req.body as Partial<typeof item>;
+    if (category) item.category = category;
+    if (details !== undefined) item.details = details.trim();
+    if (outcome) item.outcome = outcome;
+    if (group_id !== undefined) item.group_id = group_id || null;
+    item.updated_at = new Date().toISOString();
+    saveDb();
+    res.json({ item });
+  });
+
+  app.delete('/api/followups/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.deleteStudentCases(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    db.studentCases = db.studentCases.filter((c) => c.id !== req.params.id);
+    db.caseNotes = db.caseNotes.filter((n) => n.case_id !== req.params.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/followups/:id/notes', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.registerStudentCases(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const item = db.studentCases.find((c) => c.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Case not found' });
+      return;
+    }
+    const { contact_method, note } = req.body as {
+      contact_method?: 'call' | 'visit' | 'message' | 'meeting' | 'other';
+      note?: string;
+    };
+    if (!note?.trim()) {
+      res.status(400).json({ error: 'Note text required' });
+      return;
+    }
+    const created = {
+      id: makeId('cn'),
+      case_id: item.id,
+      author_id: req.authUser!.id,
+      contact_method: contact_method ?? 'call',
+      note: note.trim(),
+      created_at: new Date().toISOString(),
+    };
+    db.caseNotes.unshift(created);
+    item.updated_at = new Date().toISOString();
+    saveDb();
+    res.json({ note: created });
+  });
+
+  app.post('/api/followups/ai-priority', requireAuth, async (req: AuthedRequest, res) => {
+    if (!perms.runFollowupPriority(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const user = req.authUser!;
+    const { lang } = req.body as { lang?: 'am' | 'en' };
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    const openCases = db.studentCases.filter(
+      (c) => c.outcome !== 'case_resolved' && c.group_id && ownGroupIds.has(c.group_id)
+    );
+    if (openCases.length === 0) {
+      res.status(400).json({ error: 'NO_OPEN_CASES' });
+      return;
+    }
+    try {
+      const enriched = openCases.map((c) => ({
+        ...c,
+        notes: db.caseNotes.filter((n) => n.case_id === c.id),
+      }));
+      const aiResult = await prioritizeFollowupCases(enriched, lang === 'en' ? 'en' : 'am');
+      const reviewItems = aiResult.items.map((it) => {
+        const target = db.studentCases.find((c) => c.id === it.case_id);
+        if (target) {
+          target.priority = it.priority;
+          target.next_action = it.next_action;
+          target.updated_at = new Date().toISOString();
+        }
+        return {
+          case_id: it.case_id,
+          student_name: target?.student_name ?? 'Student',
+          priority: it.priority,
+          next_action: it.next_action,
+        };
+      });
+      const review = {
+        id: makeId('afr'),
+        user_id: user.id,
+        cases_count: openCases.length,
+        summary: aiResult.summary,
+        items: reviewItems,
+        created_at: new Date().toISOString(),
+      };
+      db.aiFollowupReviews.unshift(review);
+      saveDb();
+      res.json({ review });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = (err as Error & { status?: number }).status ?? 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // AI Student Check
+  app.get('/api/ai-checks', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const list = db.aiStudentChecks.filter((c) => c.user_id === req.authUser!.id);
+    res.json({ checks: list });
+  });
+
+  app.post('/api/ai-checks', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'supervisor') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const { input, lang } = req.body as { input?: string; lang?: 'am' | 'en' };
+    if (!input || input.trim().length < 10) {
+      res.status(400).json({ error: 'Input too short' });
+      return;
+    }
+    try {
+      const result = await analyzeStudentNotes(input.trim(), lang === 'en' ? 'en' : 'am');
+      const db = loadDb();
+      const record = {
+        id: makeId('aic'),
+        user_id: req.authUser!.id,
+        input: input.trim(),
+        result,
+        created_at: new Date().toISOString(),
+      };
+      db.aiStudentChecks.unshift(record);
+      saveDb();
+      res.json({ check: record });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = (err as Error & { status?: number }).status ?? 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // 1. PLANS & REPORTS (SUBMISSIONS)
+  app.get('/api/submissions', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const mine = db.submissions.filter((s) => s.author_id === user.id && s.author_role === role);
+    const toReview = perms.reviewSubmissions(role)
+      ? db.submissions.filter((s) => s.submitted_to_role === role && s.status !== 'draft')
+      : [];
+    res.json({ mine, toReview });
+  });
+
+  app.get('/api/submissions/activity-summary', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const from = (req.query.from as string) || '0000-01-01';
+    const to = (req.query.to as string) || '9999-12-31';
+    const logs = db.activityLogs.filter(
+      (a) => a.user_id === user.id && a.date >= from && a.date <= to
+    );
+    const lines = logs.map((l) => {
+      const qty = l.quantity !== null ? ` (${l.quantity})` : '';
+      return `• ${l.date} — ${l.activity_name}${qty}: ${l.description}`;
+    });
+    res.json({ summary: lines.join('\n'), count: logs.length });
+  });
+
+  app.post('/api/submissions', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const target = submissionTarget(role);
+    if (!target) {
+      res.status(403).json({ error: 'Your role does not submit plans or reports' });
+      return;
+    }
+    const db = loadDb();
+    const user = req.authUser!;
+    const { type, title, period, date_from, date_to, content, action } = req.body as Partial<Submission> & {
+      action?: 'draft' | 'submit';
+    };
+    if (!title?.trim() || !content?.trim() || !date_from || !date_to) {
+      res.status(400).json({ error: 'Title, period dates, and content are required' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const status = action === 'submit' ? 'submitted' : 'draft';
+    const sub: Submission = {
+      id: makeId('sub'),
+      author_id: user.id,
+      author_role: role,
+      submitted_to_role: target,
+      type: type === 'plan' ? 'plan' : 'report',
+      title: title.trim(),
+      period: period ?? 'week',
+      date_from,
+      date_to,
+      content: content.trim(),
+      status,
+      version: 1,
+      versions: [
+        {
+          version: 1,
+          title: title.trim(),
+          period: period ?? 'week',
+          date_from,
+          date_to,
+          content: content.trim(),
+          saved_at: now,
+        },
+      ],
+      history:
+        status === 'submitted'
+          ? [{ id: makeId('sh'), actor_id: user.id, action: 'submitted', version: 1, created_at: now }]
+          : [],
+      created_at: now,
+      updated_at: now,
+    };
+    db.submissions.unshift(sub);
+    if (status === 'submitted') {
+      pushNotification(db, {
+        target_role: target,
+        title_en: `New ${sub.type} submitted by ${user.full_name}`,
+        title_am: `በ${user.full_name} አዲስ ${sub.type === 'plan' ? 'እቅድ' : 'ሪፖርት'} ቀርቧል`,
+        link: `/submissions/${sub.id}`,
+      });
+    }
+    saveDb();
+    res.json({ submission: sub });
+  });
+
+  app.patch('/api/submissions/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const sub = db.submissions.find((s) => s.id === req.params.id);
+    if (!sub || sub.author_id !== user.id) {
+      res.status(404).json({ error: 'Submission not found' });
+      return;
+    }
+    if (sub.status !== 'draft' && sub.status !== 'returned') {
+      res.status(400).json({ error: 'Only drafts or returned submissions can be edited' });
+      return;
+    }
+    const { type, title, period, date_from, date_to, content, action } = req.body as Partial<Submission> & {
+      action?: 'draft' | 'submit';
+    };
+    const now = new Date().toISOString();
+    if (type) sub.type = type;
+    if (title !== undefined) sub.title = title.trim();
+    if (period) sub.period = period;
+    if (date_from) sub.date_from = date_from;
+    if (date_to) sub.date_to = date_to;
+    if (content !== undefined) sub.content = content.trim();
+
+    if (action === 'submit') {
+      if (sub.status === 'returned' || sub.history.some((h) => h.action === 'submitted')) {
+        sub.version += 1;
+      }
+      sub.status = 'submitted';
+      sub.versions.unshift({
+        version: sub.version,
+        title: sub.title,
+        period: sub.period,
+        date_from: sub.date_from,
+        date_to: sub.date_to,
+        content: sub.content,
+        saved_at: now,
+      });
+      sub.history.push({
+        id: makeId('sh'),
+        actor_id: user.id,
+        action: 'submitted',
+        version: sub.version,
+        created_at: now,
+      });
+      pushNotification(db, {
+        target_role: sub.submitted_to_role,
+        title_en: `${user.full_name} submitted ${sub.title} (v${sub.version})`,
+        title_am: `${user.full_name} "${sub.title}" (ማሻሻያ ${sub.version}) አቅርቧል`,
+        link: `/submissions/${sub.id}`,
+      });
+    } else {
+      sub.versions[0] = {
+        version: sub.version,
+        title: sub.title,
+        period: sub.period,
+        date_from: sub.date_from,
+        date_to: sub.date_to,
+        content: sub.content,
+        saved_at: now,
+      };
+    }
+    sub.updated_at = now;
+    saveDb();
+    res.json({ submission: sub });
+  });
+
+  app.post('/api/submissions/:id/review', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.reviewSubmissions(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const sub = db.submissions.find((s) => s.id === req.params.id);
+    if (!sub || sub.submitted_to_role !== role) {
+      res.status(404).json({ error: 'Submission not found for review' });
+      return;
+    }
+    const { decision, comment } = req.body as { decision?: 'accepted' | 'returned'; comment?: string };
+    if (decision !== 'accepted' && decision !== 'returned') {
+      res.status(400).json({ error: 'Invalid decision' });
+      return;
+    }
+    const now = new Date().toISOString();
+    sub.status = decision;
+    sub.reviewer_comment = comment?.trim() || undefined;
+    sub.reviewed_by = user.id;
+    sub.reviewed_at = now;
+    sub.updated_at = now;
+    sub.history.push({
+      id: makeId('sh'),
+      actor_id: user.id,
+      action: decision,
+      version: sub.version,
+      comment: comment?.trim() || undefined,
+      created_at: now,
+    });
+    pushNotification(db, {
+      user_id: sub.author_id,
+      title_en: `"${sub.title}" was ${decision}`,
+      title_am: `"${sub.title}" ${decision === 'accepted' ? 'ተቀባይነት አግኝቷል' : 'ተመልሷል'}`,
+      link: `/submissions/${sub.id}`,
+    });
+    saveDb();
+    res.json({ submission: sub });
+  });
+
+  // 2. ACTIVITY LOG
+  app.get('/api/activity', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (perms.viewStaffActivity(role)) {
+      res.json({ logs: db.activityLogs });
+      return;
+    }
+    if (perms.logActivity(role)) {
+      res.json({ logs: db.activityLogs.filter((l) => l.user_id === user.id) });
+      return;
+    }
+    res.status(403).json({ error: 'Forbidden' });
+  });
+
+  app.post('/api/activity', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.logActivity(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { date, activity_name, quantity, description } = req.body as {
+      date?: string;
+      activity_name?: string;
+      quantity?: number | null;
+      description?: string;
+    };
+    if (!date || !activity_name?.trim()) {
+      res.status(400).json({ error: 'Date and activity name are required' });
+      return;
+    }
+    const item = {
+      id: makeId('act'),
+      user_id: req.authUser!.id,
+      date,
+      activity_name: activity_name.trim(),
+      quantity: quantity !== undefined && quantity !== null && !Number.isNaN(Number(quantity)) ? Number(quantity) : null,
+      description: (description ?? '').trim(),
+      created_at: new Date().toISOString(),
+    };
+    db.activityLogs.unshift(item);
+    saveDb();
+    res.json({ log: item });
+  });
+
+  app.patch('/api/activity/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.logActivity(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const item = db.activityLogs.find((l) => l.id === req.params.id && l.user_id === req.authUser!.id);
+    if (!item) {
+      res.status(404).json({ error: 'Entry not found' });
+      return;
+    }
+    const { date, activity_name, quantity, description } = req.body as Partial<typeof item>;
+    if (date) item.date = date;
+    if (activity_name !== undefined) item.activity_name = activity_name.trim();
+    if (quantity !== undefined) item.quantity = quantity === null ? null : Number(quantity);
+    if (description !== undefined) item.description = description.trim();
+    saveDb();
+    res.json({ log: item });
+  });
+
+  app.delete('/api/activity/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.logActivity(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    db.activityLogs = db.activityLogs.filter(
+      (l) => !(l.id === req.params.id && l.user_id === req.authUser!.id)
+    );
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // 3. PAYROLL
+  app.get('/api/payroll', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const canViewAll = perms.viewAllSalaries(role);
+    const canViewOwn = perms.viewOwnSalary(role);
+
+    if (!canViewAll && !canViewOwn) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const staffUsers = db.accounts
+      .filter((a) => a.roles.some((r) => ['admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa'].includes(r)))
+      .map((a) => sanitizeAccount(a, { maskExclusiveEmail: true }));
+
+    if (canViewAll) {
+      res.json({
+        staffUsers,
+        salaries: db.salaries,
+        adjustments: db.payrollAdjustments,
+        settings: db.payrollSettings,
+        runs: db.payrollRuns,
+      });
+      return;
+    }
+
+    res.json({
+      staffUsers: [sanitizeAccount(user, { maskExclusiveEmail: true })],
+      salaries: db.salaries.filter((s) => s.user_id === user.id),
+      adjustments: db.payrollAdjustments.filter((a) => a.user_id === user.id),
+      settings: db.payrollSettings,
+      runs: db.payrollRuns.map((run) => ({
+        ...run,
+        lines: run.lines.filter((l) => l.user_id === user.id),
+      })),
+    });
+  });
+
+  app.post('/api/payroll/salaries', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.setSalariesBonusesPenalties(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { user_id, monthly_salary, effective_from } = req.body as {
+      user_id?: string;
+      monthly_salary?: number;
+      effective_from?: string;
+    };
+    if (!user_id || !monthly_salary || Number(monthly_salary) < 0 || !effective_from) {
+      res.status(400).json({ error: 'Staff member, salary, and effective date are required' });
+      return;
+    }
+    const rec = {
+      id: makeId('sal'),
+      user_id,
+      monthly_salary: Number(monthly_salary),
+      effective_from,
+      set_by: req.authUser!.id,
+      created_at: new Date().toISOString(),
+    };
+    db.salaries.unshift(rec);
+    saveDb();
+    res.json({ salary: rec });
+  });
+
+  app.post('/api/payroll/adjustments', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.setSalariesBonusesPenalties(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { user_id, month, type, amount, reason } = req.body as {
+      user_id?: string;
+      month?: string;
+      type?: 'bonus' | 'deduction';
+      amount?: number;
+      reason?: string;
+    };
+    if (!user_id || !month || !type || !amount || Number(amount) <= 0 || !reason?.trim()) {
+      res.status(400).json({ error: 'All adjustment fields required' });
+      return;
+    }
+    const adj: PayrollAdjustment = {
+      id: makeId('adj'),
+      user_id,
+      month,
+      type,
+      source: 'manual',
+      amount: Number(amount),
+      reason: reason.trim(),
+      waived: false,
+      created_by: req.authUser!.id,
+      created_at: new Date().toISOString(),
+    };
+    db.payrollAdjustments.unshift(adj);
+    saveDb();
+    res.json({ adjustment: adj });
+  });
+
+  app.post('/api/payroll/adjustments/:id/waive', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.waivePenalty(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const adj = db.payrollAdjustments.find((a) => a.id === req.params.id);
+    if (!adj) {
+      res.status(404).json({ error: 'Adjustment not found' });
+      return;
+    }
+    const { waive_reason } = req.body as { waive_reason?: string };
+    if (!waive_reason?.trim()) {
+      res.status(400).json({ error: 'Reason for waiving is required' });
+      return;
+    }
+    adj.waived = true;
+    adj.waive_reason = waive_reason.trim();
+    adj.waived_by = req.authUser!.id;
+    adj.waived_at = new Date().toISOString();
+    saveDb();
+    res.json({ adjustment: adj });
+  });
+
+  app.put('/api/payroll/settings', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.setSalariesBonusesPenalties(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { referral_default, referral_by_role, supervisor_penalty } = req.body as {
+      referral_default?: number;
+      referral_by_role?: Partial<Record<Role, number>>;
+      supervisor_penalty?: number;
+    };
+    db.payrollSettings = {
+      referral_default: Number(referral_default ?? db.payrollSettings.referral_default),
+      referral_by_role: referral_by_role ?? db.payrollSettings.referral_by_role,
+      supervisor_penalty: Number(supervisor_penalty ?? db.payrollSettings.supervisor_penalty),
+    };
+    saveDb();
+    res.json({ settings: db.payrollSettings });
+  });
+
+  app.post('/api/payroll/runs/prepare', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.preparePayroll(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { month } = req.body as { month?: string };
+    if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+      res.status(400).json({ error: 'Valid YYYY-MM month required' });
+      return;
+    }
+    const existing = db.payrollRuns.find((r) => r.month === month);
+    if (existing && existing.status !== 'prepared') {
+      res.status(400).json({ error: 'Cannot recalculate an already approved or paid payroll run' });
+      return;
+    }
+    const staffAccounts = db.accounts.filter(
+      (a) =>
+        a.is_active &&
+        a.roles.some((r) => ['admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa'].includes(r))
+    );
+    const lines: PayrollRunLine[] = staffAccounts.map((acc) => {
+      const base = getEffectiveSalary(db, acc.id, month);
+      const monthAdjs = db.payrollAdjustments.filter(
+        (adj) => adj.user_id === acc.id && adj.month === month && !adj.waived
+      );
+      const bonuses = monthAdjs
+        .filter((a) => a.type === 'bonus')
+        .reduce((sum, a) => sum + a.amount, 0);
+      const deductions = monthAdjs
+        .filter((a) => a.type === 'deduction')
+        .reduce((sum, a) => sum + a.amount, 0);
+      return {
+        user_id: acc.id,
+        base,
+        bonuses,
+        deductions,
+        net: Math.max(0, base + bonuses - deductions),
+        paid: false,
+      };
+    });
+    const now = new Date().toISOString();
+    if (existing) {
+      existing.lines = lines;
+      existing.prepared_by = req.authUser!.id;
+      existing.prepared_at = now;
+      saveDb();
+      res.json({ run: existing });
+      return;
+    }
+    const run = {
+      id: makeId('pr'),
+      month,
+      status: 'prepared' as const,
+      prepared_by: req.authUser!.id,
+      prepared_at: now,
+      lines,
+    };
+    db.payrollRuns.unshift(run);
+    pushNotification(db, {
+      target_role: 'owner',
+      title_en: `Payroll prepared for ${month} — awaiting approval`,
+      title_am: `የ${month} ደመወዝ ተዘጋጅቷል — ማጽደቅ ይጠብቃል`,
+      link: '/payroll',
+    });
+    saveDb();
+    res.json({ run });
+  });
+
+  app.post('/api/payroll/runs/:id/approve', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.approvePayroll(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const run = db.payrollRuns.find((r) => r.id === req.params.id);
+    if (!run || run.status !== 'prepared') {
+      res.status(400).json({ error: 'Payroll run must be in prepared status' });
+      return;
+    }
+    run.status = 'approved';
+    run.approved_by = req.authUser!.id;
+    run.approved_at = new Date().toISOString();
+    pushNotification(db, {
+      target_role: 'finance',
+      title_en: `Payroll for ${run.month} approved — ready to mark paid`,
+      title_am: `የ${run.month} ደመወዝ ጸድቋል — ክፍያ ለመፈጸም ዝግጁ ነው`,
+      link: '/payroll',
+    });
+    saveDb();
+    res.json({ run });
+  });
+
+  app.post('/api/payroll/runs/:id/pay', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.markPayrollPaid(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const run = db.payrollRuns.find((r) => r.id === req.params.id);
+    if (!run || run.status !== 'approved') {
+      res.status(400).json({ error: 'Payroll run must be approved before marking paid' });
+      return;
+    }
+    const now = new Date().toISOString();
+    run.status = 'paid';
+    run.paid_by = req.authUser!.id;
+    run.paid_at = now;
+    for (const line of run.lines) {
+      line.paid = true;
+      line.paid_at = now;
+      pushNotification(db, {
+        user_id: line.user_id,
+        title_en: `Your ${run.month} salary (${line.net.toLocaleString()} ETB) has been paid`,
+        title_am: `የ${run.month} ደመወዝዎ (${line.net.toLocaleString()} ብር) ተከፍሏል`,
+        link: '/payroll',
+      });
+    }
+    saveDb();
+    res.json({ run });
+  });
+
+  // 4. COURSES
+  app.get('/api/courses', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageCourses(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    res.json({ courses: db.courses, students: db.students });
+  });
+
+  app.post('/api/courses', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageCourses(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { title, level, description, monthly_fee_etb } = req.body as Partial<Course>;
+    if (!title?.trim()) {
+      res.status(400).json({ error: 'Course title required' });
+      return;
+    }
+    const fee = sanitizeFeeAmountEtb(monthly_fee_etb);
+    const course: Course = {
+      id: makeId('c'),
+      title: title.trim(),
+      level: (level ?? '').trim() || 'Foundation',
+      description: (description ?? '').trim(),
+      monthly_fee_etb: fee !== null ? fee : 1500,
+      is_active: true,
+      created_at: new Date().toISOString(),
+    };
+    db.courses.push(course);
+    saveDb();
+    res.json({ course });
+  });
+
+  app.patch('/api/courses/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageCourses(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const course = db.courses.find((c) => c.id === req.params.id);
+    if (!course) {
+      res.status(404).json({ error: 'Course not found' });
+      return;
+    }
+    const { title, level, description, is_active, monthly_fee_etb } = req.body as Partial<Course>;
+    if (title !== undefined) course.title = title.trim();
+    if (level !== undefined) course.level = level.trim();
+    if (description !== undefined) course.description = description.trim();
+    if (monthly_fee_etb !== undefined) {
+      const fee = sanitizeFeeAmountEtb(monthly_fee_etb);
+      if (fee !== null) course.monthly_fee_etb = fee;
+    }
+    if (is_active !== undefined) course.is_active = Boolean(is_active);
+    saveDb();
+    res.json({ course });
+  });
+
+  app.delete('/api/courses/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageCourses(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    if (db.students.some((s) => s.course_id === req.params.id)) {
+      res.status(400).json({ error: 'COURSE_IN_USE' });
+      return;
+    }
+    db.courses = db.courses.filter((c) => c.id !== req.params.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // 5. EXAMS & 6. MY EXAMS
+  app.get('/api/exams', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageExams(role) && !perms.viewOwnStudentsResults(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    if (role === 'ustaz') {
+      const myGroupIds = new Set(db.groups.filter((g) => g.ustaz_id === user.id).map((g) => g.id));
+      const myStudents = db.students.filter(
+        (s) => s.ustaz_id === user.id || (s.group_id && myGroupIds.has(s.group_id))
+      );
+      const myStudentIds = new Set(myStudents.map((s) => s.id));
+      const myCourseIds = new Set(myStudents.map((s) => s.course_id).filter(Boolean));
+      const exams = db.exams.filter(
+        (ex) =>
+          ex.assigned_group_ids.some((gid) => myGroupIds.has(gid)) ||
+          ex.assigned_course_ids.some((cid) => myCourseIds.has(cid))
+      );
+      const examIds = new Set(exams.map((ex) => ex.id));
+      const results = db.examResults.filter(
+        (r) => examIds.has(r.exam_id) && myStudentIds.has(r.student_id)
+      );
+      res.json({ exams, results, students: myStudents, groups: db.groups, courses: db.courses });
+      return;
+    }
+
+    res.json({
+      exams: db.exams,
+      results: db.examResults,
+      students: db.students,
+      groups: db.groups,
+      courses: db.courses,
+    });
+  });
+
+  app.post('/api/exams', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageExams(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const {
+      title,
+      course_id,
+      total_points,
+      pass_mark,
+      instructions,
+      form_link,
+      assigned_group_ids,
+      assigned_course_ids,
+    } = req.body as Partial<Exam>;
+    if (!title?.trim() || !course_id) {
+      res.status(400).json({ error: 'Exam title and course required' });
+      return;
+    }
+    const exam: Exam = {
+      id: makeId('ex'),
+      title: title.trim(),
+      course_id,
+      total_points: Number(total_points ?? 100),
+      pass_mark: Number(pass_mark ?? 50),
+      instructions: (instructions ?? '').trim(),
+      form_link: (form_link ?? '').trim(),
+      assigned_group_ids: assigned_group_ids ?? [],
+      assigned_course_ids: assigned_course_ids ?? [],
+      created_by: req.authUser!.id,
+      created_at: new Date().toISOString(),
+    };
+    db.exams.unshift(exam);
+
+    // Notify assigned student accounts
+    const recipientStudents = db.students.filter(
+      (s) =>
+        s.status === 'approved' &&
+        ((s.group_id && exam.assigned_group_ids.includes(s.group_id)) ||
+          (s.course_id && exam.assigned_course_ids.includes(s.course_id)))
+    );
+    for (const st of recipientStudents) {
+      if (st.user_id) {
+        pushNotification(db, {
+          user_id: st.user_id,
+          title_en: `New exam assigned: ${exam.title}`,
+          title_am: `አዲስ ፈተና ተመድቧል፦ ${exam.title}`,
+          link: '/my-exams',
+        });
+      }
+    }
+
+    saveDb();
+    res.json({ exam });
+  });
+
+  app.patch('/api/exams/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageExams(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const exam = db.exams.find((e) => e.id === req.params.id);
+    if (!exam) {
+      res.status(404).json({ error: 'Exam not found' });
+      return;
+    }
+    const {
+      title,
+      course_id,
+      total_points,
+      pass_mark,
+      instructions,
+      form_link,
+      assigned_group_ids,
+      assigned_course_ids,
+    } = req.body as Partial<Exam>;
+    if (title !== undefined) exam.title = title.trim();
+    if (course_id !== undefined) exam.course_id = course_id;
+    if (total_points !== undefined) exam.total_points = Number(total_points);
+    if (pass_mark !== undefined) exam.pass_mark = Number(pass_mark);
+    if (instructions !== undefined) exam.instructions = instructions.trim();
+    if (form_link !== undefined) exam.form_link = form_link.trim();
+    if (assigned_group_ids !== undefined) exam.assigned_group_ids = assigned_group_ids;
+    if (assigned_course_ids !== undefined) exam.assigned_course_ids = assigned_course_ids;
+    saveDb();
+    res.json({ exam });
+  });
+
+  app.delete('/api/exams/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageExams(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    db.exams = db.exams.filter((e) => e.id !== req.params.id);
+    db.examResults = db.examResults.filter((r) => r.exam_id !== req.params.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/exams/:id/results', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageExams(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const exam = db.exams.find((e) => e.id === req.params.id);
+    if (!exam) {
+      res.status(404).json({ error: 'Exam not found' });
+      return;
+    }
+    const { entries } = req.body as { entries?: Array<{ student_id: string; score: number }> };
+    if (!Array.isArray(entries)) {
+      res.status(400).json({ error: 'Entries array required' });
+      return;
+    }
+    const now = new Date().toISOString();
+    for (const entry of entries) {
+      if (Number.isNaN(Number(entry.score))) continue;
+      const existing = db.examResults.find(
+        (r) => r.exam_id === exam.id && r.student_id === entry.student_id
+      );
+      if (existing) {
+        existing.score = Number(entry.score);
+        existing.recorded_by = req.authUser!.id;
+        existing.updated_at = now;
+      } else {
+        db.examResults.push({
+          id: makeId('er'),
+          exam_id: exam.id,
+          student_id: entry.student_id,
+          score: Number(entry.score),
+          recorded_by: req.authUser!.id,
+          updated_at: now,
+        });
+      }
+      const st = db.students.find((s) => s.id === entry.student_id);
+      if (st?.user_id) {
+        pushNotification(db, {
+          user_id: st.user_id,
+          title_en: `${exam.title} result posted: ${entry.score}/${exam.total_points}`,
+          title_am: `የ${exam.title} ውጤት ተለጥፏል፦ ${entry.score}/${exam.total_points}`,
+          link: '/my-exams',
+        });
+      }
+    }
+    saveDb();
+    res.json({ results: db.examResults.filter((r) => r.exam_id === exam.id) });
+  });
+
+  app.post('/api/exams/:id/import-results', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageExams(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const exam = db.exams.find((e) => e.id === req.params.id);
+    if (!exam) {
+      res.status(404).json({ error: 'Exam not found' });
+      return;
+    }
+    const { text } = req.body as { text?: string };
+    const lines = (text ?? '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let imported = 0;
+    const unmatched: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const line of lines) {
+      const parts = line.split(/[,\t;]/).map((p) => p.trim());
+      if (parts.length < 2) {
+        unmatched.push(line);
+        continue;
+      }
+      const key = parts[0].toLowerCase();
+      const score = Number(parts[1]);
+      if (Number.isNaN(score)) {
+        unmatched.push(line);
+        continue;
+      }
+      const normalizedDigits = key.replace(/\D/g, '');
+      const st = db.students.find(
+        (s) =>
+          s.full_name.toLowerCase() === key ||
+          (normalizedDigits.length >= 6 && s.phone.replace(/\D/g, '').endsWith(normalizedDigits.slice(-9)))
+      );
+      if (!st) {
+        unmatched.push(line);
+        continue;
+      }
+      const existing = db.examResults.find((r) => r.exam_id === exam.id && r.student_id === st.id);
+      if (existing) {
+        existing.score = score;
+        existing.recorded_by = req.authUser!.id;
+        existing.updated_at = now;
+      } else {
+        db.examResults.push({
+          id: makeId('er'),
+          exam_id: exam.id,
+          student_id: st.id,
+          score,
+          recorded_by: req.authUser!.id,
+          updated_at: now,
+        });
+      }
+      imported += 1;
+    }
+    saveDb();
+    res.json({ imported, unmatched, results: db.examResults.filter((r) => r.exam_id === exam.id) });
+  });
+
+  app.get('/api/my-exams', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'student') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const user = req.authUser!;
+    const student = db.students.find((s) => s.id === user.student_id || s.user_id === user.id);
+    if (!student) {
+      res.json({ student: null, exams: [], results: [], courses: db.courses });
+      return;
+    }
+    const exams = db.exams.filter(
+      (ex) =>
+        (student.group_id && ex.assigned_group_ids.includes(student.group_id)) ||
+        (student.course_id && ex.assigned_course_ids.includes(student.course_id))
+    );
+    const examIds = new Set(exams.map((e) => e.id));
+    const results = db.examResults.filter(
+      (r) => r.student_id === student.id && examIds.has(r.exam_id)
+    );
+    res.json({ student, exams, results, courses: db.courses });
+  });
+
+  // 7. AUTOMATIC REPORTS
+  app.get('/api/reports', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const allAccess = perms.viewAllAutoReports(role);
+    const ownAccess = perms.viewOwnGroupAutoReports(role);
+    if (!allAccess && !ownAccess) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const from = (req.query.from as string) || new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    const to = (req.query.to as string) || new Date().toISOString().slice(0, 10);
+    const diffDays = (new Date(to).getTime() - new Date(from).getTime()) / 86400000;
+    if (Number.isNaN(diffDays) || diffDays < 0 || diffDays > 366) {
+      res.status(400).json({ error: 'MAX_RANGE' });
+      return;
+    }
+
+    const db = loadDb();
+    const scopedGroups = allAccess
+      ? db.groups
+      : db.groups.filter((g) => g.supervisor_id === user.id);
+    const scopedGroupIds = new Set(scopedGroups.map((g) => g.id));
+    const scopedStudents = allAccess
+      ? db.students
+      : db.students.filter((s) => s.group_id && scopedGroupIds.has(s.group_id));
+
+    const inRange = (iso?: string | null) => {
+      if (!iso) return false;
+      const d = iso.slice(0, 10);
+      return d >= from && d <= to;
+    };
+
+    const studentsByGroup = scopedGroups.map((g) => {
+      const groupStudents = scopedStudents.filter((s) => s.group_id === g.id);
+      return {
+        group_id: g.id,
+        group_name: g.name,
+        active: groupStudents.filter((s) => s.status === 'approved').length,
+        new_registered: groupStudents.filter((s) => inRange(s.created_at)).length,
+        left: groupStudents.filter((s) => s.status === 'left' && inRange(s.left_at)).length,
+        pending: groupStudents.filter((s) => s.status === 'pending').length,
+      };
+    });
+
+    const regMap = new Map<string, { user_id: string; total: number; approved: number; pending: number; left: number }>();
+    for (const s of scopedStudents) {
+      if (!inRange(s.created_at)) continue;
+      const key = s.referrer_id || s.registered_by || 'unassigned';
+      const entry = regMap.get(key) ?? { user_id: key, total: 0, approved: 0, pending: 0, left: 0 };
+      entry.total += 1;
+      if (s.status === 'approved') entry.approved += 1;
+      if (s.status === 'pending') entry.pending += 1;
+      if (s.status === 'left') entry.left += 1;
+      regMap.set(key, entry);
+    }
+
+    const sourceMap = new Map<string, number>();
+    for (const s of scopedStudents) {
+      if (!inRange(s.created_at)) continue;
+      const src = s.source || 'Other';
+      sourceMap.set(src, (sourceMap.get(src) ?? 0) + 1);
+    }
+
+    const adjMap = new Map<string, { user_id: string; bonuses: number; penalties: number; waived: number }>();
+    for (const adj of db.payrollAdjustments) {
+      if (!inRange(adj.created_at)) continue;
+      if (!allAccess && adj.user_id !== user.id) continue;
+      const entry = adjMap.get(adj.user_id) ?? { user_id: adj.user_id, bonuses: 0, penalties: 0, waived: 0 };
+      if (adj.type === 'bonus') entry.bonuses += adj.amount;
+      else if (adj.waived) entry.waived += adj.amount;
+      else entry.penalties += adj.amount;
+      adjMap.set(adj.user_id, entry);
+    }
+
+    const scopedAdjustments = db.payrollAdjustments.filter(
+      (adj) => inRange(adj.created_at) && (allAccess || adj.user_id === user.id)
+    );
+
+    res.json({
+      from,
+      to,
+      totals: {
+        active: scopedStudents.filter((s) => s.status === 'approved').length,
+        new_registered: scopedStudents.filter((s) => inRange(s.created_at)).length,
+        left: scopedStudents.filter((s) => s.status === 'left' && inRange(s.left_at)).length,
+        pending: scopedStudents.filter((s) => s.status === 'pending').length,
+      },
+      studentsByGroup,
+      registrationsByStaff: Array.from(regMap.values()),
+      registrationsBySource: Array.from(sourceMap.entries()).map(([source, count]) => ({ source, count })),
+      bonusPenaltyTotals: Array.from(adjMap.values()),
+      students: scopedStudents,
+      adjustments: scopedAdjustments,
+    });
+  });
+
+  // 8. SAFINAT AL-NAJA STUDY COMPANION (LMS, SRS, CONTENT REVIEW, EXAM PAYMENTS & CERTIFICATES)
+  function emptyProgress(userId: string): StudentSrsProgress {
+    return {
+      user_id: userId,
+      cards: {},
+      results: [],
+      streak: 0,
+      lastStudyDay: null,
+      read: [],
+      bookPage: 1,
+      audioPos: {},
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  function hasStudyFullAccess(db: ReturnType<typeof loadDb>, userId: string, role: Role): boolean {
+    if (perms.fullStudyAccess(role)) return true;
+    return db.studyExamPayments.some((p) => p.user_id === userId && p.status === 'approved');
+  }
+
+  app.get('/api/study/bootstrap', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const progress = db.studyProgressByUser[user.id] ?? emptyProgress(user.id);
+    const myPayments = db.studyExamPayments
+      .filter((p) => p.user_id === user.id)
+      .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    const myAttempts = db.studyExamAttempts
+      .filter((a) => a.user_id === user.id)
+      .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    const canReview = perms.reviewStudyContent(role);
+    const canManagePay = perms.manageStudyPayments(role);
+    const canViewAct = perms.viewStudyActivity(role);
+
+    const range = (req.query.range as string) || 'month';
+    const rangeDays = range === 'day' ? 1 : range === 'week' ? 7 : range === 'month' ? 30 : range === 'year' ? 366 : 0;
+    const cutoffIso = rangeDays > 0 ? new Date(Date.now() - rangeDays * 86400000).toISOString() : '';
+
+    const eventsFiltered = canViewAct
+      ? db.studyEvents
+          .filter((ev) => !cutoffIso || ev.created_at >= cutoffIso)
+          .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+          .slice(0, 200)
+      : [];
+
+    const learnerSummaries = canViewAct
+      ? Object.values(db.studyProgressByUser).map((prog) => {
+          const acc = db.accounts.find((a) => a.id === prog.user_id);
+          const attempts = db.studyExamAttempts.filter((at) => at.user_id === prog.user_id);
+          const cardList = Object.values(prog.cards);
+          const mastered = cardList.filter((c) => c.interval >= 21).length;
+          const correctCount = prog.results.filter((r) => r.correct).length;
+          return {
+            user_id: prog.user_id,
+            full_name: acc?.full_name || 'Student',
+            streak: prog.streak,
+            read_count: prog.read.length,
+            cards_studied: cardList.length,
+            mastered_count: mastered,
+            accuracy_pct: prog.results.length > 0 ? Math.round((correctCount / prog.results.length) * 100) : 0,
+            book_page: prog.bookPage,
+            attempts_count: attempts.length,
+            best_score_pct: attempts.length > 0 ? Math.max(...attempts.map((a) => a.score_pct)) : null,
+            updated_at: prog.updated_at,
+          };
+        })
+      : [];
+
+    res.json({
+      progress,
+      contentReviews: db.studyContentReviews,
+      reviewNotes: canReview ? db.studyReviewNotes : [],
+      examSettings: db.studyExamSettings,
+      myPayments,
+      myAttempts,
+      hasFullAccess: hasStudyFullAccess(db, user.id, role),
+      allPayments: canManagePay
+        ? [...db.studyExamPayments].sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+        : [],
+      allAttempts: canManagePay || canViewAct
+        ? [...db.studyExamAttempts].sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+        : [],
+      recentEvents: eventsFiltered,
+      learnerSummaries,
+    });
+  });
+
+  let cachedSafinatPdf: Buffer | null = null;
+  app.get('/api/study/pdf', async (req, res) => {
+    try {
+      if (!cachedSafinatPdf) {
+        const upstream = await fetch(
+          'https://safinat-study-copaion.lovable.app/__l5e/assets-v1/4c8d7f67-aec7-4d05-8507-a5528086c6cc/safina.pdf'
+        );
+        if (!upstream.ok) {
+          res.status(502).json({ error: 'Unable to fetch Kitab PDF upstream' });
+          return;
+        }
+        cachedSafinatPdf = Buffer.from(await upstream.arrayBuffer());
+      }
+      const asDownload = req.query.download === '1';
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader(
+        'Content-Disposition',
+        `${asDownload ? 'attachment' : 'inline'}; filename="safinat-al-naja.pdf"`
+      );
+      res.send(cachedSafinatPdf);
+    } catch {
+      res.status(502).json({ error: 'Unable to load Kitab PDF' });
+    }
+  });
+
+  const pdfjsRoot = path.resolve(process.cwd(), 'node_modules/pdfjs-dist');
+  for (const dir of ['wasm', 'cmaps', 'standard_fonts', 'iccs']) {
+    const dirPath = path.join(pdfjsRoot, dir);
+    if (fs.existsSync(dirPath)) {
+      app.use(
+        `/pdfjs-assets/${dir}`,
+        express.static(dirPath, {
+          maxAge: '7d',
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.wasm')) {
+              res.setHeader('Content-Type', 'application/wasm');
+            } else if (filePath.endsWith('.js') || filePath.endsWith('.mjs')) {
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            }
+          },
+        })
+      );
+    }
+  }
+
+  app.put('/api/study/progress', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const current = db.studyProgressByUser[user.id] ?? emptyProgress(user.id);
+    const body = req.body as Partial<StudentSrsProgress>;
+    const updated: StudentSrsProgress = {
+      user_id: user.id,
+      cards: body.cards && typeof body.cards === 'object' ? body.cards : current.cards,
+      results: Array.isArray(body.results) ? body.results.slice(-600) : current.results,
+      streak: typeof body.streak === 'number' ? body.streak : current.streak,
+      lastStudyDay: body.lastStudyDay !== undefined ? body.lastStudyDay : current.lastStudyDay,
+      read: Array.isArray(body.read) ? body.read : current.read,
+      bookPage: typeof body.bookPage === 'number' ? body.bookPage : current.bookPage,
+      audioPos: body.audioPos && typeof body.audioPos === 'object' ? body.audioPos : current.audioPos,
+      updated_at: new Date().toISOString(),
+    };
+    db.studyProgressByUser[user.id] = updated;
+    saveDb();
+    res.json({ progress: updated });
+  });
+
+  app.post('/api/study/events', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const { event_type, target, meta } = req.body as {
+      event_type?: StudyEventType;
+      target?: string;
+      meta?: Record<string, unknown>;
+    };
+    if (!event_type || !target) {
+      res.status(400).json({ error: 'event_type and target required' });
+      return;
+    }
+    const item: LearnerStudyEvent = {
+      id: makeId('sev'),
+      user_id: user.id,
+      full_name: user.full_name,
+      event_type,
+      target: String(target),
+      meta: meta && typeof meta === 'object' ? meta : undefined,
+      created_at: new Date().toISOString(),
+    };
+    db.studyEvents.unshift(item);
+    if (db.studyEvents.length > 800) db.studyEvents = db.studyEvents.slice(0, 800);
+    saveDb();
+    res.json({ event: item });
+  });
+
+  app.put('/api/study/reviews/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.reviewStudyContent(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const itemId = decodeURIComponent(req.params.id);
+    if (!itemId.startsWith('sec:') && !itemId.startsWith('q:')) {
+      res.status(400).json({ error: 'Invalid review item id' });
+      return;
+    }
+    const db = loadDb();
+    const { status, edited_data } = req.body as {
+      status?: 'approved' | 'pending';
+      edited_data?: Record<string, unknown> | null;
+    };
+    const existing = db.studyContentReviews[itemId];
+    const next: StudyContentReviewItem = {
+      id: itemId,
+      status: status === 'approved' ? 'approved' : status === 'pending' ? 'pending' : existing?.status ?? 'pending',
+      edited_data: edited_data !== undefined ? edited_data : existing?.edited_data ?? null,
+      updated_by: req.authUser!.id,
+      updated_at: new Date().toISOString(),
+    };
+    db.studyContentReviews[itemId] = next;
+    saveDb();
+    res.json({ review: next });
+  });
+
+  app.post('/api/study/reviews/:id/notes', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.reviewStudyContent(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const itemId = decodeURIComponent(req.params.id);
+    const { body } = req.body as { body?: string };
+    if (!body?.trim()) {
+      res.status(400).json({ error: 'Note text required' });
+      return;
+    }
+    const db = loadDb();
+    const note = {
+      id: makeId('srn'),
+      item_id: itemId,
+      author_id: req.authUser!.id,
+      author_name: req.authUser!.full_name,
+      body: body.trim(),
+      created_at: new Date().toISOString(),
+    };
+    db.studyReviewNotes.unshift(note);
+    saveDb();
+    res.json({ note });
+  });
+
+  app.put('/api/study/settings', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageStudyPayments(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { price, payment_instructions } = req.body as {
+      price?: number;
+      payment_instructions?: string;
+    };
+    if (price !== undefined && !Number.isNaN(Number(price)) && Number(price) >= 0) {
+      db.studyExamSettings.price = Number(price);
+    }
+    if (payment_instructions !== undefined && payment_instructions.trim()) {
+      db.studyExamSettings.payment_instructions = payment_instructions.trim();
+    }
+    db.studyExamSettings.updated_by = req.authUser!.id;
+    db.studyExamSettings.updated_at = new Date().toISOString();
+    saveDb();
+    res.json({ examSettings: db.studyExamSettings });
+  });
+
+  app.post('/api/study/payments', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const { full_name, phone, transaction_ref, amount } = req.body as {
+      full_name?: string;
+      phone?: string;
+      transaction_ref?: string;
+      amount?: number;
+    };
+    if (!full_name?.trim() || !phone?.trim() || !transaction_ref?.trim()) {
+      res.status(400).json({ error: 'Full name, phone, and transaction reference are required' });
+      return;
+    }
+    const payment: StudyExamPayment = {
+      id: makeId('spay'),
+      user_id: user.id,
+      full_name: full_name.trim(),
+      phone: phone.trim(),
+      transaction_ref: transaction_ref.trim(),
+      amount: amount !== undefined && !Number.isNaN(Number(amount)) ? Number(amount) : db.studyExamSettings.price,
+      status: 'pending',
+      reviewer_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_at: new Date().toISOString(),
+    };
+    db.studyExamPayments.unshift(payment);
+    db.studyEvents.unshift({
+      id: makeId('sev'),
+      user_id: user.id,
+      full_name: user.full_name,
+      event_type: 'payment_submit',
+      target: payment.id,
+      meta: { transaction_ref: payment.transaction_ref, amount: payment.amount },
+      created_at: new Date().toISOString(),
+    });
+    pushNotification(db, {
+      target_role: 'finance',
+      title_en: `Safinat exam payment submitted by ${payment.full_name} (${payment.transaction_ref})`,
+      title_am: `በ${payment.full_name} የሰፊና ፈተና ክፍያ ቀርቧል (${payment.transaction_ref})`,
+      link: '/study/manage',
+    });
+    pushNotification(db, {
+      target_role: 'admin',
+      title_en: `Safinat exam payment submitted by ${payment.full_name} (${payment.transaction_ref})`,
+      title_am: `በ${payment.full_name} የሰፊና ፈተና ክፍያ ቀርቧል (${payment.transaction_ref})`,
+      link: '/study/manage',
+    });
+    saveDb();
+    res.json({ payment });
+  });
+
+  app.patch('/api/study/payments/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.manageStudyPayments(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const payment = db.studyExamPayments.find((p) => p.id === req.params.id);
+    if (!payment) {
+      res.status(404).json({ error: 'Payment not found' });
+      return;
+    }
+    const { status, reviewer_note } = req.body as { status?: 'approved' | 'rejected'; reviewer_note?: string };
+    if (status !== 'approved' && status !== 'rejected') {
+      res.status(400).json({ error: 'Invalid status' });
+      return;
+    }
+    payment.status = status;
+    payment.reviewer_note = reviewer_note?.trim() || null;
+    payment.reviewed_by = req.authUser!.id;
+    payment.reviewed_at = new Date().toISOString();
+    pushNotification(db, {
+      user_id: payment.user_id,
+      title_en: `Your Safinat exam payment (${payment.transaction_ref}) was ${status}`,
+      title_am: `የሰፊና ፈተና ክፍያዎ (${payment.transaction_ref}) ${status === 'approved' ? 'ጸድቋል — ሙሉ ፈተናው ተከፍቷል' : 'ውድቅ ተደርጓል'}`,
+      link: '/study/quiz',
+    });
+    saveDb();
+    res.json({ payment });
+  });
+
+  app.post('/api/study/exam-attempts', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const { full_name, phone, feedback, is_full, responses } = req.body as {
+      full_name?: string;
+      phone?: string;
+      feedback?: string;
+      is_full?: boolean;
+      responses?: Array<{ qId: string; selected?: string; correct?: boolean }>;
+    };
+    if (!full_name?.trim() || !phone?.trim() || !feedback?.trim() || !Array.isArray(responses) || responses.length === 0) {
+      res.status(400).json({ error: 'Name, phone, feedback, and exam responses are required' });
+      return;
+    }
+    const wantFull = Boolean(is_full);
+    if (wantFull && !hasStudyFullAccess(db, user.id, role)) {
+      res.status(403).json({ error: 'Exam payment approval required for full exam & certificate' });
+      return;
+    }
+
+    const questionMap = new Map(SAFINAT_QUESTIONS.map((q) => [q.id, q]));
+    const seenQIds = new Set<string>();
+    const uniqueResponses: Array<{ qId: string; selected?: string; correct?: boolean }> = [];
+    for (const r of responses) {
+      if (!r || typeof r.qId !== 'string') continue;
+      if (!questionMap.has(r.qId) || seenQIds.has(r.qId)) continue;
+      seenQIds.add(r.qId);
+      uniqueResponses.push(r);
+    }
+    if (uniqueResponses.length === 0) {
+      res.status(400).json({ error: 'Valid unique exam responses are required' });
+      return;
+    }
+
+    const gradedResponses = uniqueResponses.map((r) => {
+      const q = questionMap.get(r.qId);
+      const override = db.studyContentReviews[`q:${r.qId}`]?.edited_data as { answer?: string } | null | undefined;
+      const expectedAnswer = override?.answer || q?.answer;
+      let isCorrect = Boolean(r.correct);
+      if (q && q.type === 'mcq' && r.selected !== undefined && expectedAnswer) {
+        isCorrect = r.selected.trim() === expectedAnswer.trim();
+      }
+      return { qId: r.qId, selected: r.selected, correct: isCorrect };
+    });
+
+    const total = gradedResponses.length;
+    const correctCount = gradedResponses.filter((r) => r.correct).length;
+    const scorePct = Math.round((correctCount / total) * 100);
+    const now = new Date().toISOString();
+    const qualifiesCert = wantFull && total >= SAFINAT_QUESTIONS.length && scorePct >= 80;
+
+    const attempt: StudyExamAttempt = {
+      id: makeId('satt'),
+      user_id: user.id,
+      full_name: full_name.trim(),
+      phone: phone.trim(),
+      feedback: feedback.trim(),
+      total_questions: total,
+      correct_count: correctCount,
+      score_pct: scorePct,
+      is_full: wantFull,
+      responses: gradedResponses,
+      certificate_issued_at: qualifiesCert ? now : null,
+      created_at: now,
+    };
+
+    db.studyExamAttempts.unshift(attempt);
+    db.studyEvents.unshift({
+      id: makeId('sev'),
+      user_id: user.id,
+      full_name: user.full_name,
+      event_type: 'exam_submit',
+      target: attempt.id,
+      meta: { scorePct, isFull: wantFull, certificate: qualifiesCert },
+      created_at: now,
+    });
+
+    if (qualifiesCert) {
+      pushNotification(db, {
+        user_id: user.id,
+        title_en: `Safinat Certificate Issued (${scorePct}%)!`,
+        title_am: `የሰፊና ፈተና ሰርተፍኬትዎ ተዘጋጅቷል (${scorePct}%)!`,
+        link: `/study/certificate/${attempt.id}`,
+      });
+    }
+
+    saveDb();
+    res.json({ attempt });
+  });
+
+  app.get('/api/study/attempts/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const attempt = db.studyExamAttempts.find((a) => a.id === req.params.id);
+    if (!attempt) {
+      res.status(404).json({ error: 'Exam attempt not found' });
+      return;
+    }
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const canView =
+      attempt.user_id === user.id ||
+      perms.manageStudyPayments(role) ||
+      perms.viewStudyActivity(role);
+    if (!canView) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    res.json({ attempt });
+  });
+
+  // Ustaz open slots, auto-matching on student login, & scheduled meeting links
+  app.get('/api/meetings/my-schedule', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const localTime = req.query.localTime as string | undefined;
+    const localDate = req.query.localDate as string | undefined;
+    const timeInfo = getLocalTimeInfo(localTime, localDate);
+
+    const activeUstazIds = new Set(
+      db.accounts.filter((a) => a.is_active && a.roles.includes('ustaz')).map((a) => a.id)
+    );
+
+    let studentResult: {
+      assignment: StudentMeetingAssignment | null;
+      newlyAssigned: boolean;
+      linkJustDispatched: boolean;
+      isDueNow: boolean;
+    } = {
+      assignment: null,
+      newlyAssigned: false,
+      linkJustDispatched: false,
+      isDueNow: false,
+    };
+
+    if (role === 'student') {
+      studentResult = ensureStudentAssignedAndCheckLink(db, user, localTime, localDate);
+      if (studentResult.newlyAssigned || studentResult.linkJustDispatched) {
+        saveDb();
+      }
+    }
+
+    const enrichedSlots = db.ustazSlots
+      .filter((s) => activeUstazIds.has(s.ustaz_id))
+      .map((s) => {
+        const assignedCount = countSlotOccupancy(db, s.id);
+        const ustaz = db.accounts.find((a) => a.id === s.ustaz_id);
+        return {
+          ...s,
+          ustaz_name: ustaz?.full_name || 'Ustaz',
+          assigned_count: assignedCount,
+          free_seats: Math.max(0, s.max_students - assignedCount),
+          is_due_now: isSlotDueWindow(s.start_time, s.end_time, timeInfo.minutes),
+        };
+      })
+      .sort((a, b) => a.start_time.localeCompare(b.start_time));
+
+    const openSlots = enrichedSlots.filter((s) => s.is_active && s.free_seats > 0);
+    const canViewAllSchedule = perms.manageUstazSlots(role) || role === 'finance';
+    const manageSlots =
+      role === 'ustaz'
+        ? enrichedSlots.filter((s) => s.ustaz_id === user.id)
+        : canViewAllSchedule
+        ? enrichedSlots
+        : [];
+
+    const ownSupervisorGroupIds =
+      role === 'supervisor'
+        ? new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id))
+        : null;
+
+    const visibleAssignments =
+      role === 'ustaz'
+        ? db.studentMeetingAssignments.filter((a) => a.ustaz_id === user.id)
+        : role === 'supervisor'
+        ? db.studentMeetingAssignments.filter((a) => {
+            const stRec =
+              (a.student_id ? db.students.find((s) => s.id === a.student_id) : undefined) ??
+              db.students.find((s) => s.user_id === a.student_user_id);
+            if (!stRec) return true;
+            return (
+              (stRec.group_id && ownSupervisorGroupIds?.has(stRec.group_id)) ||
+              stRec.registered_by === user.id
+            );
+          })
+        : canViewAllSchedule
+        ? db.studentMeetingAssignments
+        : db.studentMeetingAssignments.filter((a) => a.student_user_id === user.id);
+
+    const enrichedAssignments = visibleAssignments.map((a) => {
+      const stuAcc = db.accounts.find((u) => u.id === a.student_user_id);
+      const ustazAcc = db.accounts.find((u) => u.id === a.ustaz_id);
+      const stRec =
+        (a.student_id ? db.students.find((s) => s.id === a.student_id) : undefined) ??
+        db.students.find((s) => s.user_id === a.student_user_id);
+      const grp = stRec?.group_id ? db.groups.find((g) => g.id === stRec.group_id) : undefined;
+      const supAcc = grp?.supervisor_id ? db.accounts.find((u) => u.id === grp.supervisor_id) : undefined;
+      const preferredTime = stRec?.preferred_start_time
+        ? `${stRec.preferred_start_time}${stRec.preferred_end_time ? `–${stRec.preferred_end_time}` : ''}`
+        : null;
+      return {
+        ...a,
+        student_name: stuAcc?.full_name || stuAcc?.email || stRec?.full_name || 'Student',
+        ustaz_name: ustazAcc?.full_name || 'Ustaz',
+        group_name: grp?.name ?? null,
+        supervisor_id: grp?.supervisor_id ?? null,
+        supervisor_name: supAcc?.full_name ?? null,
+        preferred_time: preferredTime,
+        is_due_now: isSlotDueWindow(a.scheduled_time, a.end_time, timeInfo.minutes),
+      };
+    });
+
+    const assignedUstaz = studentResult.assignment
+      ? db.accounts.find((a) => a.id === studentResult.assignment!.ustaz_id)
+      : null;
+
+    let studentProfile: {
+      id: string;
+      full_name: string;
+      status: Student['status'];
+      group_id: string | null;
+      group_name: string | null;
+      supervisor_id: string | null;
+      supervisor_name: string | null;
+      supervisor_phone: string | null;
+      ustaz_id: string | null;
+      ustaz_name: string | null;
+      ustaz_phone: string | null;
+      course_title: string | null;
+      start_date: string | null;
+      paid_months: number | null;
+      remaining_lessons: string | null;
+      preferred_start_time: string | null;
+      preferred_end_time: string | null;
+    } | null = null;
+
+    if (role === 'student') {
+      const stRec = findStudentForAccount(db, user);
+      const grp = stRec?.group_id ? db.groups.find((g) => g.id === stRec.group_id) : undefined;
+      const supAcc = grp?.supervisor_id ? db.accounts.find((a) => a.id === grp.supervisor_id) : undefined;
+      const resolvedUstazId =
+        stRec && stRec.status !== 'approved'
+          ? null
+          : stRec?.ustaz_id ?? studentResult.assignment?.ustaz_id ?? grp?.ustaz_id ?? null;
+      const ustazAcc = resolvedUstazId ? db.accounts.find((a) => a.id === resolvedUstazId) : undefined;
+      const courseRec = stRec?.course_id ? db.courses.find((c) => c.id === stRec.course_id) : undefined;
+      studentProfile = {
+        id: stRec?.id ?? user.id,
+        full_name: stRec?.full_name || user.full_name,
+        status: stRec?.status ?? 'approved',
+        group_id: grp?.id ?? null,
+        group_name: grp?.name ?? null,
+        supervisor_id: supAcc?.id ?? null,
+        supervisor_name: supAcc?.full_name ?? null,
+        supervisor_phone: supAcc?.phone || null,
+        ustaz_id: ustazAcc?.id ?? null,
+        ustaz_name: ustazAcc?.full_name ?? null,
+        ustaz_phone: ustazAcc?.phone || null,
+        course_title: courseRec?.title ?? null,
+        start_date: stRec?.start_date ?? null,
+        paid_months: stRec?.paid_months ?? null,
+        remaining_lessons: stRec?.remaining_lessons ?? null,
+        preferred_start_time: stRec?.preferred_start_time ?? null,
+        preferred_end_time: stRec?.preferred_end_time ?? null,
+      };
+    }
+
+    res.json({
+      serverTime: timeInfo.time,
+      serverDate: timeInfo.date,
+      assignment: studentResult.assignment
+        ? {
+            ...studentResult.assignment,
+            ustaz_name: assignedUstaz?.full_name || 'Ustaz',
+            is_due_now: studentResult.isDueNow,
+          }
+        : null,
+      studentProfile,
+      newlyAssigned: studentResult.newlyAssigned,
+      linkJustDispatched: studentResult.linkJustDispatched,
+      openSlots,
+      manageSlots,
+      assignments: enrichedAssignments,
+    });
+  });
+
+  app.post('/api/meetings/auto-assign', requireAuth, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const { slot_id, student_user_id, localTime, localDate } = req.body as {
+      slot_id?: string;
+      student_user_id?: string;
+      localTime?: string;
+      localDate?: string;
+    };
+
+    let targetUser = user;
+    if (student_user_id && student_user_id !== user.id) {
+      if (!perms.manageUstazSlots(role)) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      const found = db.accounts.find((a) => a.id === student_user_id && a.is_active && a.roles.includes('student'));
+      if (!found) {
+        res.status(404).json({ error: 'Student account not found' });
+        return;
+      }
+      targetUser = found;
+    } else if (role !== 'student' && !perms.manageUstazSlots(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const linkedStudent = findStudentForAccount(db, targetUser);
+    if (linkedStudent && linkedStudent.status !== 'approved') {
+      res.status(400).json({ error: 'USTAZ_REQUIRES_FINANCE_APPROVAL' });
+      return;
+    }
+
+    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    let chosenSlot: UstazSlot | null = null;
+
+    if (slot_id) {
+      const candidate = db.ustazSlots.find((s) => s.id === slot_id && s.is_active);
+      if (!candidate) {
+        res.status(404).json({ error: 'Open slot not found' });
+        return;
+      }
+      if (countSlotOccupancy(db, candidate.id, targetUser.id) >= candidate.max_students) {
+        res.status(400).json({ error: 'Selected time slot is full' });
+        return;
+      }
+      chosenSlot = candidate;
+    } else {
+      const grpUstaz = linkedStudent?.group_id
+        ? db.groups.find((g) => g.id === linkedStudent.group_id)?.ustaz_id ?? null
+        : null;
+      chosenSlot = pickBestFreeUstazSlot(
+        db,
+        timeInfo.minutes,
+        linkedStudent?.ustaz_id ?? grpUstaz,
+        linkedStudent?.preferred_start_time ?? null
+      );
+      if (!chosenSlot) {
+        res.status(400).json({ error: 'No open Ustaz time slots are currently available' });
+        return;
+      }
+    }
+
+    const result = assignStudentToSlot(db, targetUser, chosenSlot, timeInfo);
+    saveDb();
+    const ustaz = db.accounts.find((a) => a.id === chosenSlot!.ustaz_id);
+    res.json({
+      assignment: {
+        ...result.assignment,
+        ustaz_name: ustaz?.full_name || 'Ustaz',
+        is_due_now: isSlotDueWindow(chosenSlot.start_time, chosenSlot.end_time, timeInfo.minutes),
+      },
+      linkJustDispatched: result.linkDispatched,
+    });
+  });
+
+  app.post('/api/meetings/slots', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageUstazSlots(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const { ustaz_id, label, start_time, end_time, meeting_link, max_students, is_active } = req.body as {
+      ustaz_id?: string;
+      label?: string;
+      start_time?: string;
+      end_time?: string;
+      meeting_link?: string;
+      max_students?: number;
+      is_active?: boolean;
+    };
+
+    const db = loadDb();
+    const targetUstazId = role === 'ustaz' ? user.id : ustaz_id?.trim() || user.id;
+    const ustazAcc = db.accounts.find((a) => a.id === targetUstazId && a.is_active && a.roles.includes('ustaz'));
+    if (!ustazAcc) {
+      res.status(400).json({ error: 'Valid active Ustaz account required' });
+      return;
+    }
+    if (!label?.trim() || !start_time || parseMinutesHHMM(start_time) === null || !end_time || parseMinutesHHMM(end_time) === null) {
+      res.status(400).json({ error: 'Session title and valid HH:mm start/end times required' });
+      return;
+    }
+    if (!meeting_link?.trim() || !isValidMeetingUrl(meeting_link)) {
+      res.status(400).json({ error: 'Valid https:// meeting link required' });
+      return;
+    }
+
+    const slot: UstazSlot = {
+      id: makeId('slot'),
+      ustaz_id: ustazAcc.id,
+      label: label.trim().slice(0, 160),
+      start_time,
+      end_time,
+      days: ['daily'],
+      meeting_link: meeting_link.trim().slice(0, 300),
+      max_students: Math.max(1, Math.min(100, Math.floor(Number(max_students) || 6))),
+      is_active: is_active === undefined ? true : Boolean(is_active),
+      created_at: new Date().toISOString(),
+    };
+    db.ustazSlots.push(slot);
+    saveDb();
+    res.json({ slot: { ...slot, ustaz_name: ustazAcc.full_name } });
+  });
+
+  app.patch('/api/meetings/slots/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageUstazSlots(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const slot = db.ustazSlots.find((s) => s.id === req.params.id);
+    if (!slot) {
+      res.status(404).json({ error: 'Slot not found' });
+      return;
+    }
+    if (role === 'ustaz' && slot.ustaz_id !== user.id) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const { label, start_time, end_time, meeting_link, max_students, is_active } = req.body as Partial<UstazSlot>;
+    if (label !== undefined && label.trim()) slot.label = label.trim().slice(0, 160);
+    if (start_time !== undefined) {
+      if (parseMinutesHHMM(start_time) === null) {
+        res.status(400).json({ error: 'Invalid start_time (HH:mm)' });
+        return;
+      }
+      slot.start_time = start_time;
+    }
+    if (end_time !== undefined) {
+      if (parseMinutesHHMM(end_time) === null) {
+        res.status(400).json({ error: 'Invalid end_time (HH:mm)' });
+        return;
+      }
+      slot.end_time = end_time;
+    }
+    if (meeting_link !== undefined) {
+      if (!isValidMeetingUrl(meeting_link)) {
+        res.status(400).json({ error: 'Valid https:// meeting link required' });
+        return;
+      }
+      slot.meeting_link = meeting_link.trim().slice(0, 300);
+    }
+    if (max_students !== undefined) {
+      slot.max_students = Math.max(1, Math.min(100, Math.floor(Number(max_students) || 1)));
+    }
+    if (is_active !== undefined) {
+      slot.is_active = Boolean(is_active);
+    }
+
+    // Cascade updated meeting details to currently assigned students
+    const nowIso = new Date().toISOString();
+    for (const a of db.studentMeetingAssignments) {
+      if (a.slot_id === slot.id) {
+        a.scheduled_time = slot.start_time;
+        a.end_time = slot.end_time;
+        a.slot_label = slot.label;
+        a.meeting_link = slot.meeting_link;
+        a.updated_at = nowIso;
+      }
+    }
+
+    saveDb();
+    const ustaz = db.accounts.find((u) => u.id === slot.ustaz_id);
+    res.json({ slot: { ...slot, ustaz_name: ustaz?.full_name || 'Ustaz' } });
+  });
+
+  app.delete('/api/meetings/slots/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageUstazSlots(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const idx = db.ustazSlots.findIndex((s) => s.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Slot not found' });
+      return;
+    }
+    if (role === 'ustaz' && db.ustazSlots[idx].ustaz_id !== user.id) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const [removed] = db.ustazSlots.splice(idx, 1);
+    db.studentMeetingAssignments = db.studentMeetingAssignments.filter((a) => a.slot_id !== removed.id);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/meetings/dispatch-link/:assignmentId', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageUstazSlots(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const assignment = db.studentMeetingAssignments.find((a) => a.id === req.params.assignmentId);
+    if (!assignment) {
+      res.status(404).json({ error: 'Assignment not found' });
+      return;
+    }
+    if (role === 'ustaz' && assignment.ustaz_id !== user.id) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
+    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    deliverDueMeetingLinkIfTime(db, assignment, timeInfo, true);
+    saveDb();
+    res.json({ assignment });
+  });
+
+  app.patch('/api/live-stream', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!isLiveStreamManager(role)) {
+      res.status(403).json({ error: 'Only Admin, Owner, or Media Officer can control the live stream' });
+      return;
+    }
+    const { url, embed_url, title_en, title_am, is_live } = req.body as {
+      url?: string;
+      embed_url?: string;
+      title_en?: string;
+      title_am?: string;
+      is_live?: boolean;
+    };
+    const db = loadDb();
+    const prev = db.liveStream;
+    const nextUrl = url !== undefined ? url.trim() : prev.url;
+    if (!nextUrl || !isValidMeetingUrl(nextUrl)) {
+      res.status(400).json({ error: 'Valid https:// live stream URL required' });
+      return;
+    }
+    let nextEmbedUrl = prev.embed_url ?? '';
+    if (embed_url !== undefined) {
+      const cleaned = embed_url.trim();
+      if (cleaned && !isValidMeetingUrl(cleaned)) {
+        res.status(400).json({ error: 'Valid https:// embed watch URL required' });
+        return;
+      }
+      nextEmbedUrl = cleaned.slice(0, 300);
+    }
+    const nextLive = is_live !== undefined ? Boolean(is_live) : prev.is_live;
+    const nextTitleEn = title_en !== undefined && title_en.trim() ? title_en.trim().slice(0, 160) : prev.title_en;
+    const nextTitleAm = title_am !== undefined && title_am.trim() ? title_am.trim().slice(0, 160) : prev.title_am;
+
+    db.liveStream = {
+      title_en: nextTitleEn,
+      title_am: nextTitleAm,
+      url: nextUrl.slice(0, 300),
+      embed_url: nextEmbedUrl,
+      is_live: nextLive,
+      updated_by: user.id,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (nextLive && (!prev.is_live || prev.url !== db.liveStream.url || (prev.embed_url ?? '') !== nextEmbedUrl)) {
+      pushNotification(db, {
+        target_role: null,
+        title_en: `Live stream is open now: ${db.liveStream.title_en}`,
+        title_am: `ቀጥታ ስርጭት ተጀምሯል፦ ${db.liveStream.title_am}`,
+        link: '/live',
+      });
+    }
+    if (!nextLive) {
+      stopNativeBroadcast();
+    }
+
+    saveDb();
+    res.json({ liveStream: db.liveStream });
+  });
+
+  const buildIceServers = () => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun3.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ];
+    const turnUrls = (process.env.TURN_URLS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (turnUrls.length > 0) {
+      iceServers.push({
+        urls: turnUrls,
+        ...(process.env.TURN_USERNAME ? { username: process.env.TURN_USERNAME } : {}),
+        ...(process.env.TURN_CREDENTIAL ? { credential: process.env.TURN_CREDENTIAL } : {}),
+      });
+    }
+    return iceServers;
+  };
+
+  app.get('/api/live/ice-config', requireAuth, (_req: AuthedRequest, res) => {
+    res.json({ iceServers: buildIceServers() });
+  });
+
+  app.get('/api/live/public/ice-config', (_req, res) => {
+    res.json({ iceServers: buildIceServers() });
+  });
+
+  app.post('/api/live/host/state', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!isLiveStreamManager(role)) {
+      res.status(403).json({ error: 'Only Admin, Owner, or Media Officer can broadcast live' });
+      return;
+    }
+    const { active, mode, quality, hostMicMuted, hostPubKey, sessionReset } = req.body as {
+      active?: boolean;
+      mode?: 'camera' | 'screen' | 'audio';
+      quality?: 'sd' | 'hd' | 'fhd';
+      hostMicMuted?: boolean;
+      hostPubKey?: unknown;
+      sessionReset?: boolean;
+    };
+    const db = loadDb();
+    if (active) {
+      const wasHostActive = liveBroadcast.active;
+      const wasLiveFlag = db.liveStream.is_live;
+      const isNewSession = !wasHostActive || Boolean(sessionReset) || !liveBroadcast.sessionId;
+      const hasExplicitPubKey = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'hostPubKey');
+      const validPub = isValidEcPublicJwk(hostPubKey)
+        ? sanitizeEcPublicJwk(hostPubKey)
+        : hasExplicitPubKey && hostPubKey === null
+          ? null
+          : undefined;
+      if (isNewSession) {
+        liveSignals.delete('host');
+        for (const vid of liveViewers.keys()) {
+          liveSignals.delete(vid);
+        }
+        clearLiveRelay();
+        stopLiveCaptionSession(false);
+        liveBroadcast.sessionId = makeId('lsess');
+        liveBroadcast.startedAt = Date.now();
+      }
+      liveBroadcast.active = true;
+      liveBroadcast.hostUserId = user.id;
+      liveBroadcast.hostName = user.full_name || role;
+      if (validPub !== undefined) {
+        liveBroadcast.hostPubKey = validPub;
+        liveBroadcast.hostFingerprint = validPub ? computeJwkFingerprint(validPub) : '';
+      } else if (isNewSession) {
+        const storedPub = db.e2eeKeys?.[user.id]?.public_key ?? null;
+        liveBroadcast.hostPubKey = storedPub;
+        liveBroadcast.hostFingerprint = storedPub ? computeJwkFingerprint(storedPub) : '';
+      }
+      if (mode) {
+        liveBroadcast.mode = mode === 'screen' ? 'screen' : mode === 'audio' ? 'audio' : 'camera';
+      }
+      if (quality === 'sd' || quality === 'hd' || quality === 'fhd') {
+        liveBroadcast.quality = quality;
+      }
+      if (typeof hostMicMuted === 'boolean') {
+        liveBroadcast.hostMicMuted = hostMicMuted;
+      } else if (!wasHostActive) {
+        liveBroadcast.hostMicMuted = false;
+      }
+      liveBroadcast.hostHeartbeat = Date.now();
+      if (!wasLiveFlag) {
+        activateLiveStreamForManager(db, user, role);
+        saveDb();
+      } else if (!wasHostActive) {
+        pushNotification(db, {
+          target_role: null,
+          title_en: `Live broadcast started now (${liveBroadcast.mode}): ${db.liveStream.title_en}`,
+          title_am: `ቀጥታ ስርጭት አሁን ተጀምሯል፦ ${db.liveStream.title_am}`,
+          link: '/live',
+        });
+        saveDb();
+      }
+      broadcastToLiveViewers({
+        type: 'host-state',
+        hostActive: true,
+        sessionId: liveBroadcast.sessionId,
+        mode: liveBroadcast.mode,
+        hostName: liveBroadcast.hostName,
+        hostPubKey: liveBroadcast.hostPubKey,
+        hostFingerprint: liveBroadcast.hostFingerprint,
+        hostMicMuted: liveBroadcast.hostMicMuted,
+        startedAt: liveBroadcast.startedAt,
+      });
+    } else {
+      stopNativeBroadcast();
+    }
+    pruneLiveBroadcastState();
+    const roster = getUniqueViewerRoster();
+    res.json({
+      hostActive: liveBroadcast.active,
+      sessionId: liveBroadcast.sessionId,
+      startedAt: liveBroadcast.startedAt,
+      mode: liveBroadcast.mode,
+      quality: liveBroadcast.quality,
+      hostMicMuted: liveBroadcast.hostMicMuted,
+      viewerCount: roster.count,
+      hostFingerprint: liveBroadcast.hostFingerprint,
+    });
+  });
+
+  app.post(
+    '/api/live/relay/chunk',
+    requireAuth,
+    express.raw({ type: 'application/octet-stream', limit: '8mb' }),
+    (req: AuthedRequest, res) => {
+      const role = req.activeRole!;
+      if (!isLiveStreamManager(role)) {
+        res.status(403).json({ error: 'Only Admin or Owner can upload live relay chunks' });
+        return;
+      }
+      if (!liveBroadcast.active) {
+        res.status(409).json({ error: 'Broadcast is not active' });
+        return;
+      }
+      const sessionId = String(req.query.sessionId ?? '').trim();
+      const seq = Number(req.query.seq);
+      const mimeType = String(req.query.mimeType ?? 'video/webm').trim().slice(0, 120);
+      if (!sessionId || sessionId !== liveBroadcast.sessionId) {
+        res.status(409).json({ error: 'Stale relay session' });
+        return;
+      }
+      if (!Number.isInteger(seq) || seq < 0) {
+        res.status(400).json({ error: 'Valid non-negative integer seq required' });
+        return;
+      }
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (bodyBuf.length === 0) {
+        res.status(400).json({ error: 'Empty chunk' });
+        return;
+      }
+      liveBroadcast.hostHeartbeat = Date.now();
+      if (liveRelay.sessionId !== sessionId || seq === 0) {
+        liveRelay.sessionId = sessionId;
+        liveRelay.mimeType = mimeType;
+        if (seq === 0) {
+          liveRelay.initChunk = bodyBuf;
+          liveRelay.chunks = [];
+          liveRelay.epoch += 1;
+          liveRelay.needKeyframe = false;
+          liveRelay.lastResetAt = Date.now();
+        }
+      }
+      if (seq > 0) {
+        liveRelay.chunks.push({ seq, data: bodyBuf, ts: Date.now() });
+        if (liveRelay.chunks.length > 12) {
+          liveRelay.chunks.splice(0, liveRelay.chunks.length - 12);
+        }
+      }
+      pushRelayChunkToWsViewers(sessionId, seq, bodyBuf);
+      res.json({ ok: true, seq, epoch: liveRelay.epoch, buffered: liveRelay.chunks.length });
+    }
+  );
+
+  app.get('/api/live/relay/pull', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const db = loadDb();
+    pruneLiveBroadcastState();
+    if (!db.liveStream.is_live || !liveBroadcast.active || !liveRelay.initChunk) {
+      res.json({
+        active: false,
+        sessionId: '',
+        epoch: 0,
+        mimeType: '',
+        latestSeq: -1,
+        needKeyframe: false,
+        chunks: [],
+      });
+      return;
+    }
+    const peerId = String(req.query.peerId ?? '').trim();
+    if (peerId && peerId !== 'host') {
+      liveViewers.set(peerId, {
+        id: peerId,
+        userId: user.id,
+        name: user.full_name || user.email,
+        role,
+        lastSeen: Date.now(),
+      });
+    }
+    const reqSession = String(req.query.sessionId ?? '').trim();
+    const afterSeq = Number(req.query.afterSeq ?? -1);
+    const reqEpochRaw = req.query.epoch !== undefined ? Number(req.query.epoch) : -1;
+    const epochMismatch =
+      Number.isFinite(reqEpochRaw) && reqEpochRaw >= 0 && reqEpochRaw !== liveRelay.epoch;
+    const isFreshStart =
+      !Number.isFinite(afterSeq) ||
+      afterSeq < 0 ||
+      reqSession !== liveRelay.sessionId ||
+      epochMismatch;
+    const latestSeq = liveRelay.chunks.length > 0 ? liveRelay.chunks[liveRelay.chunks.length - 1].seq : 0;
+
+    if (isFreshStart) {
+      if (liveRelay.chunks.length > 3 && Date.now() - liveRelay.lastResetAt > 4000) {
+        liveRelay.needKeyframe = true;
+      }
+      const tailChunks = liveRelay.chunks.slice(-1).map((c) => ({
+        seq: c.seq,
+        b64: c.data.toString('base64'),
+      }));
+      res.json({
+        active: true,
+        sessionId: liveRelay.sessionId,
+        epoch: liveRelay.epoch,
+        mimeType: liveRelay.mimeType,
+        latestSeq,
+        needKeyframe: liveRelay.needKeyframe,
+        initB64: liveRelay.initChunk.toString('base64'),
+        chunks: tailChunks,
+      });
+      return;
+    }
+
+    const nextChunks = liveRelay.chunks
+      .filter((c) => c.seq > afterSeq)
+      .map((c) => ({ seq: c.seq, b64: c.data.toString('base64') }));
+
+    res.json({
+      active: true,
+      sessionId: liveRelay.sessionId,
+      epoch: liveRelay.epoch,
+      mimeType: liveRelay.mimeType,
+      latestSeq,
+      needKeyframe: liveRelay.needKeyframe,
+      chunks: nextChunks,
+    });
+  });
+
+  app.post(
+    '/api/live/relay/av',
+    requireAuth,
+    express.json({ limit: '4mb' }),
+    (req: AuthedRequest, res) => {
+      const role = req.activeRole!;
+      if (!isLiveStreamManager(role)) {
+        res.status(403).json({ error: 'Only Admin or Owner can upload live AV relay frames' });
+        return;
+      }
+      if (!liveBroadcast.active) {
+        res.status(409).json({ error: 'Broadcast is not active' });
+        return;
+      }
+      const { sessionId, frameB64, frameMime, audioPcmB64, sampleRate } = (req.body ?? {}) as {
+        sessionId?: unknown;
+        frameB64?: unknown;
+        frameMime?: unknown;
+        audioPcmB64?: unknown;
+        sampleRate?: unknown;
+      };
+      const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+      if (!sid || sid !== liveBroadcast.sessionId) {
+        res.status(409).json({ error: 'Stale AV relay session' });
+        return;
+      }
+      if (liveUniversalRelay.sessionId !== sid) {
+        liveUniversalRelay.sessionId = sid;
+        liveUniversalRelay.frameSeq = 0;
+        liveUniversalRelay.frameB64 = '';
+        liveUniversalRelay.frameMime = 'image/jpeg';
+        liveUniversalRelay.frameTs = 0;
+        liveUniversalRelay.audioSeq = 0;
+        liveUniversalRelay.audioChunks = [];
+      }
+      liveBroadcast.hostHeartbeat = Date.now();
+      const b64Regex = /^[A-Za-z0-9+/=]+$/;
+
+      if (typeof frameB64 === 'string' && frameB64.length > 0) {
+        if (frameB64.length > 750_000 || !b64Regex.test(frameB64)) {
+          res.status(400).json({ error: 'Invalid frame payload' });
+          return;
+        }
+        const allowedMime =
+          frameMime === 'image/webp' || frameMime === 'image/png' ? frameMime : 'image/jpeg';
+        liveUniversalRelay.frameSeq += 1;
+        liveUniversalRelay.frameB64 = frameB64;
+        liveUniversalRelay.frameMime = allowedMime;
+        liveUniversalRelay.frameTs = Date.now();
+      }
+
+      if (typeof audioPcmB64 === 'string' && audioPcmB64.length > 0) {
+        if (audioPcmB64.length > 140_000 || !b64Regex.test(audioPcmB64)) {
+          res.status(400).json({ error: 'Invalid audio payload' });
+          return;
+        }
+        const srNum = Number(sampleRate);
+        const safeRate =
+          Number.isFinite(srNum) && srNum >= 8000 && srNum <= 48000 ? Math.round(srNum) : 16000;
+        liveUniversalRelay.audioSeq += 1;
+        liveUniversalRelay.audioChunks.push({
+          seq: liveUniversalRelay.audioSeq,
+          sampleRate: safeRate,
+          b64: audioPcmB64,
+          ts: Date.now(),
+        });
+        if (liveUniversalRelay.audioChunks.length > 10) {
+          liveUniversalRelay.audioChunks.splice(0, liveUniversalRelay.audioChunks.length - 10);
+        }
+      }
+
+      const latestAudio =
+        typeof audioPcmB64 === 'string' && audioPcmB64.length > 0
+          ? liveUniversalRelay.audioChunks[liveUniversalRelay.audioChunks.length - 1]
+          : undefined;
+      broadcastToLiveViewers(
+        {
+          type: 'av-frame',
+          sessionId: sid,
+          mode: liveBroadcast.mode,
+          frameSeq: liveUniversalRelay.frameSeq,
+          frameMime: liveUniversalRelay.frameMime,
+          ...(typeof frameB64 === 'string' && frameB64.length > 0 ? { frameB64 } : {}),
+          latestAudioSeq: liveUniversalRelay.audioSeq,
+          ...(latestAudio
+            ? {
+                audioChunk: {
+                  seq: latestAudio.seq,
+                  sampleRate: latestAudio.sampleRate,
+                  b64: latestAudio.b64,
+                },
+              }
+            : {}),
+        },
+        { avOnly: true }
+      );
+
+      res.json({
+        ok: true,
+        frameSeq: liveUniversalRelay.frameSeq,
+        audioSeq: liveUniversalRelay.audioSeq,
+      });
+    }
+  );
+
+  app.get('/api/live/relay/av', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const db = loadDb();
+    pruneLiveBroadcastState();
+    if (!db.liveStream.is_live || !liveBroadcast.active) {
+      res.json({
+        active: false,
+        sessionId: '',
+        mode: 'camera',
+        frameSeq: 0,
+        frameMime: 'image/jpeg',
+        latestAudioSeq: 0,
+        audioChunks: [],
+      });
+      return;
+    }
+    const peerId = String(req.query.peerId ?? '').trim();
+    if (peerId && peerId !== 'host') {
+      liveViewers.set(peerId, {
+        id: peerId,
+        userId: user.id,
+        name: user.full_name || user.email,
+        role,
+        lastSeen: Date.now(),
+      });
+    }
+    liveUniversalRelay.requestedUntil = Date.now() + 12_000;
+    notifyHostAvDemand();
+    const reqSession = String(req.query.sessionId ?? '').trim();
+    const afterFrameSeq = Number(req.query.afterFrameSeq ?? 0);
+    const afterAudioSeq = Number(req.query.afterAudioSeq ?? -1);
+    const sid = liveUniversalRelay.sessionId || liveBroadcast.sessionId;
+    const isFreshSession = reqSession !== sid;
+    const sendFrame =
+      Boolean(liveUniversalRelay.frameB64) &&
+      (isFreshSession || !Number.isFinite(afterFrameSeq) || liveUniversalRelay.frameSeq > afterFrameSeq);
+    const isFreshAudio =
+      isFreshSession || !Number.isFinite(afterAudioSeq) || afterAudioSeq < 0;
+    const audioChunks = (
+      isFreshAudio
+        ? liveUniversalRelay.audioChunks.slice(-1)
+        : liveUniversalRelay.audioChunks.filter((c) => c.seq > afterAudioSeq)
+    ).map((c) => ({ seq: c.seq, sampleRate: c.sampleRate, b64: c.b64 }));
+
+    res.json({
+      active: true,
+      sessionId: sid,
+      mode: liveBroadcast.mode,
+      frameSeq: liveUniversalRelay.frameSeq,
+      frameMime: liveUniversalRelay.frameMime,
+      ...(sendFrame ? { frameB64: liveUniversalRelay.frameB64 } : {}),
+      latestAudioSeq: liveUniversalRelay.audioSeq,
+      audioChunks,
+    });
+  });
+
+  app.post('/api/live/annotations', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!isLiveStreamManager(role)) {
+      res.status(403).json({ error: 'Only Admin or Owner can annotate live' });
+      return;
+    }
+    const { action, stroke } = req.body as {
+      action?: 'add' | 'undo' | 'clear';
+      stroke?: Partial<LiveAnnotationStroke>;
+    };
+    if (action === 'clear') {
+      liveAnnotations.length = 0;
+      liveAnnotationRev += 1;
+    } else if (action === 'undo') {
+      if (liveAnnotations.length > 0) {
+        liveAnnotations.pop();
+        liveAnnotationRev += 1;
+      }
+    } else if (action === 'add' && stroke && Array.isArray(stroke.points) && stroke.points.length > 0) {
+      const id = typeof stroke.id === 'string' && stroke.id.trim() ? stroke.id.trim() : makeId('ann');
+      if (!liveAnnotations.some((s) => s.id === id)) {
+        const cleanPoints = stroke.points
+          .slice(0, 2000)
+          .filter((p) => p && typeof p.x === 'number' && typeof p.y === 'number')
+          .map((p) => ({
+            x: Math.max(0, Math.min(1, p.x)),
+            y: Math.max(0, Math.min(1, p.y)),
+          }));
+        if (cleanPoints.length > 0) {
+          liveAnnotations.push({
+            id,
+            color: typeof stroke.color === 'string' ? stroke.color.slice(0, 24) : '#ef4444',
+            width:
+              typeof stroke.width === 'number' && stroke.width > 0 && stroke.width <= 0.05
+                ? stroke.width
+                : 0.005,
+            points: cleanPoints,
+          });
+          if (liveAnnotations.length > 200) {
+            liveAnnotations.splice(0, liveAnnotations.length - 200);
+          }
+          liveAnnotationRev += 1;
+        }
+      }
+    }
+    broadcastToLiveViewers({
+      type: 'annotations',
+      revision: liveAnnotationRev,
+      annotations: liveAnnotations,
+    });
+    res.json({
+      ok: true,
+      revision: liveAnnotationRev,
+      annotations: liveAnnotations,
+    });
+  });
+
+  app.post('/api/live/poll-manage', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!isLiveStreamManager(role)) {
+      res.status(403).json({ error: 'Only Admin or Owner can manage live polls' });
+      return;
+    }
+    const { action, question, options } = req.body as {
+      action?: 'create' | 'close' | 'reopen' | 'clear';
+      question?: string;
+      options?: string[];
+    };
+    if (action === 'clear') {
+      liveActivePoll = null;
+    } else if (action === 'close') {
+      if (liveActivePoll) liveActivePoll.isOpen = false;
+    } else if (action === 'reopen') {
+      if (liveActivePoll) liveActivePoll.isOpen = true;
+    } else if (action === 'create') {
+      const q = typeof question === 'string' ? question.trim().slice(0, 240) : '';
+      const cleanOpts = Array.isArray(options)
+        ? options
+            .map((o) => (typeof o === 'string' ? o.trim().slice(0, 120) : ''))
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+      if (!q || cleanOpts.length < 2) {
+        res.status(400).json({ error: 'Poll question and at least 2 options are required' });
+        return;
+      }
+      liveActivePoll = {
+        id: makeId('lpoll'),
+        question: q,
+        options: cleanOpts.map((text, idx) => ({ id: `opt-${idx + 1}`, text })),
+        votesByUser: {},
+        isOpen: true,
+        createdAt: new Date().toISOString(),
+      };
+    } else {
+      res.status(400).json({ error: 'Invalid poll action' });
+      return;
+    }
+    broadcastLivePollState();
+    res.json({ ok: true, activePoll: serializeLivePoll(liveActivePoll, user.id) });
+  });
+
+  app.post('/api/live/poll-vote', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (liveMuteAllViewers || liveMutedUserIds.has(user.id)) {
+      res.status(403).json({ error: 'Muted by Admin' });
+      return;
+    }
+    if (!liveActivePoll || !liveActivePoll.isOpen) {
+      res.status(400).json({ error: 'No open poll' });
+      return;
+    }
+    const { optionId } = req.body as { optionId?: string };
+    if (!optionId || !liveActivePoll.options.some((o) => o.id === optionId)) {
+      res.status(400).json({ error: 'Valid poll option required' });
+      return;
+    }
+    liveActivePoll.votesByUser[user.id] = optionId;
+    broadcastLivePollState();
+    res.json({ ok: true, activePoll: serializeLivePoll(liveActivePoll, user.id) });
+  });
+
+  app.post('/api/live/public/poll-vote', (req, res) => {
+    const { peerId, optionId } = (req.body ?? {}) as { peerId?: string; optionId?: string };
+    const cleanPeer = typeof peerId === 'string' ? peerId.trim() : '';
+    if (!isGuestPeerId(cleanPeer)) {
+      res.status(400).json({ error: 'Invalid guest peerId' });
+      return;
+    }
+    if (liveMuteAllViewers) {
+      res.status(403).json({ error: 'Muted by Admin' });
+      return;
+    }
+    if (!liveActivePoll || !liveActivePoll.isOpen) {
+      res.status(400).json({ error: 'No open poll' });
+      return;
+    }
+    if (!optionId || !liveActivePoll.options.some((o) => o.id === optionId)) {
+      res.status(400).json({ error: 'Valid poll option required' });
+      return;
+    }
+    liveActivePoll.votesByUser[cleanPeer] = optionId;
+    broadcastLivePollState();
+    res.json({ ok: true, activePoll: serializeLivePoll(liveActivePoll, cleanPeer) });
+  });
+
+  app.post('/api/live/captions', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!isLiveStreamManager(role)) {
+      res.status(403).json({ error: 'Only Admin or Owner can manage live captions' });
+      return;
+    }
+    const { action, language, interimText, finalText, mode } = (req.body ?? {}) as {
+      action?: 'start' | 'stop' | 'clear' | 'push';
+      language?: string;
+      interimText?: string;
+      finalText?: string;
+      mode?: 'gemini' | 'browser';
+    };
+    const nextLang = language ? normalizeCaptionLang(language) : liveCaptions.language;
+    if (action === 'clear') {
+      liveCaptions.interimText = '';
+      liveCaptions.entries = [];
+      liveCaptions.lastFinalAt = 0;
+      broadcastLiveCaptions();
+      res.json({ ok: true, captions: serializeLiveCaptions() });
+      return;
+    }
+    if (action === 'stop') {
+      stopLiveCaptionSession(true);
+      res.json({ ok: true, captions: serializeLiveCaptions() });
+      return;
+    }
+    if (action === 'start') {
+      if (!liveBroadcast.active) {
+        res.status(409).json({ error: 'Broadcast is not active' });
+        return;
+      }
+      liveCaptions.active = true;
+      liveCaptions.sessionId = liveBroadcast.sessionId;
+      liveCaptions.language = nextLang;
+      if (mode === 'browser') {
+        closeLiveCaptionAiSession();
+        liveCaptions.engine = 'browser';
+      } else {
+        await ensureLiveCaptionSession(nextLang);
+      }
+      broadcastLiveCaptions();
+      res.json({
+        ok: true,
+        captions: serializeLiveCaptions(),
+        hasGeminiKey: hasGeminiApiKey(),
+      });
+      return;
+    }
+    if (action === 'push') {
+      if (!liveBroadcast.active) {
+        res.status(409).json({ error: 'Broadcast is not active' });
+        return;
+      }
+      liveCaptions.active = true;
+      liveCaptions.sessionId = liveBroadcast.sessionId;
+      liveCaptions.language = nextLang;
+      if (!liveCaptions.engine) {
+        liveCaptions.engine = 'browser';
+      }
+      if (typeof interimText === 'string') {
+        liveCaptions.interimText = interimText.replace(/\s+/g, ' ').trim().slice(0, 260);
+      }
+      if (typeof finalText === 'string' && finalText.trim()) {
+        appendCaptionFinalText(finalText);
+      }
+      broadcastLiveCaptions();
+      res.json({ ok: true, captions: serializeLiveCaptions() });
+      return;
+    }
+    res.status(400).json({ error: 'Invalid caption action' });
+  });
+
+  app.post('/api/live/viewer-mute', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!isLiveStreamManager(role)) {
+      res.status(403).json({ error: 'Only Admin or Owner can mute viewers' });
+      return;
+    }
+    const { userId, muted, all } = req.body as {
+      userId?: string;
+      muted?: boolean;
+      all?: boolean;
+    };
+    if (all) {
+      liveMuteAllViewers = Boolean(muted);
+      if (!liveMuteAllViewers) {
+        liveMutedUserIds.clear();
+      } else {
+        liveAllowAllStage = false;
+        liveStageAllowedUserIds.clear();
+        for (const peerId of liveViewers.keys()) {
+          enqueueLiveSignal(peerId, {
+            fromId: 'host',
+            fromName: liveBroadcast.hostName || 'Admin',
+            type: 'stage-stop',
+          });
+        }
+      }
+    } else if (userId) {
+      if (muted) {
+        liveMutedUserIds.add(userId);
+        liveStageAllowedUserIds.delete(userId);
+        for (const v of liveViewers.values()) {
+          if (v.userId === userId) {
+            enqueueLiveSignal(v.id, {
+              fromId: 'host',
+              fromName: liveBroadcast.hostName || 'Admin',
+              type: 'stage-stop',
+            });
+          }
+        }
+      } else {
+        liveMutedUserIds.delete(userId);
+      }
+    }
+    const roster = getUniqueViewerRoster();
+    res.json({
+      ok: true,
+      muteAllViewers: liveMuteAllViewers,
+      allowAllStage: liveAllowAllStage,
+      viewers: roster.viewers,
+      viewerCount: roster.count,
+    });
+  });
+
+  app.post('/api/live/viewer-stage', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!isLiveStreamManager(role)) {
+      res.status(403).json({ error: 'Only Admin or Owner can manage follower audio/video stage' });
+      return;
+    }
+    const { userId, allowed, all } = req.body as {
+      userId?: string;
+      allowed?: boolean;
+      all?: boolean;
+    };
+    const nextAllowed = Boolean(allowed);
+    if (all) {
+      liveAllowAllStage = nextAllowed;
+      liveStageDeniedUserIds.clear();
+      if (nextAllowed) {
+        liveMuteAllViewers = false;
+        liveMutedUserIds.clear();
+      } else {
+        liveStageAllowedUserIds.clear();
+        for (const peerId of liveViewers.keys()) {
+          enqueueLiveSignal(peerId, {
+            fromId: 'host',
+            fromName: liveBroadcast.hostName || 'Admin',
+            type: 'stage-stop',
+          });
+        }
+      }
+    } else if (userId) {
+      if (nextAllowed) {
+        liveStageDeniedUserIds.delete(userId);
+        liveMutedUserIds.delete(userId);
+        liveStageAllowedUserIds.add(userId);
+      } else {
+        liveStageAllowedUserIds.delete(userId);
+        if (liveAllowAllStage) {
+          liveStageDeniedUserIds.add(userId);
+        }
+        for (const v of liveViewers.values()) {
+          if (v.userId === userId) {
+            enqueueLiveSignal(v.id, {
+              fromId: 'host',
+              fromName: liveBroadcast.hostName || 'Admin',
+              type: 'stage-stop',
+            });
+          }
+        }
+      }
+    }
+    const roster = getUniqueViewerRoster();
+    res.json({
+      ok: true,
+      muteAllViewers: liveMuteAllViewers,
+      allowAllStage: liveAllowAllStage,
+      viewers: roster.viewers,
+      viewerCount: roster.count,
+    });
+  });
+
+  app.post('/api/live/signal', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const { fromId, toId, type, payload, fromPubKey } = req.body as {
+      fromId?: string;
+      toId?: string;
+      type?: LiveSignalMsg['type'];
+      payload?: unknown;
+      fromPubKey?: unknown;
+    };
+    if (!fromId || !toId || !type) {
+      res.status(400).json({ error: 'fromId, toId, and type required' });
+      return;
+    }
+    const db = loadDb();
+    if (toId !== 'host') {
+      if (!isLiveStreamManager(role)) {
+        res.status(403).json({ error: 'Only Admin or Owner can signal viewers' });
+        return;
+      }
+    } else {
+      if (!db.liveStream.is_live || !liveBroadcast.active) {
+        res.json({ ok: false, hostActive: false });
+        return;
+      }
+      if ((type === 'stage-offer' || type === 'stage-ice') && !isViewerStageAllowed(user.id)) {
+        res.status(403).json({ error: 'Admin has not allowed follower audio/video' });
+        return;
+      }
+      if (type === 'viewer-leave') {
+        liveViewers.delete(fromId);
+        liveSignals.delete(fromId);
+      } else {
+        liveViewers.set(fromId, {
+          id: fromId,
+          userId: user.id,
+          name: user.full_name || user.email,
+          role,
+          lastSeen: Date.now(),
+        });
+      }
+    }
+    const hasExplicitPubKey = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'fromPubKey');
+    const cleanPubKey = isValidEcPublicJwk(fromPubKey)
+      ? sanitizeEcPublicJwk(fromPubKey)
+      : hasExplicitPubKey && fromPubKey === null
+        ? undefined
+        : db.e2eeKeys?.[user.id]?.public_key;
+    enqueueLiveSignal(toId, {
+      fromId: toId !== 'host' ? 'host' : fromId,
+      fromUserId: user.id,
+      fromName: user.full_name || user.email,
+      fromPubKey: cleanPubKey,
+      type,
+      payload,
+    });
+    res.json({ ok: true, hostActive: liveBroadcast.active });
+  });
+
+  app.get('/api/live/poll', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const peerId = String(req.query.peerId ?? '').trim();
+    if (!peerId) {
+      res.status(400).json({ error: 'peerId required' });
+      return;
+    }
+    const db = loadDb();
+    const relayAvailable = Boolean(liveBroadcast.active && liveRelay.initChunk && liveRelay.chunks.length > 0);
+    if (peerId === 'host') {
+      if (!isLiveStreamManager(role)) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (liveBroadcast.active) {
+        liveBroadcast.hostHeartbeat = Date.now();
+      }
+      pruneLiveBroadcastState();
+      const signals = liveSignals.get('host') ?? [];
+      liveSignals.set('host', []);
+      const roster = getUniqueViewerRoster();
+      res.json({
+        signals,
+        hostActive: liveBroadcast.active,
+        sessionId: liveBroadcast.sessionId,
+        hostPubKey: liveBroadcast.hostPubKey,
+        hostFingerprint: liveBroadcast.hostFingerprint,
+        mode: liveBroadcast.mode,
+        quality: liveBroadcast.quality,
+        hostMicMuted: liveBroadcast.hostMicMuted,
+        startedAt: liveBroadcast.startedAt,
+        relayAvailable,
+        relaySessionId: liveRelay.sessionId,
+        relayMimeType: liveRelay.mimeType,
+        relayEpoch: liveRelay.epoch,
+        relayNeedKeyframe: liveRelay.needKeyframe,
+        universalRelayRequested: liveBroadcast.active && Date.now() < liveUniversalRelay.requestedUntil,
+        viewerCount: roster.count,
+        viewers: roster.viewers,
+        muteAllViewers: liveMuteAllViewers,
+        allowAllStage: liveAllowAllStage,
+        annotations: liveAnnotations,
+        annotationRevision: liveAnnotationRev,
+        activePoll: serializeLivePoll(liveActivePoll, user.id),
+        captions: serializeLiveCaptions(),
+      });
+      return;
+    }
+
+    pruneLiveBroadcastState();
+    if (!db.liveStream.is_live) {
+      res.json({
+        signals: [],
+        hostActive: false,
+        sessionId: '',
+        hostName: '',
+        hostPubKey: null,
+        hostFingerprint: '',
+        mode: 'camera',
+        quality: 'hd',
+        hostMicMuted: false,
+        startedAt: 0,
+        relayAvailable: false,
+        relaySessionId: '',
+        relayMimeType: '',
+        relayEpoch: 0,
+        universalRelayAvailable: false,
+        viewerCount: 0,
+        annotations: [],
+        annotationRevision: liveAnnotationRev,
+        activePoll: serializeLivePoll(liveActivePoll, user.id),
+        captions: serializeLiveCaptions(),
+        viewerMuted: liveMuteAllViewers || liveMutedUserIds.has(user.id),
+        viewerStageAllowed: false,
+      });
+      return;
+    }
+
+    liveViewers.set(peerId, {
+      id: peerId,
+      userId: user.id,
+      name: user.full_name || user.email,
+      role,
+      lastSeen: Date.now(),
+    });
+    const signals = liveSignals.get(peerId) ?? [];
+    liveSignals.set(peerId, []);
+    const roster = getUniqueViewerRoster();
+    res.json({
+      signals,
+      hostActive: liveBroadcast.active,
+      isSelfHost: liveBroadcast.active && user.id === liveBroadcast.hostUserId,
+      sessionId: liveBroadcast.sessionId,
+      hostName: liveBroadcast.hostName,
+      hostPubKey: liveBroadcast.hostPubKey,
+      hostFingerprint: liveBroadcast.hostFingerprint,
+      mode: liveBroadcast.mode,
+      quality: liveBroadcast.quality,
+      hostMicMuted: liveBroadcast.hostMicMuted,
+      startedAt: liveBroadcast.startedAt,
+      relayAvailable: Boolean(liveBroadcast.active && liveRelay.initChunk && liveRelay.chunks.length > 0),
+      relaySessionId: liveRelay.sessionId,
+      relayMimeType: liveRelay.mimeType,
+      relayEpoch: liveRelay.epoch,
+      universalRelayAvailable: Boolean(
+        liveBroadcast.active &&
+          (liveUniversalRelay.frameSeq > 0 || liveUniversalRelay.audioChunks.length > 0)
+      ),
+      viewerCount: roster.count,
+      annotations: liveAnnotations,
+      annotationRevision: liveAnnotationRev,
+      activePoll: serializeLivePoll(liveActivePoll, user.id),
+      captions: serializeLiveCaptions(),
+      viewerMuted: liveMuteAllViewers || liveMutedUserIds.has(user.id),
+      viewerStageAllowed: liveBroadcast.active && isViewerStageAllowed(user.id),
+    });
+  });
+
+  const isGuestPeerId = (raw: string): boolean => /^guest-[a-zA-Z0-9_-]{4,64}$/.test(raw);
+
+  app.get('/api/live/public/poll', (req, res) => {
+    const peerId = String(req.query.peerId ?? 'preview').trim();
+    const isGuest = isGuestPeerId(peerId);
+    if (!isGuest && peerId !== 'preview') {
+      res.status(400).json({ error: 'Invalid peerId' });
+      return;
+    }
+
+    const db = loadDb();
+    pruneLiveBroadcastState();
+    const publicStream = {
+      title_en: db.liveStream.title_en,
+      title_am: db.liveStream.title_am,
+      embed_url: db.liveStream.is_live ? db.liveStream.embed_url ?? '' : '',
+      is_live: db.liveStream.is_live,
+      updated_at: db.liveStream.updated_at,
+    };
+
+    if (!db.liveStream.is_live) {
+      res.json({
+        liveStream: publicStream,
+        signals: [],
+        hostActive: false,
+        sessionId: '',
+        hostName: '',
+        mode: 'camera',
+        quality: 'hd',
+        hostMicMuted: false,
+        startedAt: 0,
+        relayAvailable: false,
+        relaySessionId: '',
+        relayMimeType: '',
+        relayEpoch: 0,
+        universalRelayAvailable: false,
+        viewerCount: 0,
+        annotations: [],
+        annotationRevision: liveAnnotationRev,
+        activePoll: serializeLivePoll(liveActivePoll, isGuest ? peerId : 'guest'),
+        captions: serializeLiveCaptions(),
+      });
+      return;
+    }
+
+    if (isGuest) {
+      liveViewers.set(peerId, {
+        id: peerId,
+        userId: peerId,
+        name: 'Guest Viewer',
+        role: 'student',
+        lastSeen: Date.now(),
+      });
+    }
+
+    const signals = isGuest ? (liveSignals.get(peerId) ?? []) : [];
+    if (isGuest) {
+      liveSignals.set(peerId, []);
+    }
+    const roster = getUniqueViewerRoster();
+    res.json({
+      liveStream: publicStream,
+      signals,
+      hostActive: liveBroadcast.active,
+      sessionId: liveBroadcast.sessionId,
+      hostName: liveBroadcast.hostName,
+      mode: liveBroadcast.mode,
+      quality: liveBroadcast.quality,
+      hostMicMuted: liveBroadcast.hostMicMuted,
+      startedAt: liveBroadcast.startedAt,
+      relayAvailable: Boolean(liveBroadcast.active && liveRelay.initChunk && liveRelay.chunks.length > 0),
+      relaySessionId: liveRelay.sessionId,
+      relayMimeType: liveRelay.mimeType,
+      relayEpoch: liveRelay.epoch,
+      universalRelayAvailable: Boolean(
+        liveBroadcast.active &&
+          (liveUniversalRelay.frameSeq > 0 || liveUniversalRelay.audioChunks.length > 0)
+      ),
+      viewerCount: roster.count,
+      annotations: liveAnnotations,
+      annotationRevision: liveAnnotationRev,
+      activePoll: serializeLivePoll(liveActivePoll, isGuest ? peerId : 'guest'),
+      captions: serializeLiveCaptions(),
+    });
+  });
+
+  app.post('/api/live/public/signal', (req, res) => {
+    const { fromId, toId, type, payload } = (req.body ?? {}) as {
+      fromId?: string;
+      toId?: string;
+      type?: LiveSignalMsg['type'];
+      payload?: unknown;
+    };
+    if (!fromId || !isGuestPeerId(fromId) || toId !== 'host') {
+      res.status(400).json({ error: 'Invalid guest signal target' });
+      return;
+    }
+    if (type !== 'viewer-join' && type !== 'answer' && type !== 'ice' && type !== 'viewer-leave') {
+      res.status(403).json({ error: 'Unsupported guest signal type' });
+      return;
+    }
+
+    const db = loadDb();
+    if (!db.liveStream.is_live || !liveBroadcast.active) {
+      res.json({ ok: false, hostActive: false });
+      return;
+    }
+
+    if (type === 'viewer-leave') {
+      liveViewers.delete(fromId);
+      liveSignals.delete(fromId);
+    } else {
+      liveViewers.set(fromId, {
+        id: fromId,
+        userId: fromId,
+        name: 'Guest Viewer',
+        role: 'student',
+        lastSeen: Date.now(),
+      });
+    }
+
+    enqueueLiveSignal('host', {
+      fromId,
+      fromUserId: fromId,
+      fromName: 'Guest Viewer',
+      fromPubKey: undefined,
+      type,
+      payload,
+    });
+    res.json({ ok: true, hostActive: liveBroadcast.active });
+  });
+
+  app.get('/api/live/public/relay/pull', (req, res) => {
+    const db = loadDb();
+    pruneLiveBroadcastState();
+    if (!db.liveStream.is_live || !liveBroadcast.active || !liveRelay.initChunk) {
+      res.json({
+        active: false,
+        sessionId: '',
+        epoch: 0,
+        mimeType: '',
+        latestSeq: -1,
+        needKeyframe: false,
+        chunks: [],
+      });
+      return;
+    }
+    const peerId = String(req.query.peerId ?? '').trim();
+    if (isGuestPeerId(peerId)) {
+      liveViewers.set(peerId, {
+        id: peerId,
+        userId: peerId,
+        name: 'Guest Viewer',
+        role: 'student',
+        lastSeen: Date.now(),
+      });
+    }
+    const reqSession = String(req.query.sessionId ?? '').trim();
+    const afterSeq = Number(req.query.afterSeq ?? -1);
+    const reqEpochRaw = req.query.epoch !== undefined ? Number(req.query.epoch) : -1;
+    const epochMismatch =
+      Number.isFinite(reqEpochRaw) && reqEpochRaw >= 0 && reqEpochRaw !== liveRelay.epoch;
+    const isFreshStart =
+      !Number.isFinite(afterSeq) ||
+      afterSeq < 0 ||
+      reqSession !== liveRelay.sessionId ||
+      epochMismatch;
+    const latestSeq = liveRelay.chunks.length > 0 ? liveRelay.chunks[liveRelay.chunks.length - 1].seq : 0;
+
+    if (isFreshStart) {
+      if (liveRelay.chunks.length > 3 && Date.now() - liveRelay.lastResetAt > 4000) {
+        liveRelay.needKeyframe = true;
+      }
+      const tailChunks = liveRelay.chunks.slice(-1).map((c) => ({
+        seq: c.seq,
+        b64: c.data.toString('base64'),
+      }));
+      res.json({
+        active: true,
+        sessionId: liveRelay.sessionId,
+        epoch: liveRelay.epoch,
+        mimeType: liveRelay.mimeType,
+        latestSeq,
+        needKeyframe: liveRelay.needKeyframe,
+        initB64: liveRelay.initChunk.toString('base64'),
+        chunks: tailChunks,
+      });
+      return;
+    }
+
+    const nextChunks = liveRelay.chunks
+      .filter((c) => c.seq > afterSeq)
+      .map((c) => ({ seq: c.seq, b64: c.data.toString('base64') }));
+
+    res.json({
+      active: true,
+      sessionId: liveRelay.sessionId,
+      epoch: liveRelay.epoch,
+      mimeType: liveRelay.mimeType,
+      latestSeq,
+      needKeyframe: liveRelay.needKeyframe,
+      chunks: nextChunks,
+    });
+  });
+
+  app.get('/api/live/public/relay/av', (req, res) => {
+    const db = loadDb();
+    pruneLiveBroadcastState();
+    if (!db.liveStream.is_live || !liveBroadcast.active) {
+      res.json({
+        active: false,
+        sessionId: '',
+        mode: 'camera',
+        frameSeq: 0,
+        frameMime: 'image/jpeg',
+        latestAudioSeq: 0,
+        audioChunks: [],
+      });
+      return;
+    }
+    const peerId = String(req.query.peerId ?? '').trim();
+    if (isGuestPeerId(peerId)) {
+      liveViewers.set(peerId, {
+        id: peerId,
+        userId: peerId,
+        name: 'Guest Viewer',
+        role: 'student',
+        lastSeen: Date.now(),
+      });
+    }
+    liveUniversalRelay.requestedUntil = Date.now() + 12_000;
+    notifyHostAvDemand();
+    const reqSession = String(req.query.sessionId ?? '').trim();
+    const afterFrameSeq = Number(req.query.afterFrameSeq ?? 0);
+    const afterAudioSeq = Number(req.query.afterAudioSeq ?? -1);
+    const sid = liveUniversalRelay.sessionId || liveBroadcast.sessionId;
+    const isFreshSession = reqSession !== sid;
+    const sendFrame =
+      Boolean(liveUniversalRelay.frameB64) &&
+      (isFreshSession || !Number.isFinite(afterFrameSeq) || liveUniversalRelay.frameSeq > afterFrameSeq);
+    const isFreshAudio =
+      isFreshSession || !Number.isFinite(afterAudioSeq) || afterAudioSeq < 0;
+    const audioChunks = (
+      isFreshAudio
+        ? liveUniversalRelay.audioChunks.slice(-1)
+        : liveUniversalRelay.audioChunks.filter((c) => c.seq > afterAudioSeq)
+    ).map((c) => ({ seq: c.seq, sampleRate: c.sampleRate, b64: c.b64 }));
+
+    res.json({
+      active: true,
+      sessionId: sid,
+      mode: liveBroadcast.mode,
+      frameSeq: liveUniversalRelay.frameSeq,
+      frameMime: liveUniversalRelay.frameMime,
+      ...(sendFrame ? { frameB64: liveUniversalRelay.frameB64 } : {}),
+      latestAudioSeq: liveUniversalRelay.audioSeq,
+      audioChunks,
+    });
+  });
+
+  // =========================================================================
+  // Public Website Showcase, Blog, Media, Testimonials & Registration APIs
+  // =========================================================================
+  function buildPublicSitePayload(db: ReturnType<typeof loadDb>, req?: Request) {
+    pruneLiveBroadcastState();
+    return {
+      centerProfile: db.centerProfile,
+      publicAppUrl: getServerPublicAppUrl(db, req),
+      showAdminFooterLink: true,
+      blogPosts: [...(db.blogPosts ?? [])]
+        .filter((p) => p.status === 'published')
+        .sort((a, b) => (a.published_at < b.published_at ? 1 : -1)),
+      mediaItems: [...(db.centerMedia ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
+      comments: [...(db.centerComments ?? [])]
+        .filter((c) => c.status === 'approved')
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
+      courses: (db.courses ?? [])
+        .filter((c) => c.is_active)
+        .map((c) => ({
+          id: c.id,
+          title: c.title,
+          level: c.level,
+          description: c.description,
+          monthly_fee_etb: c.monthly_fee_etb ?? 1500,
+        })),
+      liveStream: {
+        title_en: db.liveStream.title_en,
+        title_am: db.liveStream.title_am,
+        is_live: db.liveStream.is_live,
+        embed_url: db.liveStream.is_live ? db.liveStream.embed_url ?? '' : '',
+        hostActive: liveBroadcast.active,
+        updated_at: db.liveStream.updated_at,
+      },
+    };
+  }
+
+  app.get('/api/public/site-bundle', (req, res) => {
+    const db = loadDb();
+    res.json(buildPublicSitePayload(db, req));
+  });
+
+  app.post('/api/public/safinat-assistant', async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`ai:${ipKey}`)) {
+      res.status(429).json({
+        error: 'Too many requests. Please wait a minute and try again.',
+        code: 'AI_BUSY',
+      });
+      return;
+    }
+    const { question, chapterId, language, history } = (req.body ?? {}) as {
+      question?: unknown;
+      chapterId?: unknown;
+      language?: unknown;
+      history?: Array<{ role?: unknown; text?: unknown }>;
+    };
+    const cleanQ = typeof question === 'string' ? question.trim() : '';
+    if (!cleanQ) {
+      res.status(400).json({ error: 'Question is required' });
+      return;
+    }
+    const cleanLang =
+      language === 'am' || language === 'en' || language === 'ar' || language === 'auto'
+        ? language
+        : 'auto';
+    const cleanChapter = typeof chapterId === 'string' ? chapterId.trim().slice(0, 60) : undefined;
+    const cleanHistory = Array.isArray(history)
+      ? history
+          .filter(
+            (h) =>
+              h &&
+              (h.role === 'user' || h.role === 'assistant') &&
+              typeof h.text === 'string' &&
+              h.text.trim()
+          )
+          .slice(-6)
+          .map((h) => ({
+            role: h.role as 'user' | 'assistant',
+            text: String(h.text).trim().slice(0, 500),
+          }))
+      : [];
+
+    const db = loadDb();
+    const coursesSummary = (db.courses ?? [])
+      .filter((c) => c.is_active)
+      .slice(0, 10)
+      .map((c) => `${c.title} (${c.level}, ${c.monthly_fee_etb ?? 1500} ETB/month)`)
+      .join('; ');
+    const profile = db.centerProfile;
+    const centerAbout = profile
+      ? `${profile.name_en} (${profile.name_am}) — ${profile.about_en}. Phone: ${profile.phone}, Email: ${profile.email}`
+      : '';
+
+    try {
+      const result = await askSafinatAssistant({
+        question: cleanQ,
+        chapterId: cleanChapter,
+        language: cleanLang,
+        history: cleanHistory,
+        coursesSummary,
+        centerAbout,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const rawStatus = (err as Error & { status?: number }).status ?? 500;
+      const status = rawStatus === 502 || rawStatus === 503 || rawStatus === 504 ? 429 : rawStatus === 403 ? 500 : rawStatus;
+      const code = msg === 'AI_CREDITS' ? 'AI_CREDITS' : msg === 'AI_BUSY' ? 'AI_BUSY' : 'AI_ERROR';
+      res.status(status).json({ error: msg, code });
+    }
+  });
+
+  function safeAiHttpStatus(rawStatus?: number): number {
+    const s = typeof rawStatus === 'number' ? rawStatus : 500;
+    // Upstream Nginx rewrites 502/503/504 -> 200 /warmup.html and 403 -> /forbidden.html
+    if (s === 502 || s === 503 || s === 504) return 429;
+    if (s === 403) return 500;
+    return s;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Quran for All (ቁርአን ለሁሉም): Mushaf Pages, 10 Qaris, Bookmarks, Recitation Check & 3x Daily Study Voice Caller
+  // ---------------------------------------------------------------------------
+  app.get('/api/quran/meta', async (_req, res) => {
+    try {
+      const meta = await getQuranMeta();
+      res.json({ reciters: QURAN_RECITERS, ...meta });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load Quran metadata',
+        reciters: QURAN_RECITERS,
+      });
+    }
+  });
+
+  app.get('/api/quran/page/:page', async (req, res) => {
+    const num = Number(req.params.page);
+    if (!Number.isFinite(num) || num < 1 || num > 604) {
+      res.status(400).json({ error: 'Page must be between 1 and 604' });
+      return;
+    }
+    try {
+      const payload = await getQuranPage(num);
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load Quran page',
+      });
+    }
+  });
+
+  app.get('/api/quran/bookmark', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const db = loadDb();
+    const resolved = resolveSessionFromToken(db, token);
+    const rawKey = typeof req.query.learnerKey === 'string' ? req.query.learnerKey.trim() : '';
+    const key = resolved?.user?.id ? `user:${resolved.user.id}` : rawKey ? `guest:${rawKey.slice(0, 80)}` : '';
+    if (!key) {
+      res.json({ bookmark: null });
+      return;
+    }
+    res.json({ bookmark: db.quranBookmarks[key] ?? null });
+  });
+
+  app.post('/api/quran/bookmark', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const db = loadDb();
+    const resolved = resolveSessionFromToken(db, token);
+    const body = (req.body ?? {}) as Partial<QuranBookmark> & { learnerKey?: string };
+    const rawKey = typeof body.learnerKey === 'string' ? body.learnerKey.trim() : '';
+    const key = resolved?.user?.id ? `user:${resolved.user.id}` : rawKey ? `guest:${rawKey.slice(0, 80)}` : '';
+    if (!key) {
+      res.status(400).json({ error: 'learnerKey is required' });
+      return;
+    }
+    const pageNum = Math.max(1, Math.min(604, Math.floor(Number(body.page_number) || 1)));
+    const surahNum = Math.max(1, Math.min(114, Math.floor(Number(body.surah_number) || 1)));
+    const ayahNum = Math.max(1, Math.min(286, Math.floor(Number(body.ayah_number) || 1)));
+    const repeatCount = Math.max(7, Math.min(99, Math.floor(Number(body.repeat_count) || 7)));
+    const reciterId = QURAN_RECITERS.some((r) => r.id === body.reciter_id)
+      ? String(body.reciter_id)
+      : QURAN_RECITERS[0].id;
+
+    const bookmark: QuranBookmark = {
+      learner_key: key,
+      student_name: (body.student_name ?? '').trim().slice(0, 100) || undefined,
+      surah_number: surahNum,
+      surah_name_ar: String(body.surah_name_ar ?? '').slice(0, 80),
+      surah_name_en: String(body.surah_name_en ?? '').slice(0, 80),
+      ayah_number: ayahNum,
+      page_number: pageNum,
+      reciter_id: reciterId,
+      repeat_count: repeatCount,
+      note: (body.note ?? '').trim().slice(0, 200) || undefined,
+      updated_at: new Date().toISOString(),
+    };
+    db.quranBookmarks[key] = bookmark;
+    saveDb();
+    res.json({ ok: true, bookmark });
+  });
+
+  app.get('/api/quran/schedules', (_req, res) => {
+    const db = loadDb();
+    res.json({ schedules: db.quranStudySchedules ?? [] });
+  });
+
+  app.post('/api/quran/schedules', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`qsch:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      id?: string;
+      student_id?: string | null;
+      full_name?: string;
+      phone?: string;
+      times?: unknown;
+      enabled?: unknown;
+    };
+    const cleanName = (body.full_name ?? '').trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Student full name is required.' });
+      return;
+    }
+    const rawTimes = Array.isArray(body.times) ? body.times : [];
+    const fallbackTimes: [string, string, string] = ['06:30', '16:00', '20:00'];
+    const parsedTimes: [string, string, string] = [0, 1, 2].map((idx) => {
+      const candidate = typeof rawTimes[idx] === 'string' ? rawTimes[idx].trim() : '';
+      return /^\d{2}:\d{2}$/.test(candidate) ? candidate : fallbackTimes[idx];
+    }) as [string, string, string];
+
+    const db = loadDb();
+    const nowIso = new Date().toISOString();
+    const existing = body.id
+      ? db.quranStudySchedules.find((s) => s.id === body.id)
+      : db.quranStudySchedules.find(
+          (s) => s.full_name.trim().toLowerCase() === cleanName.toLowerCase()
+        );
+
+    if (existing) {
+      existing.full_name = cleanName;
+      existing.phone = (body.phone ?? existing.phone ?? '').trim().slice(0, 40);
+      existing.times = parsedTimes;
+      existing.enabled = body.enabled === undefined ? existing.enabled : Boolean(body.enabled);
+      existing.updated_at = nowIso;
+      saveDb();
+      res.json({ ok: true, schedule: existing });
+      return;
+    }
+
+    const created: QuranStudentSchedule = {
+      id: makeId('qsch'),
+      student_id: body.student_id ?? null,
+      full_name: cleanName,
+      phone: (body.phone ?? '').trim().slice(0, 40),
+      times: parsedTimes,
+      enabled: body.enabled === undefined ? true : Boolean(body.enabled),
+      last_called_slots: {},
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    db.quranStudySchedules.unshift(created);
+    saveDb();
+    res.status(201).json({ ok: true, schedule: created });
+  });
+
+  app.post('/api/quran/schedules/mark-called', (req, res) => {
+    const body = (req.body ?? {}) as { id?: string; slotIndex?: number; localDate?: string };
+    const id = (body.id ?? '').trim();
+    const slotIdx = Math.max(0, Math.min(2, Math.floor(Number(body.slotIndex) || 0)));
+    const localDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.localDate ?? ''))
+      ? String(body.localDate)
+      : new Date().toISOString().slice(0, 10);
+    const db = loadDb();
+    const item = db.quranStudySchedules.find((s) => s.id === id);
+    if (!item) {
+      res.status(404).json({ error: 'Schedule not found' });
+      return;
+    }
+    if (!item.last_called_slots) item.last_called_slots = {};
+    item.last_called_slots[`slot_${slotIdx}`] = localDate;
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/quran/study-call-tts', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      studentName?: string;
+      slotLabel?: string;
+      lang?: string;
+    };
+    const studentName = (body.studentName ?? '').trim().slice(0, 100);
+    if (!studentName) {
+      res.status(400).json({ error: 'studentName is required' });
+      return;
+    }
+    const lang = body.lang === 'ar' || body.lang === 'en' || body.lang === 'am' ? body.lang : 'am';
+    const slotLabel = (body.slotLabel ?? '').trim().slice(0, 40) || '1';
+    try {
+      const audio = await generateStudyCallSpeech({ studentName, slotLabel, lang });
+      res.json(audio);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.get('/api/quran/coach-clip', async (req, res) => {
+    const rawKind = typeof req.query.kind === 'string' ? req.query.kind.trim() : 'ayah_skipped';
+    const validKinds: CoachPresetKind[] = [
+      'ayah_skipped',
+      'phrase_skipped',
+      'tajweed',
+      'over3',
+      'nooraniya_rule',
+      'nooraniya_skipped',
+      'completed_next',
+      'studio_promo',
+    ];
+    const kind: CoachPresetKind = (validKinds as string[]).includes(rawKind)
+      ? (rawKind as CoachPresetKind)
+      : 'ayah_skipped';
+    const rawLang = typeof req.query.lang === 'string' ? req.query.lang.trim() : 'am';
+    const lang = rawLang === 'ar' || rawLang === 'en' || rawLang === 'am' ? rawLang : 'am';
+    const rawVoice = typeof req.query.voice === 'string' ? req.query.voice.trim() : 'Charon';
+    const voice: CoachVoiceId =
+      rawVoice === 'Fenrir' || rawVoice === 'Kore' || rawVoice === 'Charon' ? rawVoice : 'Charon';
+
+    try {
+      const clip = await getCoachPresetClip({ kind, lang, voice });
+      const buf = Buffer.from(clip.audioBase64, 'base64');
+      res.setHeader('Content-Type', clip.mimeType || 'audio/wav');
+      res.setHeader('Content-Length', String(buf.length));
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      res.send(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/quran/coach-tts', async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`qcoach:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many voice coach requests. Please wait a moment.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { text?: string; lang?: string; voice?: string };
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 420) : '';
+    if (!text) {
+      res.status(400).json({ error: 'text is required' });
+      return;
+    }
+    const lang = body.lang === 'ar' || body.lang === 'en' || body.lang === 'am' ? body.lang : 'am';
+    const voice: CoachVoiceId =
+      body.voice === 'Fenrir' || body.voice === 'Kore' || body.voice === 'Charon'
+        ? body.voice
+        : 'Charon';
+    try {
+      const audio = await generateQuranCoachSpeech({ text, lang, voice });
+      res.json(audio);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/quran/check-recitation', express.json({ limit: '16mb' }), async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`qrec:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many recitation checks. Please wait a moment.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      audioBase64?: string;
+      mimeType?: string;
+      expectedArabic?: string;
+      expectedTajweed?: string;
+      ayahNumber?: number;
+      followingAyahs?: Array<{ numberInSurah?: number; textClean?: string }>;
+      isInProgress?: boolean;
+      lang?: string;
+    };
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const expectedArabic = typeof body.expectedArabic === 'string' ? body.expectedArabic.trim() : '';
+    if (!audioBase64 || !expectedArabic) {
+      res.status(400).json({ error: 'audioBase64 and expectedArabic are required' });
+      return;
+    }
+    const expectedTajweed =
+      typeof body.expectedTajweed === 'string' ? body.expectedTajweed.trim().slice(0, 4000) : undefined;
+    const ayahNumber =
+      typeof body.ayahNumber === 'number' && Number.isFinite(body.ayahNumber) && body.ayahNumber > 0
+        ? Math.floor(body.ayahNumber)
+        : undefined;
+    const followingAyahs = Array.isArray(body.followingAyahs)
+      ? body.followingAyahs
+          .filter((item) => item && typeof item.textClean === 'string' && item.textClean.trim().length > 0)
+          .slice(0, 20)
+          .map((item, idx) => ({
+            numberInSurah:
+              typeof item.numberInSurah === 'number' && Number.isFinite(item.numberInSurah)
+                ? Math.floor(item.numberInSurah)
+                : (ayahNumber ?? 1) + idx + 1,
+            textClean: String(item.textClean).trim().slice(0, 1200),
+          }))
+      : undefined;
+
+    const lang = body.lang === 'ar' || body.lang === 'en' || body.lang === 'am' ? body.lang : 'am';
+    try {
+      const result = await verifyQuranRecitationAudio({
+        audioBase64,
+        mimeType: body.mimeType || 'audio/webm',
+        expectedArabic,
+        expectedTajweed,
+        ayahNumber,
+        followingAyahs,
+        isInProgress: Boolean(body.isInProgress),
+        lang,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  const nooraniyaAudioBurst = new Map<string, { count: number; resetAt: number }>();
+  function checkNooraniyaAudioRateLimit(ipKey: string): boolean {
+    const now = Date.now();
+    const cur = nooraniyaAudioBurst.get(ipKey);
+    if (!cur || now > cur.resetAt) {
+      nooraniyaAudioBurst.set(ipKey, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    if (cur.count >= 240) return false;
+    cur.count += 1;
+    return true;
+  }
+
+  app.get('/api/nooraniya/audio', async (req, res) => {
+    const text = typeof req.query.text === 'string' ? req.query.text.trim().slice(0, 420) : '';
+    const rawVoice = typeof req.query.voice === 'string' ? req.query.voice.trim() : 'Charon';
+    const voice: NooraniyaVoiceId =
+      rawVoice === 'Charon' ||
+      rawVoice === 'Fenrir' ||
+      rawVoice === 'Aoede' ||
+      rawVoice === 'Zephyr' ||
+      rawVoice === 'Kore'
+        ? rawVoice
+        : 'Charon';
+    const mode: NooraniyaTimingMode = parseNooraniyaTimingMode(req.query.mode);
+    const isPrewarmReq = req.query.prewarm === '1' || req.headers['x-nooraniya-prewarm'] === '1';
+    const priority = isPrewarmReq ? 'low' : 'high';
+    if (!text) {
+      res.status(400).json({ error: 'text query param required' });
+      return;
+    }
+    if (!isNooraniyaTileCached(text, voice, mode)) {
+      const ipKey = req.ip || 'unknown';
+      if (!checkNooraniyaAudioRateLimit(ipKey)) {
+        res.status(429).json({ error: 'Too many uncached audio requests. Please wait a moment.' });
+        return;
+      }
+    }
+    try {
+      const audio = await generateNooraniyaTileSpeech({ text, voice, mode, priority });
+      const buf = Buffer.from(audio.audioBase64, 'base64');
+      res.setHeader('Content-Type', audio.mimeType || 'audio/wav');
+      res.setHeader('Content-Length', String(buf.length));
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+      res.send(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/nooraniya/speak', async (req, res) => {
+    const body = (req.body ?? {}) as { text?: string; voice?: string; mode?: string; prewarm?: boolean };
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 420) : '';
+    const voice: NooraniyaVoiceId =
+      body.voice === 'Charon' ||
+      body.voice === 'Fenrir' ||
+      body.voice === 'Aoede' ||
+      body.voice === 'Zephyr' ||
+      body.voice === 'Kore'
+        ? body.voice
+        : 'Charon';
+    const mode: NooraniyaTimingMode = parseNooraniyaTimingMode(body.mode);
+    const priority = body.prewarm ? 'low' : 'high';
+    if (!text) {
+      res.status(400).json({ error: 'text is required' });
+      return;
+    }
+    if (!isNooraniyaTileCached(text, voice, mode)) {
+      const ipKey = req.ip || 'unknown';
+      if (!checkNooraniyaAudioRateLimit(ipKey)) {
+        res.status(429).json({ error: 'Too many audio requests. Please wait a moment.' });
+        return;
+      }
+    }
+    try {
+      const audio = await generateNooraniyaTileSpeech({ text, voice, mode, priority });
+      res.json(audio);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/nooraniya/check-recitation', express.json({ limit: '16mb' }), async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`noorani-rec:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many recitation checks. Please wait a moment.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      audioBase64?: string;
+      mimeType?: string;
+      lessonTitle?: string;
+      ruleFocus?: string;
+      expectedArabic?: string;
+      expectedPhonetic?: string;
+      expectedSpelling?: string;
+      readingMode?: string;
+      followingItems?: Array<{ id?: string; arabic?: string; phonetic?: string }>;
+      lang?: string;
+    };
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const expectedArabic = typeof body.expectedArabic === 'string' ? body.expectedArabic.trim() : '';
+    if (!audioBase64 || !expectedArabic) {
+      res.status(400).json({ error: 'audioBase64 and expectedArabic are required' });
+      return;
+    }
+    const followingItems = Array.isArray(body.followingItems)
+      ? body.followingItems
+          .filter((item) => item && typeof item.arabic === 'string' && item.arabic.trim().length > 0)
+          .slice(0, 16)
+          .map((item) => ({
+            id: typeof item.id === 'string' ? item.id.slice(0, 40) : undefined,
+            arabic: String(item.arabic).trim().slice(0, 120),
+            phonetic: typeof item.phonetic === 'string' ? item.phonetic.trim().slice(0, 80) : undefined,
+          }))
+      : undefined;
+    const lang = body.lang === 'ar' || body.lang === 'en' || body.lang === 'am' ? body.lang : 'am';
+    try {
+      const result = await verifyNooraniyaRecitationAudio({
+        audioBase64,
+        mimeType: body.mimeType || 'audio/webm',
+        lessonTitle: typeof body.lessonTitle === 'string' ? body.lessonTitle.trim().slice(0, 140) : undefined,
+        ruleFocus: typeof body.ruleFocus === 'string' ? body.ruleFocus.trim().slice(0, 200) : undefined,
+        expectedArabic,
+        expectedPhonetic:
+          typeof body.expectedPhonetic === 'string' ? body.expectedPhonetic.trim().slice(0, 80) : undefined,
+        expectedSpelling:
+          typeof body.expectedSpelling === 'string' ? body.expectedSpelling.trim().slice(0, 420) : undefined,
+        readingMode: body.readingMode === 'direct' ? 'direct' : 'spelling',
+        followingItems,
+        lang,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.get('/api/public/blog', (req, res) => {
+    const db = loadDb();
+    const slug = typeof req.query.slug === 'string' ? req.query.slug.trim() : '';
+    const published = [...(db.blogPosts ?? [])]
+      .filter((p) => p.status === 'published')
+      .sort((a, b) => (a.published_at < b.published_at ? 1 : -1));
+    if (slug) {
+      const post = published.find((p) => p.slug === slug || p.id === slug) ?? null;
+      if (!post) {
+        res.status(404).json({ error: 'Post not found' });
+        return;
+      }
+      res.json({ post });
+      return;
+    }
+    res.json({ posts: published });
+  });
+
+  app.get('/api/public/media', (_req, res) => {
+    const db = loadDb();
+    const items = [...(db.centerMedia ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    res.json({ mediaItems: items });
+  });
+
+  app.get('/api/public/comments', (_req, res) => {
+    const db = loadDb();
+    const approved = [...(db.centerComments ?? [])]
+      .filter((c) => c.status === 'approved')
+      .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    res.json({ comments: approved });
+  });
+
+  app.post('/api/public/comments', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`comment:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many submissions. Please wait a minute and try again.' });
+      return;
+    }
+    const { author_name, author_role_label, rating, message } = (req.body ?? {}) as {
+      author_name?: string;
+      author_role_label?: string;
+      rating?: number;
+      message?: string;
+    };
+    const cleanName = (author_name ?? '').trim().slice(0, 80);
+    const cleanMsg = (message ?? '').trim().slice(0, 800);
+    const cleanRole = (author_role_label ?? '').trim().slice(0, 80) || 'Community Visitor';
+    const numRating = Math.min(5, Math.max(1, Math.trunc(Number(rating) || 5)));
+
+    if (cleanName.length < 2 || cleanMsg.length < 4) {
+      res.status(400).json({ error: 'Name and comment message are required.' });
+      return;
+    }
+
+    const db = loadDb();
+    const comment: CenterComment = {
+      id: makeId('cmt'),
+      author_name: cleanName,
+      author_role_label: cleanRole,
+      rating: numRating,
+      message: cleanMsg,
+      status: 'pending',
+      reply_text: '',
+      created_at: new Date().toISOString(),
+    };
+    db.centerComments.unshift(comment);
+
+    for (const targetRole of ['admin', 'media_officer', 'owner'] as Role[]) {
+      pushNotification(db, {
+        target_role: targetRole,
+        title_en: `New website comment awaiting review from ${cleanName}`,
+        title_am: `ከ${cleanName} አዲስ የድረገጽ አስተያየት ማጽደቅ ይጠብቃል`,
+        link: '/website',
+      });
+    }
+    saveDb();
+    res.status(201).json({ ok: true, id: comment.id, status: comment.status });
+  });
+
+  app.post('/api/public/students/register', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`reg:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many registration requests. Please try again shortly.' });
+      return;
+    }
+
+    const {
+      full_name,
+      phone,
+      course_id,
+      paid_months,
+      enrollment_type,
+      remaining_lessons,
+      preferred_start_time,
+      preferred_end_time,
+      preferred_time_note,
+    } = (req.body ?? {}) as {
+      full_name?: string;
+      phone?: string;
+      course_id?: string;
+      paid_months?: number | string;
+      enrollment_type?: 'trial' | 'regular' | string;
+      remaining_lessons?: string;
+      preferred_start_time?: string;
+      preferred_end_time?: string;
+      preferred_time_note?: string;
+    };
+
+    const cleanName = (full_name ?? '').trim().slice(0, 140);
+    const cleanPhone = (phone ?? '').trim().slice(0, 40);
+    if (cleanName.length < 2 || cleanPhone.length < 6) {
+      res.status(400).json({ error: 'Full name and valid phone number are required.' });
+      return;
+    }
+
+    const db = loadDb();
+    const normalizedPhone = cleanPhone.replace(/\s+/g, '');
+    const fiveMinAgo = Date.now() - 5 * 60_000;
+    const duplicate = db.students.find(
+      (s) =>
+        s.status === 'pending' &&
+        s.source === 'website' &&
+        s.phone.replace(/\s+/g, '') === normalizedPhone &&
+        Date.parse(s.created_at) > fiveMinAgo
+    );
+    if (duplicate) {
+      res.status(200).json({
+        ok: true,
+        duplicate: true,
+        referenceCode: duplicate.id.toUpperCase(),
+        studentName: duplicate.full_name,
+        enrollmentType: duplicate.enrollment_type ?? 'regular',
+        feeAmountEtb: duplicate.fee_amount_etb ?? 0,
+      });
+      return;
+    }
+
+    const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
+    const cleanCourseId = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
+    const selectedCourse = cleanCourseId ? db.courses.find((c) => c.id === cleanCourseId) : undefined;
+    const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months) ?? 1;
+    const monthlyFeeEtb = selectedCourse?.monthly_fee_etb ?? 1500;
+    const computedFeeEtb = cleanEnrollmentType === 'trial' ? 0 : monthlyFeeEtb * cleanPaidMonths;
+    const cleanPrefStart = sanitizeTimeHHMM(preferred_start_time);
+    const cleanPrefEnd = sanitizeTimeHHMM(preferred_end_time);
+
+    const student: Student = {
+      id: makeId('st'),
+      full_name: cleanName,
+      phone: cleanPhone,
+      group_id: null,
+      ustaz_id: null,
+      course_id: cleanCourseId,
+      status: 'pending',
+      referrer_id: null,
+      registered_by: null,
+      source: 'website',
+      start_date: new Date().toISOString().slice(0, 10),
+      paid_months: cleanPaidMonths,
+      enrollment_type: cleanEnrollmentType,
+      fee_amount_etb: computedFeeEtb,
+      remaining_lessons: (remaining_lessons ?? '').trim().slice(0, 500) || null,
+      preferred_start_time: cleanPrefStart,
+      preferred_end_time: cleanPrefEnd,
+      preferred_time_note: (preferred_time_note ?? '').trim().slice(0, 200) || null,
+      website_reply: null,
+      website_replied_at: null,
+      website_replied_by: null,
+      website_trial_link: null,
+      created_at: new Date().toISOString(),
+    };
+
+    db.students.unshift(student);
+    const nowIso = new Date().toISOString();
+    const startTimeSlot = cleanPrefStart || '06:30';
+    db.quranStudySchedules.unshift({
+      id: `qsch-${student.id}`,
+      student_id: student.id,
+      full_name: student.full_name,
+      phone: student.phone,
+      times: [startTimeSlot, '16:00', '20:00'],
+      enabled: true,
+      last_called_slots: {},
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    const typeLabelEn = cleanEnrollmentType === 'trial' ? 'Free Trial Class' : `${computedFeeEtb} ETB`;
+    const typeLabelAm = cleanEnrollmentType === 'trial' ? 'ነጻ የሙከራ ክላስ' : `${computedFeeEtb} ብር`;
+    for (const targetRole of ['finance', 'admin', 'owner', 'operator'] as Role[]) {
+      pushNotification(db, {
+        target_role: targetRole,
+        title_en: `New Website student (${typeLabelEn}): ${student.full_name}`,
+        title_am: `ከድረገጽ አዲስ ተማሪ (${typeLabelAm})፦ ${student.full_name}`,
+        link: '/students?status=pending',
+      });
+    }
+    saveDb();
+
+    res.status(201).json({
+      ok: true,
+      referenceCode: student.id.toUpperCase(),
+      studentName: student.full_name,
+      enrollmentType: cleanEnrollmentType,
+      feeAmountEtb: computedFeeEtb,
+    });
+  });
+
+  app.post('/api/public/students/check-status', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`status:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many status check requests. Please try again shortly.' });
+      return;
+    }
+    const { reference_code, phone } = (req.body ?? {}) as {
+      reference_code?: string;
+      phone?: string;
+    };
+    const cleanRef = (reference_code ?? '').trim().toUpperCase();
+    const cleanPhone = (phone ?? '').trim();
+    if (cleanRef.length < 3 || cleanPhone.replace(/\D+/g, '').length < 6) {
+      res.status(400).json({ error: 'Reference code and valid phone number are required.' });
+      return;
+    }
+
+    const db = loadDb();
+    const student = db.students.find(
+      (s) => s.id.toUpperCase() === cleanRef && phonesMatchForStatusLookup(s.phone, cleanPhone)
+    );
+    if (!student) {
+      res.status(404).json({ error: 'No registration matched that reference code and phone number.' });
+      return;
+    }
+
+    const course = student.course_id ? db.courses.find((c) => c.id === student.course_id) : undefined;
+    const publicAppUrl = getServerPublicAppUrl(db, req);
+    res.json({
+      ok: true,
+      publicAppUrl,
+      registration: {
+        referenceCode: student.id.toUpperCase(),
+        studentName: student.full_name,
+        status: student.status,
+        enrollmentType: student.enrollment_type ?? 'regular',
+        feeAmountEtb: student.fee_amount_etb ?? 0,
+        paidMonths: student.paid_months ?? 0,
+        courseTitle: course?.title ?? '',
+        preferredStartTime: student.preferred_start_time ?? null,
+        preferredEndTime: student.preferred_end_time ?? null,
+        websiteReply: student.website_reply ?? null,
+        websiteRepliedAt: student.website_replied_at ?? null,
+        websiteTrialLink: student.website_trial_link ?? null,
+        createdAt: student.created_at,
+      },
+    });
+  });
+
+  // =========================================================================
+  // Authenticated Website & Blogger CMS Management (/api/website/*)
+  // =========================================================================
+  app.get('/api/website/manage', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const courseById = new Map(db.courses.map((c) => [c.id, c]));
+    const websiteStudents = db.students
+      .filter((s) => s.source === 'website')
+      .slice(0, 150)
+      .map((s) => ({
+        id: s.id,
+        full_name: s.full_name,
+        phone: s.phone,
+        course_id: s.course_id,
+        course_title: (s.course_id && courseById.get(s.course_id)?.title) || null,
+        status: s.status,
+        enrollment_type: s.enrollment_type ?? 'regular',
+        fee_amount_etb: s.fee_amount_etb ?? null,
+        paid_months: s.paid_months ?? null,
+        remaining_lessons: s.remaining_lessons ?? null,
+        preferred_start_time: s.preferred_start_time ?? null,
+        preferred_end_time: s.preferred_end_time ?? null,
+        preferred_time_note: s.preferred_time_note ?? null,
+        website_reply: s.website_reply ?? null,
+        website_replied_at: s.website_replied_at ?? null,
+        website_trial_link: s.website_trial_link ?? null,
+        created_at: s.created_at,
+      }));
+    res.json({
+      centerProfile: db.centerProfile,
+      publicAppUrl: getServerPublicAppUrl(db, req),
+      blogPosts: [...(db.blogPosts ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
+      mediaItems: [...(db.centerMedia ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
+      comments: [...(db.centerComments ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
+      websiteStudents,
+      courses: db.courses,
+    });
+  });
+
+  app.post('/api/website/students/:id/reply', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (
+      !perms.manageWebsiteContent(role) &&
+      !perms.approveStudentRegistration(role) &&
+      !perms.registerStudents(role)
+    ) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const st = db.students.find((s) => s.id === req.params.id);
+    if (!st) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    const {
+      website_reply,
+      fee_amount_etb,
+      enrollment_type,
+      website_trial_link,
+      issue_portal_link,
+    } = (req.body ?? {}) as {
+      website_reply?: string | null;
+      fee_amount_etb?: number | string | null;
+      enrollment_type?: 'trial' | 'regular' | string;
+      website_trial_link?: string | null;
+      issue_portal_link?: boolean;
+    };
+
+    if (enrollment_type !== undefined) {
+      st.enrollment_type = sanitizeEnrollmentType(enrollment_type);
+    }
+    if (fee_amount_etb !== undefined) {
+      st.fee_amount_etb = fee_amount_etb === null || fee_amount_etb === '' ? null : sanitizeFeeAmountEtb(fee_amount_etb);
+    }
+    if (website_reply !== undefined) {
+      st.website_reply = String(website_reply ?? '').trim().slice(0, 1000) || null;
+    }
+    const publicAppUrl = getServerPublicAppUrl(db, req);
+    if (website_trial_link !== undefined) {
+      const sanitizedLink = sanitizePublicHttpUrl(website_trial_link, 500);
+      st.website_trial_link = sanitizedLink
+        ? sanitizedLink.startsWith('/')
+          ? sanitizedLink
+          : buildPublicPortalUrl(sanitizedLink, { serverPublicUrl: publicAppUrl })
+        : null;
+    }
+
+    let issuedLoginPath: string | null = null;
+    let issuedLoginUrl: string | null = null;
+    if (issue_portal_link === true) {
+      if (!perms.issueStudentLoginLink(role)) {
+        res.status(403).json({ error: 'Your role cannot issue student portal login links' });
+        return;
+      }
+      const issued = ensureStudentAccountAndIssueLoginLink(db, st, user.id);
+      if (!issued.ok) {
+        res.status(400).json({ error: issued.error });
+        return;
+      }
+      issuedLoginPath = issued.loginPath;
+      issuedLoginUrl = buildPublicPortalUrl(issued.loginPath, { serverPublicUrl: publicAppUrl });
+      st.website_trial_link = issued.loginPath;
+    }
+
+    st.website_replied_at = new Date().toISOString();
+    st.website_replied_by = user.id;
+    saveDb();
+    res.json({ student: st, issuedLoginPath, issuedLoginUrl, publicAppUrl });
+  });
+
+  app.put('/api/website/profile', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const body = (req.body ?? {}) as Partial<CenterProfile>;
+    const rawPortalUrl = sanitizePublicHttpUrl(
+      body.portal_base_url ?? db.centerProfile.portal_base_url ?? '',
+      240
+    );
+    const cleanPortalUrl = rawPortalUrl && !rawPortalUrl.startsWith('/') ? toPublicOrigin(rawPortalUrl) : '';
+    db.centerProfile = {
+      name_en: String(body.name_en ?? db.centerProfile.name_en).trim().slice(0, 140) || db.centerProfile.name_en,
+      name_am: String(body.name_am ?? db.centerProfile.name_am).trim().slice(0, 140) || db.centerProfile.name_am,
+      tagline_en: String(body.tagline_en ?? db.centerProfile.tagline_en).trim().slice(0, 240),
+      tagline_am: String(body.tagline_am ?? db.centerProfile.tagline_am).trim().slice(0, 240),
+      about_en: String(body.about_en ?? db.centerProfile.about_en).trim().slice(0, 2500),
+      about_am: String(body.about_am ?? db.centerProfile.about_am).trim().slice(0, 2500),
+      phone: String(body.phone ?? db.centerProfile.phone).trim().slice(0, 60),
+      whatsapp: String(body.whatsapp ?? db.centerProfile.whatsapp ?? '0971307180').trim().slice(0, 60),
+      imo: String(body.imo ?? db.centerProfile.imo ?? '0971307180').trim().slice(0, 60),
+      email: String(body.email ?? db.centerProfile.email).trim().slice(0, 120),
+      address_en: String(body.address_en ?? db.centerProfile.address_en).trim().slice(0, 200),
+      address_am: String(body.address_am ?? db.centerProfile.address_am).trim().slice(0, 200),
+      website_url: sanitizePublicHttpUrl(body.website_url ?? db.centerProfile.website_url, 240),
+      portal_base_url: cleanPortalUrl,
+      telegram_url: sanitizePublicHttpUrl(body.telegram_url ?? db.centerProfile.telegram_url, 240),
+      tiktok_url: sanitizePublicHttpUrl(
+        body.tiktok_url ?? db.centerProfile.tiktok_url ?? 'https://www.tiktok.com/@alfelahacadamy',
+        240
+      ),
+      youtube_url: sanitizePublicHttpUrl(body.youtube_url ?? db.centerProfile.youtube_url, 240),
+      updated_at: new Date().toISOString(),
+    };
+    saveDb();
+    res.json({ centerProfile: db.centerProfile, publicAppUrl: getServerPublicAppUrl(db, req) });
+  });
+
+  app.post('/api/website/blog', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const body = (req.body ?? {}) as Partial<BlogPost>;
+    const titleEn = (body.title_en ?? '').trim().slice(0, 200);
+    const titleAm = (body.title_am ?? '').trim().slice(0, 200);
+    if (!titleEn && !titleAm) {
+      res.status(400).json({ error: 'Blog title (EN or AM) is required' });
+      return;
+    }
+    const db = loadDb();
+    const nowIso = new Date().toISOString();
+    const baseSlug = sanitizeSlug(body.slug || titleEn || titleAm);
+    const uniqueSlug = db.blogPosts.some((p) => p.slug === baseSlug)
+      ? `${baseSlug}-${Date.now().toString(36).slice(-4)}`
+      : baseSlug;
+    const post: BlogPost = {
+      id: makeId('blog'),
+      slug: uniqueSlug,
+      title_en: titleEn || titleAm,
+      title_am: titleAm || titleEn,
+      excerpt_en: (body.excerpt_en ?? '').trim().slice(0, 400),
+      excerpt_am: (body.excerpt_am ?? '').trim().slice(0, 400),
+      body_en: (body.body_en ?? '').trim().slice(0, 12000),
+      body_am: (body.body_am ?? '').trim().slice(0, 12000),
+      category: (body.category ?? 'Academy').trim().slice(0, 60) || 'Academy',
+      cover_image_url: sanitizePublicHttpUrl(body.cover_image_url, 500),
+      preset_image: sanitizePresetKey(body.preset_image),
+      author_name: (body.author_name ?? user.full_name ?? 'Alfewz Editorial').trim().slice(0, 100),
+      status: body.status === 'draft' ? 'draft' : 'published',
+      published_at: nowIso,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    db.blogPosts.unshift(post);
+    saveDb();
+    res.status(201).json({ post });
+  });
+
+  app.patch('/api/website/blog/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const post = db.blogPosts.find((p) => p.id === req.params.id);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found' });
+      return;
+    }
+    const body = (req.body ?? {}) as Partial<BlogPost>;
+    if (body.title_en !== undefined) post.title_en = String(body.title_en).trim().slice(0, 200) || post.title_en;
+    if (body.title_am !== undefined) post.title_am = String(body.title_am).trim().slice(0, 200) || post.title_am;
+    if (body.excerpt_en !== undefined) post.excerpt_en = String(body.excerpt_en).trim().slice(0, 400);
+    if (body.excerpt_am !== undefined) post.excerpt_am = String(body.excerpt_am).trim().slice(0, 400);
+    if (body.body_en !== undefined) post.body_en = String(body.body_en).trim().slice(0, 12000);
+    if (body.body_am !== undefined) post.body_am = String(body.body_am).trim().slice(0, 12000);
+    if (body.category !== undefined) post.category = String(body.category).trim().slice(0, 60) || 'Academy';
+    if (body.cover_image_url !== undefined) post.cover_image_url = sanitizePublicHttpUrl(body.cover_image_url, 500);
+    if (body.preset_image !== undefined) post.preset_image = sanitizePresetKey(body.preset_image);
+    if (body.author_name !== undefined) post.author_name = String(body.author_name).trim().slice(0, 100) || post.author_name;
+    if (body.status === 'published' || body.status === 'draft') {
+      if (post.status !== 'published' && body.status === 'published') {
+        post.published_at = new Date().toISOString();
+      }
+      post.status = body.status;
+    }
+    post.updated_at = new Date().toISOString();
+    saveDb();
+    res.json({ post });
+  });
+
+  app.delete('/api/website/blog/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const before = db.blogPosts.length;
+    db.blogPosts = db.blogPosts.filter((p) => p.id !== req.params.id);
+    if (db.blogPosts.length === before) {
+      res.status(404).json({ error: 'Post not found' });
+      return;
+    }
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/website/media', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const body = (req.body ?? {}) as Partial<CenterMediaItem>;
+    const type = body.type === 'video' ? 'video' : 'photo';
+    const titleEn = (body.title_en ?? '').trim().slice(0, 160);
+    const titleAm = (body.title_am ?? '').trim().slice(0, 160);
+    if (!titleEn && !titleAm) {
+      res.status(400).json({ error: 'Media title is required' });
+      return;
+    }
+    const cleanPhotoUrl = sanitizePublicHttpUrl(body.url, 500);
+    const cleanVideoUrl = sanitizePublicHttpUrl(body.video_url, 500);
+    if (type === 'video' && !cleanVideoUrl) {
+      res.status(400).json({ error: 'Valid https:// video URL (YouTube, Vimeo, or MP4) is required' });
+      return;
+    }
+    const db = loadDb();
+    const item: CenterMediaItem = {
+      id: makeId('med'),
+      type,
+      title_en: titleEn || titleAm,
+      title_am: titleAm || titleEn,
+      description_en: (body.description_en ?? '').trim().slice(0, 400),
+      description_am: (body.description_am ?? '').trim().slice(0, 400),
+      url: cleanPhotoUrl,
+      video_url: cleanVideoUrl,
+      preset_image: sanitizePresetKey(body.preset_image),
+      created_by: user.id,
+      created_at: new Date().toISOString(),
+    };
+    db.centerMedia.unshift(item);
+    saveDb();
+    res.status(201).json({ item });
+  });
+
+  app.delete('/api/website/media/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const before = db.centerMedia.length;
+    db.centerMedia = db.centerMedia.filter((m) => m.id !== req.params.id);
+    if (db.centerMedia.length === before) {
+      res.status(404).json({ error: 'Media item not found' });
+      return;
+    }
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/website/comments/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const cmt = db.centerComments.find((c) => c.id === req.params.id);
+    if (!cmt) {
+      res.status(404).json({ error: 'Comment not found' });
+      return;
+    }
+    const { status, reply_text } = (req.body ?? {}) as { status?: string; reply_text?: string };
+    if (status === 'approved' || status === 'rejected' || status === 'pending') {
+      cmt.status = status;
+    }
+    if (reply_text !== undefined) {
+      cmt.reply_text = String(reply_text).trim().slice(0, 500);
+    }
+    saveDb();
+    res.json({ comment: cmt });
+  });
+
+  app.delete('/api/website/comments/:id', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.manageWebsiteContent(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const before = db.centerComments.length;
+    db.centerComments = db.centerComments.filter((c) => c.id !== req.params.id);
+    if (db.centerComments.length === before) {
+      res.status(404).json({ error: 'Comment not found' });
+      return;
+    }
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // Staff Attendance (Self check-in/out + Admin/Owner roster & monthly summary)
+  const ATTENDANCE_AM_LABELS: Record<StaffAttendanceStatus, string> = {
+    present: 'ተገኝቷል',
+    late: 'ዘግይቷል',
+    remote: 'በርቀት',
+    excused: 'በፈቃድ',
+    absent: 'ቀሪ',
+  };
+
+  app.get('/api/attendance', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const canManage = perms.manageStaffAttendance(role);
+    const canRecord = perms.recordOwnAttendance(role);
+    if (!canManage && !canRecord) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const todayInfo = getLocalTimeInfo(undefined, req.query.localDate as string | undefined);
+    const reqDate = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : todayInfo.date;
+    const reqMonth = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+      ? req.query.month
+      : reqDate.slice(0, 7);
+
+    const myToday = db.staffAttendance.find((a) => a.user_id === user.id && a.date === todayInfo.date) ?? null;
+    const myMonthly = db.staffAttendance
+      .filter((a) => a.user_id === user.id && a.date.startsWith(reqMonth))
+      .sort((a, b) => (a.date < b.date ? 1 : -1));
+
+    const summarizeUser = (uid: string) => {
+      const rows = db.staffAttendance.filter((a) => a.user_id === uid && a.date.startsWith(reqMonth));
+      return {
+        present: rows.filter((r) => r.status === 'present').length,
+        late: rows.filter((r) => r.status === 'late').length,
+        remote: rows.filter((r) => r.status === 'remote').length,
+        excused: rows.filter((r) => r.status === 'excused').length,
+        absent: rows.filter((r) => r.status === 'absent').length,
+        total: rows.length,
+      };
+    };
+
+    if (!canManage) {
+      res.json({
+        date: reqDate,
+        month: reqMonth,
+        canManage: false,
+        canRecord,
+        myToday,
+        myMonthly,
+        dailyRoster: [],
+        monthlySummary: [
+          {
+            user_id: user.id,
+            full_name: user.full_name,
+            roles: user.roles,
+            ...summarizeUser(user.id),
+          },
+        ],
+      });
+      return;
+    }
+
+    const staffAccounts = db.accounts.filter(
+      (a) => a.is_active && a.roles.some((r) => r !== 'student')
+    );
+
+    const dailyRoster = staffAccounts.map((acc) => {
+      const record = db.staffAttendance.find((a) => a.user_id === acc.id && a.date === reqDate) ?? null;
+      return {
+        user_id: acc.id,
+        full_name: acc.full_name,
+        email: acc.email,
+        roles: acc.roles.filter((r) => r !== 'student'),
+        record,
+      };
+    });
+
+    const monthlySummary = staffAccounts.map((acc) => ({
+      user_id: acc.id,
+      full_name: acc.full_name,
+      roles: acc.roles.filter((r) => r !== 'student'),
+      ...summarizeUser(acc.id),
+    }));
+
+    res.json({
+      date: reqDate,
+      month: reqMonth,
+      canManage: true,
+      canRecord,
+      myToday,
+      myMonthly,
+      dailyRoster,
+      monthlySummary,
+    });
+  });
+
+  app.post('/api/attendance/check-in', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.recordOwnAttendance(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { status, note, localTime, localDate } = req.body as {
+      status?: StaffAttendanceStatus;
+      note?: string;
+      localTime?: string;
+      localDate?: string;
+    };
+    const allowedSelf: StaffAttendanceStatus[] = ['present', 'late', 'remote', 'excused'];
+    const cleanStatus: StaffAttendanceStatus = status && allowedSelf.includes(status) ? status : 'present';
+    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    const nowIso = new Date().toISOString();
+    const cleanNote = note?.trim().slice(0, 400) ?? '';
+
+    let record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
+    if (record) {
+      record.status = cleanStatus;
+      record.role = role;
+      record.user_name = user.full_name || user.email;
+      if (!record.check_in_time) record.check_in_time = timeInfo.time;
+      if (note !== undefined) record.note = cleanNote;
+      record.marked_by = user.id;
+      record.updated_at = nowIso;
+    } else {
+      record = {
+        id: makeId('att'),
+        user_id: user.id,
+        user_name: user.full_name || user.email,
+        role,
+        date: timeInfo.date,
+        status: cleanStatus,
+        check_in_time: timeInfo.time,
+        check_out_time: null,
+        note: cleanNote,
+        marked_by: user.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.staffAttendance.unshift(record);
+    }
+
+    if (role !== 'admin') {
+      pushNotification(db, {
+        target_role: 'admin',
+        title_en: `${user.full_name} checked in (${cleanStatus}) at ${record.check_in_time ?? timeInfo.time}`,
+        title_am: `${user.full_name} አተንደንስ መዝግቧል (${ATTENDANCE_AM_LABELS[cleanStatus]}) · ${record.check_in_time ?? timeInfo.time}`,
+        link: '/attendance',
+      });
+    }
+
+    saveDb();
+    res.json({ record });
+  });
+
+  app.post('/api/attendance/check-out', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.recordOwnAttendance(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { note, localTime, localDate } = req.body as {
+      note?: string;
+      localTime?: string;
+      localDate?: string;
+    };
+    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    const nowIso = new Date().toISOString();
+    const cleanNote = note?.trim().slice(0, 400);
+
+    let record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
+    if (!record) {
+      record = {
+        id: makeId('att'),
+        user_id: user.id,
+        user_name: user.full_name || user.email,
+        role,
+        date: timeInfo.date,
+        status: 'present',
+        check_in_time: timeInfo.time,
+        check_out_time: timeInfo.time,
+        note: cleanNote ?? '',
+        marked_by: user.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.staffAttendance.unshift(record);
+    } else {
+      record.check_out_time = timeInfo.time;
+      if (cleanNote) record.note = cleanNote;
+      record.updated_at = nowIso;
+    }
+
+    saveDb();
+    res.json({ record });
+  });
+
+  app.post('/api/attendance/mark', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!perms.manageStaffAttendance(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const { user_id, date, status, check_in_time, check_out_time, note } = req.body as {
+      user_id?: string;
+      date?: string;
+      status?: StaffAttendanceStatus;
+      check_in_time?: string;
+      check_out_time?: string;
+      note?: string;
+    };
+    const validStatuses: StaffAttendanceStatus[] = ['present', 'late', 'absent', 'excused', 'remote'];
+    if (!user_id || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !status || !validStatuses.includes(status)) {
+      res.status(400).json({ error: 'Valid staff member, date, and attendance status are required' });
+      return;
+    }
+    const targetAcc = db.accounts.find((a) => a.id === user_id && a.roles.some((r) => r !== 'student'));
+    if (!targetAcc) {
+      res.status(404).json({ error: 'Staff member not found' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const targetRole = targetAcc.roles.find((r) => r !== 'student') ?? targetAcc.roles[0];
+    const cleanIn = check_in_time?.trim() ? check_in_time.trim() : null;
+    const cleanOut = check_out_time?.trim() ? check_out_time.trim() : null;
+    const cleanNote = note?.trim().slice(0, 400) ?? '';
+
+    let record = db.staffAttendance.find((a) => a.user_id === user_id && a.date === date);
+    if (record) {
+      record.status = status;
+      record.marked_by = user.id;
+      if (check_in_time !== undefined) record.check_in_time = cleanIn;
+      if (check_out_time !== undefined) record.check_out_time = cleanOut;
+      if (note !== undefined) record.note = cleanNote;
+      record.updated_at = nowIso;
+    } else {
+      record = {
+        id: makeId('att'),
+        user_id,
+        user_name: targetAcc.full_name || targetAcc.email,
+        role: targetRole,
+        date,
+        status,
+        check_in_time: cleanIn ?? (status === 'present' || status === 'late' || status === 'remote' ? '08:30' : null),
+        check_out_time: cleanOut,
+        note: cleanNote,
+        marked_by: user.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.staffAttendance.unshift(record);
+    }
+
+    pushNotification(db, {
+      user_id: targetAcc.id,
+      title_en: `Your attendance on ${date} was marked as "${status}"`,
+      title_am: `የ${date} አተንደንስዎ "${ATTENDANCE_AM_LABELS[status]}" ተብሎ ተመዝግቧል`,
+      link: '/attendance',
+    });
+
+    saveDb();
+    res.json({ record });
+  });
+
+  // Periodic background scheduler to automatically deliver meeting links when class time arrives
+  const schedulerTimer = setInterval(() => {
+    try {
+      const db = loadDb();
+      const timeInfo = getLocalTimeInfo();
+      let changed = false;
+      for (const a of db.studentMeetingAssignments) {
+        if (deliverDueMeetingLinkIfTime(db, a, timeInfo, false)) {
+          changed = true;
+        }
+      }
+      if (changed) saveDb();
+    } catch {
+      // ignore transient scheduler tick error
+    }
+  }, 30_000);
+  schedulerTimer.unref();
+
+  const port = Number(process.env.PORT || 3000);
+  const httpServer = http.createServer(app);
+
+  const wssLive = new WebSocketServer({
+    noServer: true,
+    maxPayload: 2 * 1024 * 1024,
+  });
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    try {
+      const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      if (reqUrl.pathname !== '/ws/live') {
+        return;
+      }
+      wssLive.handleUpgrade(req, socket, head, (ws) => {
+        wssLive.emit('connection', ws, req);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wssLive.on('connection', (ws, req) => {
+    const reqUrl = new URL(req.url || '/ws/live', `http://${req.headers.host || 'localhost'}`);
+    const token = (reqUrl.searchParams.get('token') ?? '').trim();
+    const reqRoleParam = (reqUrl.searchParams.get('role') ?? '').trim();
+    const peerId = (reqUrl.searchParams.get('peerId') ?? '').trim();
+    const db = loadDb();
+
+    let client: WsLiveClient | null = null;
+    if (token) {
+      const resolved = resolveSessionFromToken(db, token);
+      const user = resolved?.user;
+      if (!resolved || !user) {
+        ws.close(1008, 'Unauthorized');
+        return;
+      }
+      const resolvedRole: Role =
+        isValidRole(reqRoleParam) && user.roles.includes(reqRoleParam)
+          ? reqRoleParam
+          : resolved.role && user.roles.includes(resolved.role)
+            ? resolved.role
+            : user.roles[0];
+      if (isAdminOrOwnerRole(resolvedRole) && !isExclusiveAdminEmail(user.email)) {
+        ws.close(1008, 'Forbidden');
+        return;
+      }
+      const isHost = peerId === 'host';
+      if (isHost && !isLiveStreamManager(resolvedRole)) {
+        ws.close(1008, 'Forbidden');
+        return;
+      }
+      if (!peerId) {
+        ws.close(1008, 'Missing peerId');
+        return;
+      }
+      client = {
+        ws,
+        peerId,
+        userId: user.id,
+        name: user.full_name || user.email,
+        role: resolvedRole,
+        isHost,
+        isPublic: false,
+        avSubscribed: false,
+        lastRelayEpoch: -1,
+      };
+      if (!isHost) {
+        liveViewers.set(peerId, {
+          id: peerId,
+          userId: user.id,
+          name: client.name,
+          role: resolvedRole,
+          lastSeen: Date.now(),
+        });
+      }
+    } else if (isGuestPeerId(peerId)) {
+      client = {
+        ws,
+        peerId,
+        userId: peerId,
+        name: 'Guest Viewer',
+        role: 'student',
+        isHost: false,
+        isPublic: true,
+        avSubscribed: false,
+        lastRelayEpoch: -1,
+      };
+      liveViewers.set(peerId, {
+        id: peerId,
+        userId: peerId,
+        name: 'Guest Viewer',
+        role: 'student',
+        lastSeen: Date.now(),
+      });
+    } else {
+      ws.close(1008, 'Unauthorized');
+      return;
+    }
+
+    wsLiveClients.set(ws, client);
+    const peerSet = wsLiveByPeerId.get(client.peerId) ?? new Set<WebSocket>();
+    peerSet.add(ws);
+    wsLiveByPeerId.set(client.peerId, peerSet);
+
+    const queued = liveSignals.get(client.peerId) ?? [];
+    if (queued.length > 0) {
+      liveSignals.set(client.peerId, []);
+      for (const sig of queued) {
+        sendWsJson(ws, { type: 'signal', signal: sig });
+      }
+    }
+
+    if (!client.isHost && liveBroadcast.active) {
+      sendWsJson(ws, {
+        type: 'host-state',
+        hostActive: true,
+        sessionId: liveBroadcast.sessionId,
+        mode: liveBroadcast.mode,
+        hostName: liveBroadcast.hostName,
+        hostPubKey: liveBroadcast.hostPubKey,
+        hostFingerprint: liveBroadcast.hostFingerprint,
+        hostMicMuted: liveBroadcast.hostMicMuted,
+        startedAt: liveBroadcast.startedAt,
+      });
+    }
+
+    if (liveActivePoll) {
+      sendWsJson(ws, {
+        type: 'poll-state',
+        activePoll: serializeLivePoll(liveActivePoll, client.userId),
+      });
+    }
+
+    if (liveCaptions.active || liveCaptions.entries.length > 0) {
+      sendWsJson(ws, {
+        type: 'caption-state',
+        captions: serializeLiveCaptions(),
+      });
+    }
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (!client) return;
+
+      if (msg.type === 'ping') {
+        if (!client.isHost) {
+          const existing = liveViewers.get(client.peerId);
+          if (existing) existing.lastSeen = Date.now();
+        } else if (liveBroadcast.active) {
+          liveBroadcast.hostHeartbeat = Date.now();
+        }
+        sendWsJson(ws, { type: 'pong' });
+        return;
+      }
+
+      if (msg.type === 'av-subscribe' && !client.isHost) {
+        client.avSubscribed = true;
+        liveUniversalRelay.requestedUntil = Date.now() + 15_000;
+        notifyHostAvDemand();
+        return;
+      }
+
+      if (msg.type === 'signal') {
+        const toId = typeof msg.toId === 'string' ? msg.toId.trim() : '';
+        const sigType = typeof msg.signalType === 'string' ? (msg.signalType as LiveSignalMsg['type']) : undefined;
+        if (!toId || !sigType) return;
+
+        if (client.isHost) {
+          if (toId === 'host') return;
+          const cleanPub = isValidEcPublicJwk(msg.fromPubKey)
+            ? sanitizeEcPublicJwk(msg.fromPubKey)
+            : undefined;
+          enqueueLiveSignal(toId, {
+            fromId: 'host',
+            fromUserId: client.userId,
+            fromName: client.name,
+            fromPubKey: cleanPub,
+            type: sigType,
+            payload: msg.payload,
+          });
+        } else {
+          if (toId !== 'host') return;
+          if (client.isPublic && sigType !== 'viewer-join' && sigType !== 'answer' && sigType !== 'ice' && sigType !== 'viewer-leave') {
+            return;
+          }
+          const curDb = loadDb();
+          if (!curDb.liveStream.is_live || !liveBroadcast.active) return;
+          if ((sigType === 'stage-offer' || sigType === 'stage-ice') && !isViewerStageAllowed(client.userId)) {
+            return;
+          }
+          if (sigType === 'viewer-leave') {
+            liveViewers.delete(client.peerId);
+            liveSignals.delete(client.peerId);
+          } else {
+            liveViewers.set(client.peerId, {
+              id: client.peerId,
+              userId: client.userId,
+              name: client.name,
+              role: client.role,
+              lastSeen: Date.now(),
+            });
+          }
+          const cleanPub =
+            !client.isPublic && isValidEcPublicJwk(msg.fromPubKey)
+              ? sanitizeEcPublicJwk(msg.fromPubKey)
+              : undefined;
+          enqueueLiveSignal('host', {
+            fromId: client.peerId,
+            fromUserId: client.userId,
+            fromName: client.name,
+            fromPubKey: cleanPub,
+            type: sigType,
+            payload: msg.payload,
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'relay-chunk' && client.isHost) {
+        if (!liveBroadcast.active) return;
+        const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
+        const seq = Number(msg.seq);
+        const mimeType = typeof msg.mimeType === 'string' ? msg.mimeType.trim().slice(0, 120) : 'video/webm';
+        const b64 = typeof msg.b64 === 'string' ? msg.b64 : '';
+        if (!sessionId || sessionId !== liveBroadcast.sessionId || !Number.isInteger(seq) || seq < 0 || !b64) {
+          return;
+        }
+        const bodyBuf = Buffer.from(b64, 'base64');
+        if (bodyBuf.length === 0) return;
+        liveBroadcast.hostHeartbeat = Date.now();
+        if (liveRelay.sessionId !== sessionId || seq === 0) {
+          liveRelay.sessionId = sessionId;
+          liveRelay.mimeType = mimeType;
+          if (seq === 0) {
+            liveRelay.initChunk = bodyBuf;
+            liveRelay.chunks = [];
+            liveRelay.epoch += 1;
+            liveRelay.needKeyframe = false;
+            liveRelay.lastResetAt = Date.now();
+          }
+        }
+        if (seq > 0) {
+          liveRelay.chunks.push({ seq, data: bodyBuf, ts: Date.now() });
+          if (liveRelay.chunks.length > 12) {
+            liveRelay.chunks.splice(0, liveRelay.chunks.length - 12);
+          }
+        }
+        pushRelayChunkToWsViewers(sessionId, seq, bodyBuf);
+        return;
+      }
+
+      if (msg.type === 'av-push' && client.isHost) {
+        if (!liveBroadcast.active) return;
+        const sid = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
+        if (!sid || sid !== liveBroadcast.sessionId) return;
+        if (liveUniversalRelay.sessionId !== sid) {
+          liveUniversalRelay.sessionId = sid;
+          liveUniversalRelay.frameSeq = 0;
+          liveUniversalRelay.frameB64 = '';
+          liveUniversalRelay.frameMime = 'image/jpeg';
+          liveUniversalRelay.frameTs = 0;
+          liveUniversalRelay.audioSeq = 0;
+          liveUniversalRelay.audioChunks = [];
+        }
+        liveBroadcast.hostHeartbeat = Date.now();
+        const b64Regex = /^[A-Za-z0-9+/=]+$/;
+        const frameB64 = typeof msg.frameB64 === 'string' ? msg.frameB64 : '';
+        const frameMime = msg.frameMime === 'image/webp' || msg.frameMime === 'image/png' ? msg.frameMime : 'image/jpeg';
+        const audioPcmB64 = typeof msg.audioPcmB64 === 'string' ? msg.audioPcmB64 : '';
+        if (frameB64 && frameB64.length <= 750_000 && b64Regex.test(frameB64)) {
+          liveUniversalRelay.frameSeq += 1;
+          liveUniversalRelay.frameB64 = frameB64;
+          liveUniversalRelay.frameMime = frameMime;
+          liveUniversalRelay.frameTs = Date.now();
+        }
+        let latestAudio: { seq: number; sampleRate: number; b64: string } | undefined;
+        if (audioPcmB64 && audioPcmB64.length <= 140_000 && b64Regex.test(audioPcmB64)) {
+          const srNum = Number(msg.sampleRate);
+          const safeRate = Number.isFinite(srNum) && srNum >= 8000 && srNum <= 48000 ? Math.round(srNum) : 16000;
+          liveUniversalRelay.audioSeq += 1;
+          liveUniversalRelay.audioChunks.push({
+            seq: liveUniversalRelay.audioSeq,
+            sampleRate: safeRate,
+            b64: audioPcmB64,
+            ts: Date.now(),
+          });
+          if (liveUniversalRelay.audioChunks.length > 10) {
+            liveUniversalRelay.audioChunks.splice(0, liveUniversalRelay.audioChunks.length - 10);
+          }
+          latestAudio = {
+            seq: liveUniversalRelay.audioSeq,
+            sampleRate: safeRate,
+            b64: audioPcmB64,
+          };
+        }
+        broadcastToLiveViewers(
+          {
+            type: 'av-frame',
+            sessionId: sid,
+            mode: liveBroadcast.mode,
+            frameSeq: liveUniversalRelay.frameSeq,
+            frameMime: liveUniversalRelay.frameMime,
+            ...(frameB64 ? { frameB64 } : {}),
+            latestAudioSeq: liveUniversalRelay.audioSeq,
+            ...(latestAudio ? { audioChunk: latestAudio } : {}),
+          },
+          { avOnly: true }
+        );
+        return;
+      }
+
+      if (msg.type === 'caption-control' && client.isHost) {
+        const nextLang = msg.language ? normalizeCaptionLang(msg.language) : liveCaptions.language;
+        if (msg.clear) {
+          liveCaptions.interimText = '';
+          liveCaptions.entries = [];
+          liveCaptions.lastFinalAt = 0;
+        }
+        if (msg.active === false) {
+          stopLiveCaptionSession(!msg.clear);
+          return;
+        }
+        if (msg.active === true) {
+          if (!liveBroadcast.active) return;
+          liveCaptions.active = true;
+          liveCaptions.sessionId = liveBroadcast.sessionId;
+          liveCaptions.language = nextLang;
+          if (msg.mode === 'browser') {
+            closeLiveCaptionAiSession();
+            liveCaptions.engine = 'browser';
+            broadcastLiveCaptions();
+          } else {
+            broadcastLiveCaptions();
+            void ensureLiveCaptionSession(nextLang);
+          }
+        } else if (msg.clear) {
+          broadcastLiveCaptions();
+        }
+        return;
+      }
+
+      if (msg.type === 'caption-audio' && client.isHost) {
+        if (!liveBroadcast.active || !liveCaptions.active) return;
+        const sid = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
+        if (!sid || sid !== liveBroadcast.sessionId) return;
+        if (liveCaptions.engine === 'browser') return;
+        const audioPcmB64 = typeof msg.audioPcmB64 === 'string' ? msg.audioPcmB64 : '';
+        if (!audioPcmB64 || audioPcmB64.length > 160_000 || !/^[A-Za-z0-9+/=]+$/.test(audioPcmB64)) {
+          return;
+        }
+        if (msg.language) {
+          const reqLang = normalizeCaptionLang(msg.language);
+          if (reqLang !== liveCaptions.language) {
+            liveCaptions.language = reqLang;
+            closeLiveCaptionAiSession();
+          }
+        }
+        if (liveCaptions.session) {
+          liveCaptions.session.sendAudio(audioPcmB64);
+        } else if (!liveCaptions.sessionPromise) {
+          void ensureLiveCaptionSession(liveCaptions.language).then((handle) => {
+            if (handle && liveCaptions.active && liveBroadcast.sessionId === sid) {
+              handle.sendAudio(audioPcmB64);
+            }
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'caption-push' && client.isHost) {
+        if (!liveBroadcast.active) return;
+        const sid = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
+        if (!sid || sid !== liveBroadcast.sessionId) return;
+        liveCaptions.active = true;
+        liveCaptions.sessionId = sid;
+        if (msg.language) {
+          liveCaptions.language = normalizeCaptionLang(msg.language);
+        }
+        if (!liveCaptions.engine) liveCaptions.engine = 'browser';
+        if (typeof msg.interimText === 'string') {
+          liveCaptions.interimText = msg.interimText.replace(/\s+/g, ' ').trim().slice(0, 260);
+        }
+        if (typeof msg.finalText === 'string' && msg.finalText.trim()) {
+          appendCaptionFinalText(msg.finalText);
+        }
+        broadcastLiveCaptions();
+      }
+    });
+
+    ws.on('close', () => {
+      wsLiveClients.delete(ws);
+      if (client) {
+        const set = wsLiveByPeerId.get(client.peerId);
+        if (set) {
+          set.delete(ws);
+          if (set.size === 0) wsLiveByPeerId.delete(client.peerId);
+        }
+      }
+    });
+  });
+
+  // Always serve a self-destroying Service Worker (in both dev and production) so any
+  // previously installed Workbox SW updates cleanly, purges all caches, and unregisters itself.
+  app.get('/sw.js', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.send(`
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      } catch {}
+      try {
+        await self.registration.unregister();
+      } catch {}
+      try {
+        const clients = await self.clients.matchAll({ type: 'window' });
+        for (const client of clients) {
+          if ('navigate' in client) {
+            client.navigate(client.url).catch(() => {});
+          }
+        }
+      } catch {}
+    })()
+  );
+});
+`);
+  });
+
+  const distIndexExists = [
+    path.resolve(process.cwd(), 'dist', 'index.html'),
+    path.resolve(import.meta.dirname, 'dist', 'index.html'),
+  ].some((p) => fs.existsSync(p));
+  const isProdMode =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.NODE_ENV !== 'development' && distIndexExists);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, mode: isProdMode ? 'production' : 'development' });
+  });
+
+  const resolveSeoOrigin = (req: Request): string => {
+    const reqProto = (String(req.headers['x-forwarded-proto'] ?? '').split(',')[0] || req.protocol || 'https').trim();
+    const reqHost = (String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '')).trim();
+    const fallbackOrigin = reqHost ? `${reqProto}://${reqHost}` : '';
+    return (
+      resolvePublicPortalOrigin({
+        envPublicUrl: process.env.APP_URL,
+        currentOrigin: fallbackOrigin,
+      }) || fallbackOrigin
+    );
+  };
+
+  app.get('/google044796282cbef3bf.html', (_req, res) => {
+    res.type('text/html; charset=utf-8').send('google-site-verification: google044796282cbef3bf.html');
+  });
+
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveSeoOrigin(req);
+    const lines = [
+      'User-agent: *',
+      'Allow: /',
+      'Allow: /kitab',
+      'Allow: /live',
+      'Disallow: /app/',
+      'Disallow: /api/',
+      '',
+      'User-agent: GPTBot',
+      'Allow: /',
+      '',
+      'User-agent: OAI-SearchBot',
+      'Allow: /',
+      '',
+      'User-agent: Google-Extended',
+      'Allow: /',
+      '',
+      'User-agent: PerplexityBot',
+      'Allow: /',
+      '',
+      'User-agent: ClaudeBot',
+      'Allow: /',
+      '',
+      ...(origin ? [`Sitemap: ${origin}/sitemap.xml`, `# GEO llms.txt: ${origin}/llms.txt`] : []),
+    ];
+    res.type('text/plain; charset=utf-8').send(lines.join('\n'));
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = resolveSeoOrigin(req) || 'https://alfewz.academy';
+    const db = loadDb();
+    const lastMod = (db.liveStream?.updated_at || new Date().toISOString()).slice(0, 10);
+    const urls = [
+      { loc: `${origin}/`, priority: '1.0', changefreq: 'daily' },
+      { loc: `${origin}/kitab`, priority: '0.95', changefreq: 'weekly' },
+      ...SAFINAT_CHAPTERS.map((ch) => ({
+        loc: `${origin}/kitab?chapter=${encodeURIComponent(ch.id)}`,
+        priority: '0.85',
+        changefreq: 'monthly',
+      })),
+      { loc: `${origin}/live`, priority: '0.9', changefreq: 'always' },
+      { loc: `${origin}/llms.txt`, priority: '0.7', changefreq: 'weekly' },
+    ];
+    const xml =
+      `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      urls
+        .map(
+          (u) =>
+            `  <url>\n` +
+            `    <loc>${u.loc.replace(/&/g, '&amp;')}</loc>\n` +
+            `    <lastmod>${lastMod}</lastmod>\n` +
+            `    <changefreq>${u.changefreq}</changefreq>\n` +
+            `    <priority>${u.priority}</priority>\n` +
+            `  </url>`
+        )
+        .join('\n') +
+      `\n</urlset>`;
+    res.type('application/xml; charset=utf-8').send(xml);
+  });
+
+  app.get('/llms.txt', (req, res) => {
+    const origin = resolveSeoOrigin(req);
+    const db = loadDb();
+    const profile = db.centerProfile;
+    const activeCourses = (db.courses ?? []).filter((c) => c.is_active);
+    const md = [
+      `# ${profile?.name_en || 'Alfewz Quran & Safinat Academy'} (${profile?.name_am || 'አል-ፈውዝ'})`,
+      '',
+      `> ${profile?.tagline_en || 'Bilingual Amharic & Arabic Quran, Tajweed, and Safinat al-Naja Shafi‘i Fiqh Academy with live classes, audio lessons, and AI Fiqh study assistance.'}`,
+      '',
+      profile?.about_en ? profile.about_en : '',
+      '',
+      '## Key Public Pages',
+      `- [Home & Online Registration](${origin}/): Academy overview, courses & monthly tuition in ETB, live class player, AI Helper, blog, and free trial registration.`,
+      `- [Safinat al-Naja Digital Kitab & AI Helper](${origin}/kitab): Complete 10-chapter Safinat al-Naja book with Arabic Matn, Amharic phonetic reading, translation, Fiqh explanation, audio lessons by Ustaz Ahmed Umer, full 78-page PDF viewer, interactive practice quiz, and Gemini AI Safinat Assistant.`,
+      `- [Live Classes & Captions](${origin}/live): Direct live broadcast classes with real-time speech-to-text subtitles and interactive polls.`,
+      `- [Full Structured Safinat Reference](${origin}/llms-full.txt): Detailed chapter summaries for AI search grounding.`,
+      '',
+      '## Courses Offered',
+      ...(activeCourses.length > 0
+        ? activeCourses.map(
+            (c) => `- **${c.title}** (${c.level}): ${c.monthly_fee_etb ?? 1500} ETB/month — ${c.description}`
+          )
+        : ['- Quran & Safinat al-Naja Fiqh (Amharic / Arabic)']),
+      '',
+      '## Safinat al-Naja Kitab Chapters (ሰፊነቱ አነ-ነጃ)',
+      ...SAFINAT_CHAPTERS.map(
+        (ch, idx) =>
+          `- ${idx + 1}. **${ch.title}** (${ch.arabicTitle}) — [Open Chapter](${origin}/kitab?chapter=${ch.id}): ${ch.summary}`
+      ),
+      '',
+      '## Contact & Enrollment',
+      profile?.phone ? `- Phone: ${profile.phone}` : '',
+      profile?.email ? `- Email: ${profile.email}` : '',
+      profile?.address_en ? `- Address: ${profile.address_en}` : '',
+      profile?.telegram_url ? `- Telegram: ${profile.telegram_url}` : '',
+    ]
+      .filter((line) => line !== undefined)
+      .join('\n');
+    res.type('text/plain; charset=utf-8').send(md);
+  });
+
+  app.get('/llms-full.txt', (req, res) => {
+    const origin = resolveSeoOrigin(req);
+    const db = loadDb();
+    const profile = db.centerProfile;
+    const sectionsMd = SAFINAT_CHAPTERS.map((ch, idx) => {
+      const secLines = ch.sections
+        .map(
+          (s) =>
+            `### ${s.title}\n` +
+            `- Arabic Matn: ${s.arabic}\n` +
+            `- Amharic Phonetic: ${s.phonetic}\n` +
+            `- Amharic Translation: ${s.translation}\n` +
+            `- Explanation: ${s.explanation}`
+        )
+        .join('\n\n');
+      return `## ${idx + 1}. ${ch.title} (${ch.arabicTitle})\nLink: ${origin}/kitab?chapter=${ch.id}\n${ch.summary}\n\n${secLines}`;
+    }).join('\n\n---\n\n');
+
+    const fullMd = [
+      `# ${profile?.name_en || 'Alfewz Academy'} — Full Safinat al-Naja Knowledge Base`,
+      `Website: ${origin}/`,
+      `Digital Kitab: ${origin}/kitab`,
+      '',
+      sectionsMd,
+    ].join('\n');
+    res.type('text/plain; charset=utf-8').send(fullMd);
+  });
+
+  // Vite dev middleware or static dist
+  if (isProdMode) {
+    const distPath = [
+      path.resolve(process.cwd(), 'dist'),
+      path.resolve(import.meta.dirname, 'dist'),
+    ].find((p) => fs.existsSync(p)) ?? path.resolve(process.cwd(), 'dist');
+    const publicPath = [
+      path.resolve(process.cwd(), 'public'),
+      path.resolve(import.meta.dirname, 'public'),
+    ].find((p) => fs.existsSync(p));
+
+    app.get('/favicon.ico', (_req, res) => {
+      const candidates = [
+        path.join(distPath, 'favicon.ico'),
+        publicPath ? path.join(publicPath, 'favicon.ico') : '',
+        path.join(distPath, 'pwa-192x192.png'),
+        publicPath ? path.join(publicPath, 'pwa-192x192.png') : '',
+      ].filter(Boolean);
+      const hit = candidates.find((p) => fs.existsSync(p));
+      if (hit) {
+        res.sendFile(hit);
+        return;
+      }
+      res.status(204).end();
+    });
+
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === 'index.html' || base === 'sw.js' || base === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        },
+      })
+    );
+
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API route not found' });
+        return;
+      }
+      if (
+        req.path.startsWith('/assets/') ||
+        /\.(?:js|mjs|css|map|png|jpg|jpeg|gif|webp|svg|ico|wasm|json|webmanifest|woff2?)$/i.test(req.path)
+      ) {
+        res.status(404).end();
+        return;
+      }
+      const indexHtmlPath = path.join(distPath, 'index.html');
+      if (!fs.existsSync(indexHtmlPath)) {
+        res.status(503).send('Application build (dist/index.html) is not available yet. Run npm run build.');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      if (getServerFirebaseConfigOverride()) {
+        const html = injectFirebaseRuntimeOverride(fs.readFileSync(indexHtmlPath, 'utf-8'));
+        res.type('text/html').send(html);
+        return;
+      }
+      res.sendFile(indexHtmlPath);
+    });
+  } else {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        port,
+        ws: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    if (process.env.DISABLE_HMR === 'true') {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+const sheetsMap = new Map();
+function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+function createHotContext() {
+  const noop = () => {};
+  return {
+    data: {},
+    accept: noop,
+    acceptExports: noop,
+    dispose: noop,
+    prune: noop,
+    decline: noop,
+    invalidate: noop,
+    on: noop,
+    off: noop,
+    send: noop,
+  };
+}
+function injectQuery(url) { return url; }
+class ErrorOverlay {}
+export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle };
+`);
+      });
+    }
+    app.use(vite.middlewares);
+    app.use('*', async (req, res, next) => {
+      if (req.originalUrl.startsWith('/api')) {
+        next();
+        return;
+      }
+      try {
+        const htmlPath = path.resolve(process.cwd(), 'index.html');
+        const template = fs.readFileSync(htmlPath, 'utf-8');
+        const html = injectFirebaseRuntimeOverride(await vite.transformIndexHtml(req.originalUrl, template));
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'text/html',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            Pragma: 'no-cache',
+            Expires: '0',
+          })
+          .end(html);
+      } catch (e) {
+        next(e);
+      }
+    });
+  }
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    const e = err as { type?: string; status?: number; statusCode?: number; message?: string } | null;
+    if (e && (e.type === 'entity.too.large' || e.status === 413 || e.statusCode === 413)) {
+      if (!res.headersSent) {
+        res.status(413).json({
+          error: 'Audio or upload payload is too large. Please keep recordings or files smaller and try again.',
+        });
+      }
+      return;
+    }
+    if (e && e.type === 'entity.parse.failed') {
+      if (!res.headersSent) {
+        res.status(400).json({ error: 'Invalid JSON request body' });
+      }
+      return;
+    }
+    if (req.path.startsWith('/api/') && !res.headersSent) {
+      const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 600 ? e.status : 500;
+      res.status(status).json({ error: e?.message || 'Unexpected server error' });
+      return;
+    }
+    next(err);
+  });
+
+  const runBackgroundQuranStudyPushCheck = () => {
+    try {
+      const db = loadDb();
+      const schedules = db.quranStudySchedules ?? [];
+      if (schedules.length === 0 || (db.pushSubscriptions ?? []).length === 0) return;
+
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Addis_Ababa',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(now);
+      const getPart = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+      const todayStr = `${getPart('year')}-${getPart('month')}-${getPart('day')}`;
+      const hh = Number(getPart('hour'));
+      const mm = Number(getPart('minute'));
+      if (!Number.isFinite(hh) || !Number.isFinite(mm)) return;
+      const nowMins = (hh === 24 ? 0 : hh) * 60 + mm;
+
+      const slotNamesAm = ['የጠዋት ጥናት', 'የከሰዓት ጥናት', 'የማታ ጥናት'];
+      const slotNamesEn = ['Morning Session', 'Afternoon Session', 'Evening Session'];
+
+      let dirty = false;
+      for (const sch of schedules) {
+        if (!sch.enabled) continue;
+        for (let idx = 0; idx < 3; idx++) {
+          const target = sch.times?.[idx];
+          if (!target || !/^\d{2}:\d{2}$/.test(target)) continue;
+          const [th, tm] = target.split(':').map(Number);
+          const targetMins = (th || 0) * 60 + (tm || 0);
+          const diff = nowMins - targetMins;
+          const slotKey = `slot_${idx}`;
+          if (diff >= 0 && diff <= 3 && sch.last_called_slots?.[slotKey] !== todayStr) {
+            if (!sch.last_called_slots) sch.last_called_slots = {};
+            sch.last_called_slots[slotKey] = todayStr;
+            dirty = true;
+            const studentRow = sch.student_id
+              ? db.students.find((st) => st.id === sch.student_id)
+              : null;
+            const targetUserId = studentRow?.user_id ?? null;
+            const targets = targetUserId
+              ? (db.pushSubscriptions ?? []).filter((s) => s.user_id === targetUserId)
+              : (db.pushSubscriptions ?? []).filter((s) => !s.role || s.role === 'student');
+            if (targets.length > 0) {
+              void sendWebPushToTargets(db, targets, {
+                title_am: `የቁርዓን ጥናት ሰዓት · ${sch.full_name}`,
+                title_en: `Quran Study Time · ${sch.full_name}`,
+                title_ar: `حان وقت دراسة القرآن · ${sch.full_name}`,
+                body_am: `${sch.full_name}፣ የ${slotNamesAm[idx] ?? ''} (${target}) ሰዓትዎ ደርሷል!`,
+                body_en: `${sch.full_name}, your ${slotNamesEn[idx] ?? 'Quran study'} (${target}) session is ready.`,
+                body_ar: `يا ${sch.full_name}، حان موعد تلاوة القرآن الكريم (${target})!`,
+                url: '/quran',
+                tag: `quran-${sch.id}-${idx}`,
+                urgent: true,
+              });
+            }
+          }
+        }
+      }
+      if (dirty) saveDb();
+    } catch {
+      // ignore scheduler error
+    }
+  };
+
+  setInterval(runBackgroundQuranStudyPushCheck, 45_000);
+
+  httpServer.listen(port, '0.0.0.0', () => {
+    console.log(`Server running on http://0.0.0.0:${port}`);
+    warmInitialNooraniyaLessonsOnIdle();
+  });
+}
+
+startServer();

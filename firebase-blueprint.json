@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Publicly scoped workspace user profile without PII fields.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "admin", "finance", "supervisor", "operator", "media_officer", "qa", "ustaz", "student"] },
+        "portalUserId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Private PII record isolated under users/{userId}/private.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "AdminRoleGrant": {
+      "title": "AdminRoleGrant",
+      "description": "Trusted admin grant registry document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "StudyProgressRecord": {
+      "title": "StudyProgressRecord",
+      "description": "Persistent Safinat al-Naja SRS progress, read sections, book page, and audio resume map.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "streak": { "type": "number" },
+        "lastStudyDay": { "type": "string", "maxLength": 20 },
+        "bookPage": { "type": "number" },
+        "read": { "type": "array" },
+        "cards": { "type": "object" },
+        "results": { "type": "array" },
+        "audioPos": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "streak", "bookPage", "read", "cards", "results", "audioPos", "createdAt", "updatedAt"]
+    },
+    "StudyActivityEvent": {
+      "title": "StudyActivityEvent",
+      "description": "Audited study interaction event.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "eventType": { "type": "string", "enum": ["page_view", "section_read", "audio_play", "book_page", "quiz_answer", "exam_submit", "payment_submit"] },
+        "target": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "eventType", "target", "createdAt"]
+    },
+    "StudyExamPaymentRecord": {
+      "title": "StudyExamPaymentRecord",
+      "description": "Safinat al-Naja full exam unlock payment verification record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "transactionRef": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewerNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "transactionRef", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "StudyExamAttemptRecord": {
+      "title": "StudyExamAttemptRecord",
+      "description": "Completed Safinat al-Naja exam attempt and certificate eligibility record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "feedback": { "type": "string", "maxLength": 1000 },
+        "totalQuestions": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "scorePct": { "type": "number" },
+        "isFull": { "type": "boolean" },
+        "certificateIssued": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "totalQuestions", "correctCount", "scorePct", "isFull", "certificateIssued", "createdAt"]
+    },
+    "AcademyOperationRecord": {
+      "title": "AcademyOperationRecord",
+      "description": "Persistent cloud-synced operational records (students, groups, courses, submissions, activity, leave, exams).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordType": { "type": "string", "enum": ["student", "group", "course", "submission", "activity", "leave", "exam", "followup"] },
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": { "type": "string", "maxLength": 40 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "recordType", "recordId", "title", "status", "createdAt", "updatedAt"]
+    },
+    "UstazSlotRecord": {
+      "title": "UstazSlotRecord",
+      "description": "Cloud-synced Ustaz open teaching time slot and meeting URL.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slotId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ustazName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "startTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "endTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "meetingLink": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "maxStudents": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "slotId", "ustazName", "label", "startTime", "endTime", "meetingLink", "maxStudents", "isActive", "createdAt", "updatedAt"]
+    },
+    "StudentMeetingAssignmentRecord": {
+      "title": "StudentMeetingAssignmentRecord",
+      "description": "Cloud-synced student auto-assignment to an open Ustaz slot and scheduled meeting delivery.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ustazName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slotLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "scheduledTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "endTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "meetingLink": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "lastLinkSentDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "assignmentId", "ustazName", "slotLabel", "scheduledTime", "endTime", "meetingLink", "createdAt", "updatedAt"]
+    },
+    "StaffAttendanceRecord": {
+      "title": "StaffAttendanceRecord",
+      "description": "Cloud-synced daily staff attendance check-in, check-out, and status record.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attendanceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "staffRole": { "type": "string", "enum": ["owner", "admin", "finance", "supervisor", "operator", "media_officer", "qa", "ustaz", "student"] },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["present", "late", "absent", "excused", "remote"] },
+        "checkInTime": { "type": "string", "maxLength": 10 },
+        "checkOutTime": { "type": "string", "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "attendanceId", "staffName", "staffRole", "date", "status", "createdAt", "updatedAt"]
+    },
+    "StaffMessageRecord": {
+      "title": "StaffMessageRecord",
+      "description": "Cloud-synced staff message sent to Admin.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["owner", "admin", "finance", "supervisor", "operator", "media_officer", "qa", "ustaz", "student"] },
+        "targetRole": { "type": "string", "enum": ["owner", "admin", "finance", "supervisor", "operator", "media_officer", "qa", "ustaz", "student"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "isRead": { "type": "boolean" },
+        "replyBody": { "type": "string", "maxLength": 3000 },
+        "repliedAt": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "messageId", "senderName", "senderRole", "targetRole", "subject", "body", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public profile metadata keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner/admin isolated PII such as email and phone."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRoleGrant" },
+      "description": "Trusted admin authorization markers."
+    },
+    "/studyProgress/{userId}": {
+      "schema": { "$ref": "#/entities/StudyProgressRecord" },
+      "description": "Per-user Safinat study progress, SRS cards, read sections, book page, and audio positions."
+    },
+    "/studyEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/StudyActivityEvent" },
+      "description": "Per-user Safinat study telemetry events."
+    },
+    "/studyPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/StudyExamPaymentRecord" },
+      "description": "Exam payment verification workflow documents."
+    },
+    "/studyAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/StudyExamAttemptRecord" },
+      "description": "Exam attempt results and certificate status."
+    },
+    "/academyRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AcademyOperationRecord" },
+      "description": "Cloud-backed operational academy records synced for authenticated staff and students."
+    },
+    "/ustazSlots/{slotId}": {
+      "schema": { "$ref": "#/entities/UstazSlotRecord" },
+      "description": "Open Ustaz teaching schedules synced to Firestore."
+    },
+    "/meetingAssignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/StudentMeetingAssignmentRecord" },
+      "description": "Student-to-Ustaz open slot assignments and scheduled meeting links synced to Firestore."
+    },
+    "/staffAttendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/StaffAttendanceRecord" },
+      "description": "Staff daily attendance check-ins and statuses synced to Firestore."
+    },
+    "/staffMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/StaffMessageRecord" },
+      "description": "Staff direct messages to Admin synced to Firestore."
+    }
+  }
+}

@@ -1,0 +1,478 @@
+import { useEffect, useState } from 'react';
+import { ArrowRight, Bell, Clock, ExternalLink, FileText, GraduationCap, Mail, Phone, Radio, UserCheck, Users, Video } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { PublicLivePlayer } from '../components/PublicLivePlayer.tsx';
+import { Card, PageHeader, ROLE_ICONS, StatCard, StatusTag } from '../components/ui.tsx';
+import { apiFetch, formatDate, getClientLocalClock, useAppData } from '../lib/api.tsx';
+import { useI18n } from '../lib/i18n.tsx';
+import { ROLES, ROLE_TABS, isValidRole, perms } from '../shared/roles.ts';
+import type { NavTab, Student, StudentMeetingAssignment, StudentStatus } from '../shared/types.ts';
+
+const TAB_PATH: Record<NavTab, string> = {
+  dashboard: '',
+  aiCheck: 'ai-check',
+  users: 'users',
+  submissions: 'submissions',
+  attendance: 'attendance',
+  activity: 'activity',
+  payroll: 'payroll',
+  students: 'students',
+  groups: 'groups',
+  courses: 'courses',
+  exams: 'exams',
+  reports: 'reports',
+  leave: 'leave',
+  followups: 'followups',
+  myExams: 'my-exams',
+  notifications: 'notifications',
+  meetings: 'meetings',
+  liveStream: 'live',
+  websiteCms: 'website',
+  studyHome: 'study',
+  studyLibrary: 'study/library',
+  studyBook: 'study/book',
+  studyAudio: 'study/audio',
+  studyQuiz: 'study/quiz',
+  studyAdmin: 'study/manage',
+  studyCertificate: 'study/certificate',
+  quranStudy: 'quran',
+  nooraniyaStudy: 'nooraniya',
+};
+
+interface StudentDashSchedule extends StudentMeetingAssignment {
+  ustaz_name: string;
+  is_due_now: boolean;
+}
+
+interface StudentDashProfile {
+  id: string;
+  full_name: string;
+  status: StudentStatus;
+  group_id: string | null;
+  group_name: string | null;
+  supervisor_id: string | null;
+  supervisor_name: string | null;
+  supervisor_phone: string | null;
+  ustaz_id: string | null;
+  ustaz_name: string | null;
+  ustaz_phone: string | null;
+  course_title: string | null;
+  start_date: string | null;
+  paid_months: number | null;
+  remaining_lessons: string | null;
+  preferred_start_time: string | null;
+  preferred_end_time: string | null;
+}
+
+export function DashboardPage() {
+  const { role } = useParams<{ role: string }>();
+  const navigate = useNavigate();
+  const { t, roleLabel, lang } = useI18n();
+  const { data, nameOf } = useAppData();
+  const [assignment, setAssignment] = useState<StudentDashSchedule | null>(null);
+  const [studentProfile, setStudentProfile] = useState<StudentDashProfile | null>(null);
+  const [serverDate, setServerDate] = useState('');
+  const [overviewStudents, setOverviewStudents] = useState<Student[]>([]);
+
+  useEffect(() => {
+    if (!data) return;
+    if (role === 'student') {
+      const { localTime, localDate } = getClientLocalClock();
+      apiFetch<{
+        assignment: StudentDashSchedule | null;
+        studentProfile?: StudentDashProfile | null;
+        serverDate: string;
+      }>(
+        `/api/meetings/my-schedule?localTime=${encodeURIComponent(localTime)}&localDate=${encodeURIComponent(localDate)}`,
+        { role: 'student' }
+      )
+        .then((res) => {
+          setAssignment(res.assignment);
+          setStudentProfile(res.studentProfile ?? null);
+          setServerDate(res.serverDate);
+        })
+        .catch(() => {});
+    } else if (role === 'supervisor' || role === 'admin' || role === 'finance' || role === 'owner') {
+      apiFetch<{ students: Student[] }>('/api/students', { role })
+        .then((res) => setOverviewStudents(Array.isArray(res?.students) ? res.students : []))
+        .catch(() => {});
+    }
+  }, [role, data]);
+
+  if (!isValidRole(role) || !data) return null;
+
+  const { user, counts = {}, notifications = [] } = data;
+
+  return (
+    <div>
+      <PageHeader
+        title={t('welcome', {
+          name: user?.full_name || (user?.is_exclusive_admin ? roleLabel(role) : user?.email) || '',
+        })}
+        sub={t('youAreIn', { role: roleLabel(role) })}
+      />
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label={t('unread')}
+          value={counts.unread ?? 0}
+          icon={Bell}
+          hint={t('open')}
+          onClick={() => navigate(`/app/${role}/notifications`)}
+        />
+        {counts.messages !== undefined && (
+          <StatCard
+            label={t('unreadMessages')}
+            value={counts.messages}
+            icon={Mail}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/notifications`)}
+          />
+        )}
+        {counts.review !== undefined && (
+          <StatCard
+            label={role === 'admin' || role === 'owner' ? t('staffPlansReports') : t('awaitingReview')}
+            value={counts.review}
+            icon={FileText}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/submissions?tab=toReview`)}
+          />
+        )}
+        {(perms.manageStaffAttendance(role) || perms.recordOwnAttendance(role)) && (
+          <StatCard
+            label={t('attendance')}
+            value="→"
+            icon={UserCheck}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/attendance`)}
+          />
+        )}
+        {counts.drafts !== undefined && (
+          <StatCard
+            label={t('myDrafts')}
+            value={counts.drafts}
+            icon={FileText}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/submissions?tab=mine`)}
+          />
+        )}
+        {counts.pending !== undefined && (
+          <StatCard
+            label={t('pendingStudents')}
+            value={counts.pending}
+            icon={Users}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/students?status=pending`)}
+          />
+        )}
+        {counts.active !== undefined && (
+          <StatCard
+            label={t('activeStudents')}
+            value={counts.active}
+            icon={Users}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/students?status=approved`)}
+          />
+        )}
+      </div>
+
+      {role === 'student' && (studentProfile || assignment) && (
+        <Card className="mt-6 border-primary/35 bg-primary/5">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-primary">
+                  <Video className="size-4" />
+                  {t('myUstazAndSupervisor')}
+                </p>
+                {assignment ? (
+                  <>
+                    <h2 className="text-xl font-semibold text-foreground">
+                      {assignment.ustaz_name} · {assignment.slot_label}
+                    </h2>
+                    <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1 rounded bg-background px-2 py-0.5 font-mono font-semibold text-foreground">
+                        <Clock className="size-3 text-primary" />
+                        {assignment.scheduled_time} – {assignment.end_time}
+                      </span>
+                      <span>
+                        {assignment.is_due_now || assignment.last_link_sent_date === serverDate
+                          ? t('linkAutoSentNote', { time: assignment.scheduled_time })
+                          : t('linkWaitingTime', { time: assignment.scheduled_time })}
+                      </span>
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm font-medium text-foreground">
+                    {studentProfile?.status === 'pending'
+                      ? t('ustazPendingFinanceShort')
+                      : studentProfile?.ustaz_name || t('notAssignedYet')}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {assignment && (
+                  <a
+                    href={assignment.meeting_link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-soft hover:opacity-95"
+                  >
+                    <ExternalLink className="size-4" />
+                    {t('joinMeetingNow')}
+                  </a>
+                )}
+                <Link
+                  to="/app/student/meetings"
+                  className="rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs font-medium text-foreground hover:bg-muted"
+                >
+                  {t('openUstazSlots')}
+                </Link>
+              </div>
+            </div>
+
+            {studentProfile && (
+              <div className="grid gap-3 border-t border-primary/15 pt-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-border/70 bg-card/80 p-3">
+                  <p className="text-xs font-medium text-muted-foreground">{t('assignedUstazLabel')}</p>
+                  <p className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                    <GraduationCap className="size-4 text-primary" />
+                    {studentProfile.status === 'pending'
+                      ? t('ustazPendingFinanceShort')
+                      : studentProfile.ustaz_name || assignment?.ustaz_name || t('notAssignedYet')}
+                  </p>
+                  {studentProfile.ustaz_phone && studentProfile.status === 'approved' && (
+                    <p className="mt-1 flex items-center gap-1 font-mono text-xs text-muted-foreground">
+                      <Phone className="size-3" />
+                      {studentProfile.ustaz_phone}
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-border/70 bg-card/80 p-3">
+                  <p className="text-xs font-medium text-muted-foreground">{t('mySupervisorLabel')}</p>
+                  <p className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                    <UserCheck className="size-4 text-primary" />
+                    {studentProfile.supervisor_name || t('notAssignedYet')}
+                    {studentProfile.group_name ? ` · ${studentProfile.group_name}` : ''}
+                  </p>
+                  {studentProfile.supervisor_phone && (
+                    <p className="mt-1 flex items-center gap-1 font-mono text-xs text-muted-foreground">
+                      <Phone className="size-3" />
+                      {studentProfile.supervisor_phone}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {(role === 'supervisor' || role === 'admin' || role === 'finance' || role === 'owner') &&
+        overviewStudents.length > 0 && (
+          <Card className="mt-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold text-foreground">
+                  {t('studentUstazSupervisorTitle')}
+                </h2>
+                <p className="text-xs text-muted-foreground">{t('studentUstazSupervisorSub')}</p>
+              </div>
+              <Link
+                to={`/app/${role}/students`}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-primary hover:bg-muted"
+              >
+                {t('viewAllStudents')}
+                <ArrowRight className="size-3.5" />
+              </Link>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-border text-xs text-muted-foreground">
+                    <th className="py-2 pr-3 font-medium">{t('student')}</th>
+                    <th className="py-2 pr-3 font-medium">{t('assignedUstazLabel')}</th>
+                    <th className="py-2 pr-3 font-medium">{t('supervisorAndGroup')}</th>
+                    <th className="py-2 font-medium">{t('status')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/70">
+                  {overviewStudents.slice(0, 8).map((st) => {
+                    const grp = (data.groups ?? []).find((g) => g.id === st.group_id);
+                    return (
+                      <tr key={st.id} className="hover:bg-muted/30">
+                        <td className="py-2.5 pr-3">
+                          <p className="font-medium text-foreground">{st.full_name}</p>
+                          <p className="font-mono text-xs text-muted-foreground">{st.phone || '—'}</p>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {st.status === 'pending' ? (
+                            <span className="inline-flex items-center rounded bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                              {t('ustazPendingFinanceShort')}
+                            </span>
+                          ) : st.ustaz_id ? (
+                            <span className="font-medium text-foreground">{nameOf(st.ustaz_id)}</span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">{t('notAssignedYet')}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3 text-xs">
+                          {grp ? (
+                            <>
+                              <p className="font-medium text-foreground">{nameOf(grp.supervisor_id)}</p>
+                              <p className="text-muted-foreground">{grp.name}</p>
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="py-2.5">
+                          <StatusTag status={st.status} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        )}
+
+      {!perms.manageLiveStream(role) &&
+        data.liveStream?.is_live &&
+        (Boolean(data.liveHostActive) || Boolean(data.liveStream.embed_url)) && (
+          <div className="mt-6">
+            <PublicLivePlayer compact hideWhenOffline fullViewTo={`/app/${role}/live`} />
+          </div>
+        )}
+
+      {data.liveStream && perms.manageLiveStream(role) && (
+          <Card className="mt-6 border-rose-500/35 bg-rose-500/5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-bold tracking-wide text-white ${
+                      data.liveStream.is_live && (data.liveHostActive || data.liveStream.embed_url)
+                        ? 'bg-rose-600'
+                        : 'bg-muted-foreground'
+                    }`}
+                  >
+                    <Radio
+                      className={`size-3 ${
+                        data.liveStream.is_live && (data.liveHostActive || data.liveStream.embed_url)
+                          ? 'animate-pulse'
+                          : ''
+                      }`}
+                    />
+                    {data.liveStream.is_live && (data.liveHostActive || data.liveStream.embed_url)
+                      ? t('liveNowBadge')
+                      : data.liveStream.is_live
+                        ? t('waitingForHostCamera')
+                        : t('streamOfflineAdminOnly')}
+                  </span>
+                </div>
+                <h2 className="text-lg font-semibold text-foreground">
+                  {lang === 'en' ? data.liveStream.title_en : data.liveStream.title_am}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {data.liveStream.is_live && (data.liveHostActive || data.liveStream.embed_url)
+                    ? t('liveStreamDesc')
+                    : t('streamOfflineAdminOnlyDesc')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to={`/app/${role}/live`}
+                  className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-rose-700"
+                >
+                  <Radio className="size-4" />
+                  {!data.liveHostActive && !data.liveStream.embed_url && perms.manageLiveStream(role)
+                    ? t('openLiveStudioToBroadcast')
+                    : t('watchOnPlatform')}
+                </Link>
+                {perms.manageLiveStream(role) && data.liveStream.url && (
+                  <a
+                    href={data.liveStream.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs font-medium text-foreground hover:bg-muted"
+                  >
+                    <ExternalLink className="size-4" />
+                    StreamYard
+                  </a>
+                )}
+              </div>
+            </div>
+          </Card>
+        )}
+
+      {(role === 'admin' || role === 'owner') && (
+        <section className="mt-10">
+          <h2 className="text-lg font-semibold text-foreground">{t('platformPortals')}</h2>
+          <p className="mb-3 text-xs text-muted-foreground">{t('platformPortalsSub')}</p>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {ROLES.map((portalRole) => {
+              const Icon = ROLE_ICONS?.[portalRole] ?? GraduationCap;
+              return (
+                <Link
+                  key={portalRole}
+                  to={`/login/${portalRole}`}
+                  className="group flex items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-soft transition-all hover:-translate-y-0.5 hover:border-primary/40"
+                >
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-secondary text-primary transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+                    <Icon className="size-5" />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                    {roleLabel(portalRole)}
+                  </span>
+                  <ArrowRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      <h2 className="mb-3 mt-10 text-lg font-semibold text-foreground">{t('quickLinks')}</h2>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {(ROLE_TABS?.[role] ?? [])
+          .filter((tab) => tab !== 'dashboard')
+          .map((tab) => (
+            <Link
+              key={tab}
+              to={`/app/${role}/${TAB_PATH?.[tab] ?? ''}`}
+              className="rounded-xl border border-border bg-card p-4 font-medium text-foreground shadow-soft transition-all hover:-translate-y-0.5 hover:border-primary/40"
+            >
+              {t(tab)}
+            </Link>
+          ))}
+      </div>
+
+      {notifications.length > 0 && (
+        <>
+          <h2 className="mb-3 mt-10 text-lg font-semibold text-foreground">
+            {t('notifications')}
+          </h2>
+          <div className="divide-y divide-border rounded-xl border border-border bg-card shadow-soft">
+            {notifications.slice(0, 5).map((n) => (
+              <Link
+                key={n.id}
+                to={n.link ? `/app/${role}${n.link}` : `/app/${role}/notifications`}
+                className="flex items-center justify-between gap-3 px-4 py-3 text-sm transition-colors hover:bg-muted/40"
+              >
+                <span className={n.is_read ? 'text-muted-foreground' : 'font-medium text-foreground'}>
+                  {lang === 'en' ? n.title_en : n.title_am}
+                </span>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {formatDate(n.created_at)}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

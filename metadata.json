@@ -1,0 +1,6 @@
+{
+  "name": "Staff Operations Gateway — የሰራተኞች ማዕከል",
+  "description": "Bilingual Amharic-English academy and staff operations portal with role-based portals, plans & reports, payroll, courses, exams, student follow-ups, automatic reports, and Gemini AI checks.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

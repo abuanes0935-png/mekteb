@@ -1,0 +1,1074 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Check, Eye, Plus, Printer, RefreshCw, ShieldOff } from 'lucide-react';
+import { useParams } from 'react-router-dom';
+import {
+  Button,
+  Card,
+  DataTable,
+  EmptyState,
+  Field,
+  Input,
+  Modal,
+  PageHeader,
+  Select,
+  StatusTag,
+  Textarea,
+  cn,
+} from '../components/ui.tsx';
+import { apiFetch, formatDate, useAppData, useToast } from '../lib/api.tsx';
+import { useI18n } from '../lib/i18n.tsx';
+import { isValidRole, perms } from '../shared/roles.ts';
+import type {
+  PayrollAdjustment,
+  PayrollRun,
+  PayrollRunLine,
+  PayrollSettings,
+  PublicUser,
+  Role,
+  SalaryRecord,
+} from '../shared/types.ts';
+
+interface PayrollPayload {
+  staffUsers: PublicUser[];
+  salaries: SalaryRecord[];
+  adjustments: PayrollAdjustment[];
+  settings: PayrollSettings;
+  runs: PayrollRun[];
+}
+
+export function PayrollPage() {
+  const { role } = useParams<{ role: string }>();
+  const { t, roleLabel } = useI18n();
+  const { nameOf, refresh } = useAppData();
+  const toast = useToast();
+
+  const activeRole = isValidRole(role) ? role : 'supervisor';
+  const canViewAll = perms.viewAllSalaries(activeRole);
+  const canViewOwn = perms.viewOwnSalary(activeRole);
+  const canSetMoney = perms.setSalariesBonusesPenalties(activeRole);
+  const canPrepare = perms.preparePayroll(activeRole);
+  const canApprove = perms.approvePayroll(activeRole);
+  const canMarkPaid = perms.markPayrollPaid(activeRole);
+  const canWaive = perms.waivePenalty(activeRole);
+
+  const [data, setData] = useState<PayrollPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<'runs' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(
+    canViewAll ? 'runs' : 'mySlips'
+  );
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [busy, setBusy] = useState(false);
+
+  // Modals
+  const [salaryModal, setSalaryModal] = useState(false);
+  const [salaryForm, setSalaryForm] = useState({
+    user_id: '',
+    monthly_salary: '',
+    effective_from: new Date().toISOString().slice(0, 10),
+  });
+
+  const [adjModal, setAdjModal] = useState(false);
+  const [adjForm, setAdjForm] = useState({
+    user_id: '',
+    month: new Date().toISOString().slice(0, 7),
+    type: 'bonus' as 'bonus' | 'deduction',
+    amount: '',
+    reason: '',
+  });
+
+  const [waiveTarget, setWaiveTarget] = useState<PayrollAdjustment | null>(null);
+  const [waiveReason, setWaiveReason] = useState('');
+
+  const [slipDetail, setSlipDetail] = useState<{ run: PayrollRun; line: PayrollRunLine } | null>(null);
+  const [detailStaffId, setDetailStaffId] = useState<string | null>(null);
+
+  const [settingsForm, setSettingsForm] = useState<PayrollSettings>({
+    referral_default: 150,
+    referral_by_role: {},
+    supervisor_penalty: 200,
+  });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiFetch<PayrollPayload>('/api/payroll', { role: activeRole });
+      setData(res);
+      setSettingsForm({
+        referral_default: res?.settings?.referral_default ?? 150,
+        referral_by_role: res?.settings?.referral_by_role ?? {},
+        supervisor_penalty: res?.settings?.supervisor_penalty ?? 200,
+      });
+      if (res.staffUsers.length > 0) {
+        const firstId = res.staffUsers[0].id;
+        setSalaryForm((prev) => (prev.user_id ? prev : { ...prev, user_id: firstId }));
+        setAdjForm((prev) => (prev.user_id ? prev : { ...prev, user_id: firstId }));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [activeRole, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function handlePrepareRun() {
+    setBusy(true);
+    try {
+      await apiFetch('/api/payroll/runs/prepare', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({ month: selectedMonth }),
+      });
+      toast.success(t('saved'));
+      await load();
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunAction(runId: string, action: 'approve' | 'pay') {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/payroll/runs/${runId}/${action}`, {
+        method: 'POST',
+        role: activeRole,
+      });
+      toast.success(t('saved'));
+      await load();
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveSalary(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/payroll/salaries', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({
+          user_id: salaryForm.user_id,
+          monthly_salary: Number(salaryForm.monthly_salary),
+          effective_from: salaryForm.effective_from,
+        }),
+      });
+      toast.success(t('saved'));
+      setSalaryModal(false);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveAdjustment(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/payroll/adjustments', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({
+          ...adjForm,
+          amount: Number(adjForm.amount),
+        }),
+      });
+      toast.success(t('saved'));
+      setAdjModal(false);
+      setAdjForm((prev) => ({ ...prev, amount: '', reason: '' }));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleWaive(e: React.FormEvent) {
+    e.preventDefault();
+    if (!waiveTarget) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/payroll/adjustments/${waiveTarget.id}/waive`, {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({ waive_reason: waiveReason }),
+      });
+      toast.success(t('saved'));
+      setWaiveTarget(null);
+      setWaiveReason('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/payroll/settings', {
+        method: 'PUT',
+        role: activeRole,
+        body: JSON.stringify(settingsForm),
+      });
+      toast.success(t('saved'));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const tabs: Array<{ key: typeof tab; label: string; show: boolean }> = [
+    { key: 'runs', label: t('runs'), show: canViewAll },
+    { key: 'salaries', label: t('salaries'), show: canViewAll },
+    { key: 'adjustments', label: t('adjustments'), show: canViewAll },
+    { key: 'settings', label: t('settings'), show: canSetMoney },
+    { key: 'mySlips', label: t('mySlips'), show: canViewOwn },
+  ];
+
+  const currentSalaryOf = (userId: string) => {
+    if (!data) return 0;
+    const sorted = data.salaries
+      .filter((s) => s.user_id === userId)
+      .sort((a, b) => (a.effective_from < b.effective_from ? 1 : -1));
+    return sorted[0]?.monthly_salary ?? 0;
+  };
+
+  const activeRun = data?.runs.find((r) => r.month === selectedMonth);
+
+  return (
+    <div>
+      <PageHeader
+        title={t('payroll')}
+        sub={t('payrollSub')}
+        actions={
+          <>
+            {canSetMoney && tab === 'salaries' && (
+              <Button onClick={() => setSalaryModal(true)}>
+                <Plus className="size-4" />
+                {t('setSalary')}
+              </Button>
+            )}
+            {canSetMoney && tab === 'adjustments' && (
+              <Button onClick={() => setAdjModal(true)}>
+                <Plus className="size-4" />
+                {t('addAdjustment')}
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <div className="mb-5 flex flex-wrap gap-1 rounded-lg bg-muted p-1 w-fit">
+        {tabs
+          .filter((item) => item.show)
+          .map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={cn(
+                'whitespace-nowrap rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors',
+                tab === item.key
+                  ? 'bg-card text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+      </div>
+
+      {loading || !data ? (
+        <Card>
+          <EmptyState message="…" />
+        </Card>
+      ) : (
+        <>
+          {/* RUNS TAB */}
+          {tab === 'runs' && (
+            <div className="space-y-6">
+              <Card>
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                  <div className="flex flex-wrap items-end gap-4">
+                    <Field label={t('selectMonth')}>
+                      <Input
+                        type="month"
+                        value={selectedMonth}
+                        onChange={(e) => setSelectedMonth(e.target.value)}
+                      />
+                    </Field>
+                    {activeRun && (
+                      <div className="pb-2">
+                        <StatusTag status={activeRun.status} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {canPrepare && (!activeRun || activeRun.status === 'prepared') && (
+                      <Button onClick={handlePrepareRun} disabled={busy}>
+                        <RefreshCw className="size-4" />
+                        {activeRun ? t('reprepare') : t('prepare')}
+                      </Button>
+                    )}
+                    {canApprove && activeRun?.status === 'prepared' && (
+                      <Button onClick={() => handleRunAction(activeRun.id, 'approve')} disabled={busy}>
+                        <Check className="size-4" />
+                        {t('approve')}
+                      </Button>
+                    )}
+                    {canMarkPaid && activeRun?.status === 'approved' && (
+                      <Button onClick={() => handleRunAction(activeRun.id, 'pay')} disabled={busy}>
+                        <Check className="size-4" />
+                        {t('markPaid')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-6">
+                  {!activeRun ? (
+                    <EmptyState />
+                  ) : (
+                    <DataTable
+                      rows={activeRun.lines}
+                      total
+                      cols={[
+                        {
+                          key: 'staff',
+                          label: t('staffMember'),
+                          value: (l) => nameOf(l.user_id),
+                          render: (l) => (
+                            <button
+                              type="button"
+                              onClick={() => setDetailStaffId(l.user_id)}
+                              className="font-medium text-primary hover:underline text-left"
+                            >
+                              {nameOf(l.user_id)}
+                            </button>
+                          ),
+                        },
+                        {
+                          key: 'base',
+                          label: `${t('base')} (${t('birr')})`,
+                          numeric: true,
+                          value: (l) => l.base,
+                          render: (l) => l.base.toLocaleString(),
+                        },
+                        {
+                          key: 'bonuses',
+                          label: `${t('bonuses')} (${t('birr')})`,
+                          numeric: true,
+                          value: (l) => l.bonuses,
+                          render: (l) => l.bonuses.toLocaleString(),
+                        },
+                        {
+                          key: 'deductions',
+                          label: `${t('deductions')} (${t('birr')})`,
+                          numeric: true,
+                          value: (l) => l.deductions,
+                          render: (l) => l.deductions.toLocaleString(),
+                        },
+                        {
+                          key: 'net',
+                          label: `${t('net')} (${t('birr')})`,
+                          numeric: true,
+                          value: (l) => l.net,
+                          render: (l) => <strong>{l.net.toLocaleString()}</strong>,
+                        },
+                        {
+                          key: 'paid',
+                          label: t('status'),
+                          value: (l) => (l.paid ? t('paid') : t('unpaid')),
+                          render: (l) => <StatusTag status={l.paid ? 'paid' : 'unpaid'} />,
+                        },
+                        {
+                          key: 'slip',
+                          label: t('slip'),
+                          value: () => '',
+                          render: (l) => (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setSlipDetail({ run: activeRun, line: l })}
+                            >
+                              <Eye className="size-3.5" />
+                              {t('slip')}
+                            </Button>
+                          ),
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+              </Card>
+
+              {data.runs.length > 0 && (
+                <Card>
+                  <h2 className="mb-3 text-sm font-semibold text-muted-foreground">{t('history')}</h2>
+                  <div className="divide-y divide-border">
+                    {data.runs.map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMonth(r.month)}
+                          className="font-mono font-semibold text-primary hover:underline"
+                        >
+                          {r.month}
+                        </button>
+                        <div className="flex items-center gap-4">
+                          <span className="font-mono tabular-nums text-muted-foreground">
+                            {r.lines.reduce((s, l) => s + l.net, 0).toLocaleString()} {t('birr')}
+                          </span>
+                          <StatusTag status={r.status} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
+            </div>
+          )}
+
+          {/* SALARIES TAB */}
+          {tab === 'salaries' && (
+            <div className="space-y-6">
+              <Card>
+                <h2 className="mb-3 text-base font-semibold">{t('currentSalary')}</h2>
+                <DataTable
+                  rows={data.staffUsers}
+                  cols={[
+                    {
+                      key: 'name',
+                      label: t('staffMember'),
+                      value: (u) => u.full_name,
+                      render: (u) => (
+                        <button
+                          type="button"
+                          onClick={() => setDetailStaffId(u.id)}
+                          className="font-medium text-primary hover:underline text-left"
+                        >
+                          {u.full_name}
+                        </button>
+                      ),
+                    },
+                    {
+                      key: 'roles',
+                      label: t('roles'),
+                      value: (u) => u.roles.map((r) => roleLabel(r)).join(' · '),
+                    },
+                    {
+                      key: 'salary',
+                      label: `${t('monthlySalary')} (${t('birr')})`,
+                      numeric: true,
+                      value: (u) => currentSalaryOf(u.id),
+                      render: (u) => currentSalaryOf(u.id).toLocaleString(),
+                    },
+                    ...(canSetMoney
+                      ? [
+                          {
+                            key: 'actions',
+                            label: t('actions'),
+                            value: () => '',
+                            render: (u: PublicUser) => (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                  setSalaryForm({
+                                    user_id: u.id,
+                                    monthly_salary: String(currentSalaryOf(u.id)),
+                                    effective_from: new Date().toISOString().slice(0, 10),
+                                  });
+                                  setSalaryModal(true);
+                                }}
+                              >
+                                {t('setSalary')}
+                              </Button>
+                            ),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              </Card>
+
+              <Card>
+                <h2 className="mb-3 text-base font-semibold">{t('salaryHistory')}</h2>
+                <DataTable
+                  rows={data.salaries}
+                  cols={[
+                    { key: 'staff', label: t('staffMember'), value: (s) => nameOf(s.user_id) },
+                    {
+                      key: 'amount',
+                      label: `${t('monthlySalary')} (${t('birr')})`,
+                      numeric: true,
+                      value: (s) => s.monthly_salary,
+                      render: (s) => s.monthly_salary.toLocaleString(),
+                    },
+                    { key: 'effective', label: t('effectiveFrom'), value: (s) => s.effective_from },
+                    { key: 'setBy', label: t('author'), value: (s) => nameOf(s.set_by) },
+                  ]}
+                />
+              </Card>
+            </div>
+          )}
+
+          {/* ADJUSTMENTS TAB */}
+          {tab === 'adjustments' && (
+            <Card>
+              <DataTable
+                rows={data.adjustments}
+                cols={[
+                  { key: 'month', label: t('selectMonth'), value: (a) => a.month },
+                  {
+                    key: 'staff',
+                    label: t('staffMember'),
+                    value: (a) => nameOf(a.user_id),
+                    render: (a) => (
+                      <button
+                        type="button"
+                        onClick={() => setDetailStaffId(a.user_id)}
+                        className="font-medium text-primary hover:underline text-left"
+                      >
+                        {nameOf(a.user_id)}
+                      </button>
+                    ),
+                  },
+                  {
+                    key: 'type',
+                    label: t('type'),
+                    value: (a) => t(a.type),
+                    render: (a) => (
+                      <StatusTag status={a.type === 'bonus' ? 'approved' : 'left'} label={t(a.type)} />
+                    ),
+                  },
+                  { key: 'source', label: t('source'), value: (a) => t(a.source) },
+                  {
+                    key: 'amount',
+                    label: `${t('amount')} (${t('birr')})`,
+                    numeric: true,
+                    value: (a) => a.amount,
+                    render: (a) => (
+                      <span className={a.waived ? 'line-through opacity-50' : ''}>
+                        {a.amount.toLocaleString()}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'reason',
+                    label: t('reason'),
+                    value: (a) => a.reason,
+                    render: (a) => (
+                      <div>
+                        <p>{a.reason}</p>
+                        {a.waived && (
+                          <p className="text-xs text-muted-foreground">
+                            {t('waived')}: {a.waive_reason}
+                          </p>
+                        )}
+                      </div>
+                    ),
+                  },
+                  ...(canWaive
+                    ? [
+                        {
+                          key: 'actions',
+                          label: t('actions'),
+                          value: () => '',
+                          render: (a: PayrollAdjustment) =>
+                            a.type === 'deduction' && !a.waived ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setWaiveTarget(a);
+                                  setWaiveReason('');
+                                }}
+                              >
+                                <ShieldOff className="size-3.5" />
+                                {t('waive')}
+                              </Button>
+                            ) : a.waived ? (
+                              <StatusTag status="waived" label={t('waived')} />
+                            ) : null,
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </Card>
+          )}
+
+          {/* SETTINGS TAB */}
+          {tab === 'settings' && canSetMoney && (
+            <Card className="max-w-xl">
+              <form onSubmit={handleSaveSettings} className="space-y-4">
+                <Field label={`${t('referralDefault')} (${t('birr')})`}>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={settingsForm.referral_default}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, referral_default: Number(e.target.value) })
+                    }
+                  />
+                </Field>
+                <Field label={`${t('supervisorPenalty')} (${t('birr')})`}>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={settingsForm.supervisor_penalty}
+                    onChange={(e) =>
+                      setSettingsForm({
+                        ...settingsForm,
+                        supervisor_penalty: Number(e.target.value),
+                      })
+                    }
+                  />
+                </Field>
+
+                <div className="border-t border-border pt-4">
+                  <p className="mb-3 text-xs font-semibold text-muted-foreground">
+                    {t('referralByRole')}
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {(['operator', 'media_officer', 'supervisor', 'admin'] as Role[]).map((r) => (
+                      <Field key={r} label={`${roleLabel(r)} (${t('birr')})`}>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={settingsForm?.referral_by_role?.[r] ?? ''}
+                          placeholder={String(settingsForm?.referral_default ?? 150)}
+                          onChange={(e) => {
+                            const next = { ...(settingsForm?.referral_by_role ?? {}) };
+                            if (e.target.value === '') delete next[r];
+                            else next[r] = Number(e.target.value);
+                            setSettingsForm({ ...settingsForm, referral_by_role: next });
+                          }}
+                        />
+                      </Field>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-2">
+                  <Button type="submit" disabled={busy}>
+                    {t('save')}
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
+
+          {/* MY SLIPS TAB */}
+          {tab === 'mySlips' && (
+            <Card>
+              {data.runs.every((r) => r.lines.length === 0) ? (
+                <EmptyState />
+              ) : (
+                <DataTable
+                  rows={data.runs.flatMap((r) =>
+                    r.lines.map((l) => ({ run: r, line: l }))
+                  )}
+                  cols={[
+                    { key: 'month', label: t('selectMonth'), value: (x) => x.run.month },
+                    {
+                      key: 'base',
+                      label: `${t('base')} (${t('birr')})`,
+                      numeric: true,
+                      value: (x) => x.line.base,
+                      render: (x) => x.line.base.toLocaleString(),
+                    },
+                    {
+                      key: 'bonuses',
+                      label: `${t('bonuses')} (${t('birr')})`,
+                      numeric: true,
+                      value: (x) => x.line.bonuses,
+                      render: (x) => x.line.bonuses.toLocaleString(),
+                    },
+                    {
+                      key: 'deductions',
+                      label: `${t('deductions')} (${t('birr')})`,
+                      numeric: true,
+                      value: (x) => x.line.deductions,
+                      render: (x) => x.line.deductions.toLocaleString(),
+                    },
+                    {
+                      key: 'net',
+                      label: `${t('net')} (${t('birr')})`,
+                      numeric: true,
+                      value: (x) => x.line.net,
+                      render: (x) => <strong>{x.line.net.toLocaleString()}</strong>,
+                    },
+                    {
+                      key: 'paid',
+                      label: t('status'),
+                      value: (x) => (x.line.paid ? t('paid') : t('unpaid')),
+                      render: (x) => <StatusTag status={x.line.paid ? 'paid' : 'unpaid'} />,
+                    },
+                    {
+                      key: 'slip',
+                      label: t('slip'),
+                      value: () => '',
+                      render: (x) => (
+                        <Button size="sm" variant="ghost" onClick={() => setSlipDetail(x)}>
+                          <Eye className="size-3.5" />
+                          {t('slip')}
+                        </Button>
+                      ),
+                    },
+                  ]}
+                />
+              )}
+            </Card>
+          )}
+        </>
+      )}
+
+      {/* Set Salary Modal */}
+      <Modal open={salaryModal} onClose={() => setSalaryModal(false)} title={t('setSalary')}>
+        <form onSubmit={handleSaveSalary} className="space-y-4">
+          <Field label={t('staffMember')}>
+            <Select
+              required
+              value={salaryForm.user_id}
+              onChange={(e) => setSalaryForm({ ...salaryForm, user_id: e.target.value })}
+            >
+              {(data?.staffUsers ?? []).map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={`${t('monthlySalary')} (${t('birr')})`}>
+            <Input
+              type="number"
+              min={0}
+              required
+              value={salaryForm.monthly_salary}
+              onChange={(e) => setSalaryForm({ ...salaryForm, monthly_salary: e.target.value })}
+            />
+          </Field>
+          <Field label={t('effectiveFrom')}>
+            <Input
+              type="date"
+              required
+              value={salaryForm.effective_from}
+              onChange={(e) => setSalaryForm({ ...salaryForm, effective_from: e.target.value })}
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setSalaryModal(false)}>
+              {t('cancel')}
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {t('save')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add Adjustment Modal */}
+      <Modal open={adjModal} onClose={() => setAdjModal(false)} title={t('addAdjustment')}>
+        <form onSubmit={handleSaveAdjustment} className="space-y-4">
+          <Field label={t('staffMember')}>
+            <Select
+              required
+              value={adjForm.user_id}
+              onChange={(e) => setAdjForm({ ...adjForm, user_id: e.target.value })}
+            >
+              {(data?.staffUsers ?? []).map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label={t('selectMonth')}>
+              <Input
+                type="month"
+                required
+                value={adjForm.month}
+                onChange={(e) => setAdjForm({ ...adjForm, month: e.target.value })}
+              />
+            </Field>
+            <Field label={t('type')}>
+              <Select
+                value={adjForm.type}
+                onChange={(e) =>
+                  setAdjForm({ ...adjForm, type: e.target.value as 'bonus' | 'deduction' })
+                }
+              >
+                <option value="bonus">{t('bonus')}</option>
+                <option value="deduction">{t('deduction')}</option>
+              </Select>
+            </Field>
+          </div>
+          <Field label={`${t('amount')} (${t('birr')})`}>
+            <Input
+              type="number"
+              min={1}
+              required
+              value={adjForm.amount}
+              onChange={(e) => setAdjForm({ ...adjForm, amount: e.target.value })}
+            />
+          </Field>
+          <Field label={t('reason')}>
+            <Textarea
+              rows={2}
+              required
+              value={adjForm.reason}
+              onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })}
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setAdjModal(false)}>
+              {t('cancel')}
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {t('save')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Waive Penalty Modal */}
+      <Modal
+        open={Boolean(waiveTarget)}
+        onClose={() => setWaiveTarget(null)}
+        title={t('waive')}
+      >
+        <form onSubmit={handleWaive} className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {waiveTarget && `${nameOf(waiveTarget.user_id)} · ${waiveTarget.amount} ${t('birr')} — ${waiveTarget.reason}`}
+          </p>
+          <Field label={t('waiveReason')}>
+            <Textarea
+              rows={3}
+              required
+              value={waiveReason}
+              onChange={(e) => setWaiveReason(e.target.value)}
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setWaiveTarget(null)}>
+              {t('cancel')}
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {t('waive')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Pay Slip Modal */}
+      <Modal
+        open={Boolean(slipDetail)}
+        onClose={() => setSlipDetail(null)}
+        title={`${t('slip')} — ${slipDetail?.run.month ?? ''}`}
+      >
+        {slipDetail && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div>
+                <p className="font-semibold text-foreground">{nameOf(slipDetail.line.user_id)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t('selectMonth')}: {slipDetail.run.month}
+                </p>
+              </div>
+              <StatusTag status={slipDetail.line.paid ? 'paid' : 'unpaid'} />
+            </div>
+
+            <div className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('base')}</span>
+                <span className="font-mono tabular-nums">
+                  {slipDetail.line.base.toLocaleString()} {t('birr')}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('bonuses')}</span>
+                <span className="font-mono tabular-nums text-success">
+                  +{slipDetail.line.bonuses.toLocaleString()} {t('birr')}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('deductions')}</span>
+                <span className="font-mono tabular-nums text-destructive">
+                  -{slipDetail.line.deductions.toLocaleString()} {t('birr')}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-border pt-2 text-base font-semibold">
+                <span>{t('net')}</span>
+                <span className="font-mono tabular-nums">
+                  {slipDetail.line.net.toLocaleString()} {t('birr')}
+                </span>
+              </div>
+            </div>
+
+            {slipDetail.line.paid_at && (
+              <p className="text-xs text-muted-foreground">
+                {t('paid')}: {formatDate(slipDetail.line.paid_at)}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => window.print()}>
+                <Printer className="size-4" />
+                Print
+              </Button>
+              <Button onClick={() => setSlipDetail(null)}>{t('done')}</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Staff Breakdown Modal */}
+      <Modal
+        open={Boolean(detailStaffId)}
+        onClose={() => setDetailStaffId(null)}
+        title={`${t('staffBreakdown')} — ${detailStaffId ? nameOf(detailStaffId) : ''}`}
+        maxWidth="max-w-xl"
+      >
+        {detailStaffId && data && (() => {
+          const staff = data.staffUsers.find((u) => u.id === detailStaffId);
+          const salaryHist = data.salaries
+            .filter((s) => s.user_id === detailStaffId)
+            .sort((a, b) => (a.effective_from < b.effective_from ? 1 : -1));
+          const monthAdjs = data.adjustments.filter(
+            (a) => a.user_id === detailStaffId && a.month === selectedMonth
+          );
+          const base = currentSalaryOf(detailStaffId);
+          const bonusSum = monthAdjs
+            .filter((a) => a.type === 'bonus' && !a.waived)
+            .reduce((sum, a) => sum + a.amount, 0);
+          const deductSum = monthAdjs
+            .filter((a) => a.type === 'deduction' && !a.waived)
+            .reduce((sum, a) => sum + a.amount, 0);
+
+          return (
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+                <div>
+                  <h3 className="text-lg font-semibold text-foreground">
+                    {staff?.full_name ?? nameOf(detailStaffId)}
+                  </h3>
+                  {staff && (
+                    <p className="text-xs text-muted-foreground">
+                      {staff.roles.map((r) => roleLabel(r)).join(' · ')}
+                      {staff.phone ? ` · ${staff.phone}` : ''}
+                    </p>
+                  )}
+                </div>
+                <div className="text-right">
+                  <p className="text-xs text-muted-foreground">{selectedMonth}</p>
+                  <p className="font-mono text-base font-bold text-foreground tabular-nums">
+                    {(base + bonusSum - deductSum).toLocaleString()} {t('birr')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3 text-sm">
+                <div className="rounded-lg bg-muted/40 p-3">
+                  <p className="text-xs text-muted-foreground">{t('base')}</p>
+                  <p className="font-mono font-semibold tabular-nums">
+                    {base.toLocaleString()} {t('birr')}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-muted/40 p-3">
+                  <p className="text-xs text-muted-foreground">{t('bonuses')}</p>
+                  <p className="font-mono font-semibold text-success tabular-nums">
+                    +{bonusSum.toLocaleString()} {t('birr')}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-muted/40 p-3">
+                  <p className="text-xs text-muted-foreground">{t('deductions')}</p>
+                  <p className="font-mono font-semibold text-destructive tabular-nums">
+                    -{deductSum.toLocaleString()} {t('birr')}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                  {t('adjustments')} ({selectedMonth})
+                </p>
+                {monthAdjs.length === 0 ? (
+                  <EmptyState />
+                ) : (
+                  <div className="max-h-48 overflow-y-auto rounded-lg border border-border divide-y divide-border">
+                    {monthAdjs.map((a) => (
+                      <div key={a.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                        <div>
+                          <p className={cn('font-medium text-foreground', a.waived && 'line-through opacity-50')}>
+                            {a.reason}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {t(a.source)} {a.waived ? `· ${t('waived')}` : ''}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            'font-mono font-semibold tabular-nums',
+                            a.waived && 'line-through opacity-50',
+                            a.type === 'bonus' ? 'text-success' : 'text-destructive'
+                          )}
+                        >
+                          {a.type === 'bonus' ? '+' : '-'}
+                          {a.amount.toLocaleString()} {t('birr')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {salaryHist.length > 0 && (
+                <div>
+                  <p className="mb-2 text-xs font-semibold text-muted-foreground">{t('salaryHistory')}</p>
+                  <div className="max-h-36 overflow-y-auto rounded-lg border border-border divide-y divide-border text-xs">
+                    {salaryHist.map((s) => (
+                      <div key={s.id} className="flex items-center justify-between px-3 py-2">
+                        <span className="font-mono text-muted-foreground">{s.effective_from}</span>
+                        <span className="font-mono font-semibold text-foreground tabular-nums">
+                          {s.monthly_salary.toLocaleString()} {t('birr')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <Button onClick={() => setDetailStaffId(null)}>{t('close')}</Button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+    </div>
+  );
+}

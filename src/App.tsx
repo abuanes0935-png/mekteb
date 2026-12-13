@@ -1,5 +1,6 @@
 import React, { Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { AdhkarReminderScheduler } from './components/AdhkarReminderScheduler.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { OfflineIndicator } from './components/PWAControls.tsx';
 import { QuranStudyScheduler } from './components/QuranStudyScheduler.tsx';
@@ -30,6 +31,7 @@ const MeetingsPage = React.lazy(() => import('./pages/MeetingsPage.tsx').then((m
 const MyExamsPage = React.lazy(() => import('./pages/MyExamsPage.tsx').then((m) => ({ default: m.MyExamsPage })));
 const NotificationsPage = React.lazy(() => import('./pages/NotificationsPage.tsx').then((m) => ({ default: m.NotificationsPage })));
 const PayrollPage = React.lazy(() => import('./pages/PayrollPage.tsx').then((m) => ({ default: m.PayrollPage })));
+const PublicAdhkarPage = React.lazy(() => import('./pages/PublicAdhkarPage.tsx').then((m) => ({ default: m.PublicAdhkarPage })));
 const PublicLiveWatchPage = React.lazy(() => import('./pages/PublicLiveWatchPage.tsx').then((m) => ({ default: m.PublicLiveWatchPage })));
 const PublicNooraniyaPage = React.lazy(() => import('./pages/PublicNooraniyaPage.tsx').then((m) => ({ default: m.PublicNooraniyaPage })));
 const PublicQuranPage = React.lazy(() => import('./pages/PublicQuranPage.tsx').then((m) => ({ default: m.PublicQuranPage })));
@@ -79,12 +81,14 @@ export default function App() {
           <FirebaseProvider>
             <BrowserRouter>
               <QuranStudyScheduler />
+              <AdhkarReminderScheduler />
               <Suspense fallback={<RouteFallback />}>
                 <Routes>
                   <Route path="/" element={<HomePage />} />
                   <Route path="/live" element={<PublicLiveWatchPage />} />
                   <Route path="/quran" element={<PublicQuranPage />} />
                   <Route path="/nooraniya" element={<PublicNooraniyaPage />} />
+                  <Route path="/adhkar" element={<PublicAdhkarPage />} />
                   <Route path="/kitab" element={<PublicSafinatPage />} />
                   <Route path="/embed/live" element={<EmbedLivePage />} />
                   <Route path="/embed/register" element={<EmbedRegisterPage />} />
@@ -315,6 +319,14 @@ export default function App() {
                       element={
                         <Guard tab="nooraniyaStudy">
                           <PublicNooraniyaPage embedded />
+                        </Guard>
+                      }
+                    />
+                    <Route
+                      path="adhkar"
+                      element={
+                        <Guard tab="adhkarStudy">
+                          <PublicAdhkarPage embedded />
                         </Guard>
                       }
                     />

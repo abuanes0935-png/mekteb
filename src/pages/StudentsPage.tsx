@@ -30,7 +30,7 @@ import {
   Textarea,
   cn,
 } from '../components/ui.tsx';
-import { apiFetch, formatDate, useAppData, useToast } from '../lib/api.tsx';
+import { apiFetch, formatDate, getClientLocalClock, useAppData, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { buildPublicPortalUrl } from '../shared/publicUrl.ts';
 import { isValidRole, perms } from '../shared/roles.ts';
@@ -81,7 +81,8 @@ export function StudentsPage() {
 
   const activeRole = isValidRole(role) ? role : 'supervisor';
   const canEdit = perms.registerStudents(activeRole);
-  const canEditFields = canEdit || activeRole === 'supervisor';
+  const canAssignSchedule = perms.assignStudentSchedules(activeRole);
+  const canEditFields = canEdit || activeRole === 'supervisor' || activeRole === 'operator';
   const canAddLead = perms.addStudentLead(activeRole);
   const canApprove = perms.approveStudentRegistration(activeRole);
   const canMarkLeft = perms.markStudentLeft(activeRole);
@@ -123,6 +124,14 @@ export function StudentsPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Student | null>(null);
+  const [selectedSlotId, setSelectedSlotId] = useState('');
+  const [scheduleTarget, setScheduleTarget] = useState<Student | null>(null);
+  const [scheduleForm, setScheduleForm] = useState({
+    slot_id: '',
+    preferred_start_time: '',
+    preferred_end_time: '',
+    preferred_time_note: '',
+  });
   const [form, setForm] = useState({
     full_name: '',
     phone: '',
@@ -185,8 +194,13 @@ export function StudentsPage() {
     return slots.map((sl) => `${sl.start_time}–${sl.end_time}`).join(', ');
   };
 
+  const activeUstazSlots = (appData?.ustazSlots ?? []).filter(
+    (sl) => sl.is_active && activeUstazes.some((u) => u.id === sl.ustaz_id)
+  );
+
   function openNew() {
     setEditing(null);
+    setSelectedSlotId('');
     setForm({
       full_name: '',
       phone: '',
@@ -209,6 +223,7 @@ export function StudentsPage() {
 
   function openEdit(st: Student) {
     setEditing(st);
+    setSelectedSlotId('');
     setForm({
       full_name: st.full_name,
       phone: st.phone,
@@ -228,6 +243,71 @@ export function StudentsPage() {
       preferred_time_note: st.preferred_time_note ?? '',
     });
     setModalOpen(true);
+  }
+
+  function openScheduleModal(st: Student) {
+    setScheduleTarget(st);
+    const matchingSlot =
+      activeUstazSlots.find(
+        (sl) =>
+          sl.ustaz_id === st.ustaz_id &&
+          sl.start_time === st.preferred_start_time
+      ) ??
+      activeUstazSlots.find((sl) => sl.ustaz_id === st.ustaz_id) ??
+      null;
+    setScheduleForm({
+      slot_id: matchingSlot?.id ?? '',
+      preferred_start_time: st.preferred_start_time ?? matchingSlot?.start_time ?? '',
+      preferred_end_time: st.preferred_end_time ?? matchingSlot?.end_time ?? '',
+      preferred_time_note: st.preferred_time_note ?? '',
+    });
+  }
+
+  async function handleSaveQuickSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!scheduleTarget) return;
+    setBusy(true);
+    try {
+      const { localTime, localDate } = getClientLocalClock();
+      const res = await apiFetch<{ pendingSaved?: boolean }>(
+        '/api/meetings/auto-assign',
+        {
+          method: 'POST',
+          role: activeRole,
+          body: JSON.stringify({
+            student_id: scheduleTarget.id,
+            ...(scheduleForm.slot_id ? { slot_id: scheduleForm.slot_id } : {}),
+            preferred_start_time: scheduleForm.preferred_start_time || undefined,
+            preferred_end_time: scheduleForm.preferred_end_time || undefined,
+            preferred_time_note: scheduleForm.preferred_time_note || undefined,
+            localTime,
+            localDate,
+          }),
+        }
+      );
+      const timeText = `${scheduleForm.preferred_start_time || '—'}${
+        scheduleForm.preferred_end_time ? `–${scheduleForm.preferred_end_time}` : ''
+      }`;
+      toast.success(
+        res.pendingSaved
+          ? t('pendingStudentTimeSavedNotice', {
+              student: scheduleTarget.full_name,
+              time: timeText,
+            })
+          : t('studentScheduleSavedNotice', {
+              student: scheduleTarget.full_name,
+              time: timeText,
+            })
+      );
+      setScheduleTarget(null);
+      await load();
+      await refresh();
+    } catch (err) {
+      const code = err instanceof Error ? err.message : String(err);
+      toast.error(code === 'USTAZ_REQUIRES_FINANCE_APPROVAL' ? t('ustazRequiresFinanceApproval') : code);
+    } finally {
+      setBusy(false);
+    }
   }
 
   function openReplyModal(st: Student) {
@@ -307,6 +387,22 @@ export function StudentsPage() {
           role: activeRole,
           body: JSON.stringify(payload),
         });
+        if (selectedSlotId && editing.status === 'approved') {
+          const { localTime, localDate } = getClientLocalClock();
+          await apiFetch('/api/meetings/auto-assign', {
+            method: 'POST',
+            role: activeRole,
+            body: JSON.stringify({
+              student_id: editing.id,
+              slot_id: selectedSlotId,
+              preferred_start_time: form.preferred_start_time || undefined,
+              preferred_end_time: form.preferred_end_time || undefined,
+              preferred_time_note: form.preferred_time_note || undefined,
+              localTime,
+              localDate,
+            }),
+          }).catch(() => {});
+        }
         toast.success(t('updated'));
       } else {
         await apiFetch('/api/students', {
@@ -698,7 +794,7 @@ export function StudentsPage() {
                 value: (s) => s.status,
                 render: (s) => <StatusTag status={s.status} />,
               },
-              ...(canEditFields || canApprove || canMarkLeft || canDelete || canReplyWebsite
+              ...(canEditFields || canAssignSchedule || canApprove || canMarkLeft || canDelete || canReplyWebsite
                 ? [
                     {
                       key: 'actions',
@@ -706,6 +802,17 @@ export function StudentsPage() {
                       value: () => '',
                       render: (s: Student) => (
                         <div className="flex flex-wrap items-center gap-1">
+                          {canAssignSchedule && s.status !== 'left' && s.status !== 'cancelled' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              title={t('fillStudentScheduleBtn')}
+                              onClick={() => openScheduleModal(s)}
+                            >
+                              <Clock className="size-3.5 text-primary" />
+                              {t('fillStudentScheduleBtn')}
+                            </Button>
+                          )}
                           {canReplyWebsite && s.source === 'website' && (
                             <Button
                               size="sm"
@@ -879,19 +986,67 @@ export function StudentsPage() {
               <Clock className="size-3.5 text-primary" />
               <span>{t('preferredTimeLabel')}</span>
             </div>
+            {activeUstazSlots.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  {t('pickFromUstazHours')}:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeUstazSlots.map((sl) => {
+                    const selected =
+                      selectedSlotId === sl.id ||
+                      (form.preferred_start_time === sl.start_time &&
+                        form.preferred_end_time === sl.end_time &&
+                        (!canAssignUstazInForm || form.ustaz_id === sl.ustaz_id));
+                    return (
+                      <button
+                        key={sl.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSlotId(sl.id);
+                          setForm((prev) => ({
+                            ...prev,
+                            preferred_start_time: sl.start_time,
+                            preferred_end_time: sl.end_time,
+                            ...(canAssignUstazInForm ? { ustaz_id: sl.ustaz_id } : {}),
+                          }));
+                        }}
+                        className={cn(
+                          'rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                          selected
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-card text-foreground hover:border-primary/50'
+                        )}
+                      >
+                        <span className="font-mono font-semibold">
+                          {sl.start_time}–{sl.end_time}
+                        </span>{' '}
+                        · {nameOf(sl.ustaz_id)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label={t('preferredStartTime')}>
                 <Input
                   type="time"
                   value={form.preferred_start_time}
-                  onChange={(e) => setForm({ ...form, preferred_start_time: e.target.value })}
+                  onChange={(e) => {
+                    setSelectedSlotId('');
+                    setForm({ ...form, preferred_start_time: e.target.value });
+                  }}
                 />
               </Field>
               <Field label={t('preferredEndTime')}>
                 <Input
                   type="time"
                   value={form.preferred_end_time}
-                  onChange={(e) => setForm({ ...form, preferred_end_time: e.target.value })}
+                  onChange={(e) => {
+                    setSelectedSlotId('');
+                    setForm({ ...form, preferred_end_time: e.target.value });
+                  }}
                 />
               </Field>
             </div>
@@ -1439,13 +1594,115 @@ export function StudentsPage() {
               </label>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setReplyTarget(null)}>
                 {t('cancel')}
               </Button>
               <Button type="submit" disabled={busy}>
                 <Check className="size-4" />
                 {t('save')}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(scheduleTarget)}
+        onClose={() => setScheduleTarget(null)}
+        title={`${t('fillStudentScheduleBtn')} — ${scheduleTarget?.full_name ?? ''}`}
+        maxWidth="max-w-lg"
+      >
+        {scheduleTarget && (
+          <form onSubmit={handleSaveQuickSchedule} className="space-y-4">
+            <div className="rounded-xl border border-border bg-muted/30 p-3 text-xs space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">{scheduleTarget.full_name}</span>
+                <StatusTag status={scheduleTarget.status} />
+              </div>
+              {scheduleTarget.status === 'pending' && (
+                <p className="text-amber-700 dark:text-amber-300 font-medium">
+                  {t('assignAfterFinanceNote')}
+                </p>
+              )}
+            </div>
+
+            {activeUstazSlots.length > 0 ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-foreground">{t('selectOpenUstazSlot')}:</p>
+                <div className="flex flex-wrap gap-2">
+                  {activeUstazSlots.map((sl) => {
+                    const selected = scheduleForm.slot_id === sl.id;
+                    return (
+                      <button
+                        key={sl.id}
+                        type="button"
+                        onClick={() =>
+                          setScheduleForm((prev) => ({
+                            ...prev,
+                            slot_id: sl.id,
+                            preferred_start_time: sl.start_time,
+                            preferred_end_time: sl.end_time,
+                          }))
+                        }
+                        className={cn(
+                          'rounded-lg border px-3 py-1.5 text-xs transition-colors',
+                          selected
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-card text-foreground hover:border-primary/50'
+                        )}
+                      >
+                        <span className="font-mono font-semibold">
+                          {sl.start_time}–{sl.end_time}
+                        </span>{' '}
+                        · {nameOf(sl.ustaz_id)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">{t('noOpenUstazSlotsRegistrarHint')}</p>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label={t('preferredStartTime')}>
+                <Input
+                  type="time"
+                  value={scheduleForm.preferred_start_time}
+                  onChange={(e) =>
+                    setScheduleForm({ ...scheduleForm, preferred_start_time: e.target.value })
+                  }
+                />
+              </Field>
+              <Field label={t('preferredEndTime')}>
+                <Input
+                  type="time"
+                  value={scheduleForm.preferred_end_time}
+                  onChange={(e) =>
+                    setScheduleForm({ ...scheduleForm, preferred_end_time: e.target.value })
+                  }
+                />
+              </Field>
+            </div>
+
+            <Field label={t('preferredTimeNote')}>
+              <Input
+                value={scheduleForm.preferred_time_note}
+                onChange={(e) =>
+                  setScheduleForm({ ...scheduleForm, preferred_time_note: e.target.value })
+                }
+                placeholder={t('preferredTimeNotePlaceholder')}
+              />
+            </Field>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setScheduleTarget(null)}>
+                {t('cancel')}
+              </Button>
+              <Button type="submit" disabled={busy}>
+                <Check className="size-4" />
+                {t('assignSlotToStudentBtn')}
               </Button>
             </div>
           </form>

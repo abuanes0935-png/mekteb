@@ -27,8 +27,6 @@ export function PublicRegisterForm({
   const [enrollmentType, setEnrollmentType] = useState<'trial' | 'regular'>('trial');
   const [courseId, setCourseId] = useState(courses[0]?.id ?? '');
   const [paidMonths, setPaidMonths] = useState('1');
-  const [preferredStart, setPreferredStart] = useState('');
-  const [preferredEnd, setPreferredEnd] = useState('');
   const [preferredNote, setPreferredNote] = useState('');
   const [remainingLessons, setRemainingLessons] = useState('');
   const [busy, setBusy] = useState(false);
@@ -83,8 +81,6 @@ export function PublicRegisterForm({
           enrollment_type: enrollmentType,
           course_id: courseId || undefined,
           paid_months: enrollmentType === 'trial' ? 0 : parsedMonths,
-          preferred_start_time: preferredStart || undefined,
-          preferred_end_time: preferredEnd || undefined,
           preferred_time_note: preferredNote.trim() || undefined,
           remaining_lessons: remainingLessons.trim() || undefined,
         }),
@@ -267,27 +263,11 @@ export function PublicRegisterForm({
         </span>
       </div>
 
-      <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-3">
+      <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2.5">
         <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Clock className="size-3.5 text-primary" />
-          {t('preferredTimeLabel')}
+          {t('studentScheduleManagedByRegistrar')}
         </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('preferredStartTime')}>
-            <Input
-              type="time"
-              value={preferredStart}
-              onChange={(e) => setPreferredStart(e.target.value)}
-            />
-          </Field>
-          <Field label={t('preferredEndTime')}>
-            <Input
-              type="time"
-              value={preferredEnd}
-              onChange={(e) => setPreferredEnd(e.target.value)}
-            />
-          </Field>
-        </div>
         <Field label={t('preferredTimeNote')}>
           <Input
             value={preferredNote}

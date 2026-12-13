@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, CheckCircle2, Clock, ExternalLink, Pencil, Plus, Radio, RefreshCw, Send, Trash2, Users, Video } from 'lucide-react';
+import { CalendarClock, CheckCircle2, Clock, ExternalLink, Pencil, Plus, Radio, Send, Trash2, Users, Video } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Button,
@@ -56,6 +56,24 @@ interface StudentProfileSummary {
   preferred_end_time: string | null;
 }
 
+interface SchedulableStudent {
+  id: string;
+  user_id: string | null;
+  full_name: string;
+  phone: string;
+  status: 'pending' | 'approved' | 'left' | 'cancelled';
+  group_id: string | null;
+  group_name: string | null;
+  ustaz_id: string | null;
+  ustaz_name: string | null;
+  preferred_start_time: string | null;
+  preferred_end_time: string | null;
+  preferred_time_note: string | null;
+  assigned_slot_id: string | null;
+  assigned_time: string | null;
+  assigned_slot_label: string | null;
+}
+
 interface ScheduleResponse {
   serverTime: string;
   serverDate: string;
@@ -66,6 +84,16 @@ interface ScheduleResponse {
   openSlots: EnrichedSlot[];
   manageSlots: EnrichedSlot[];
   assignments: EnrichedAssignment[];
+  studentsForScheduling?: SchedulableStudent[];
+}
+
+function addMinutesHHMM(timeStr: string, addMins: number): string {
+  const m = /^(\d{2}):(\d{2})$/.exec(timeStr);
+  if (!m) return timeStr;
+  const total = (Number(m[1]) * 60 + Number(m[2]) + addMins) % 1440;
+  const hh = String(Math.floor(total / 60)).padStart(2, '0');
+  const mm = String(total % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
 }
 
 export function MeetingsPage() {
@@ -77,12 +105,21 @@ export function MeetingsPage() {
 
   const activeRole = isValidRole(role) ? role : 'student';
   const canManage = perms.manageUstazSlots(activeRole);
+  const canAssignStudents = perms.assignStudentSchedules(activeRole);
   const canEditLiveStream = perms.manageLiveStream(activeRole);
   const isStaffManager = canManage && activeRole !== 'ustaz';
 
   const [schedule, setSchedule] = useState<ScheduleResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+
+  const [assignForm, setAssignForm] = useState({
+    student_id: '',
+    slot_id: '',
+    preferred_start_time: '',
+    preferred_end_time: '',
+    preferred_time_note: '',
+  });
 
   const [slotModal, setSlotModal] = useState(false);
   const [editingSlot, setEditingSlot] = useState<EnrichedSlot | null>(null);
@@ -134,36 +171,99 @@ export function MeetingsPage() {
   }, [load]);
 
   const ustazes = (appData?.people ?? []).filter((p) => p.roles.includes('ustaz') && p.is_active);
+  const schedulableStudents = schedule?.studentsForScheduling ?? [];
 
-  async function handleChooseSlot(slotId?: string) {
+  useEffect(() => {
+    if (!canAssignStudents || schedulableStudents.length === 0) return;
+    setAssignForm((prev) => {
+      if (prev.student_id && schedulableStudents.some((s) => s.id === prev.student_id)) {
+        return prev;
+      }
+      const nextStudent =
+        schedulableStudents.find((s) => !s.assigned_slot_id && !s.preferred_start_time) ??
+        schedulableStudents[0];
+      return {
+        student_id: nextStudent.id,
+        slot_id: nextStudent.assigned_slot_id ?? '',
+        preferred_start_time: nextStudent.preferred_start_time ?? '',
+        preferred_end_time: nextStudent.preferred_end_time ?? '',
+        preferred_time_note: nextStudent.preferred_time_note ?? '',
+      };
+    });
+  }, [canAssignStudents, schedulableStudents]);
+
+  function handleSelectStudentForSchedule(studentId: string) {
+    const st = schedulableStudents.find((s) => s.id === studentId);
+    setAssignForm({
+      student_id: studentId,
+      slot_id: st?.assigned_slot_id ?? '',
+      preferred_start_time: st?.preferred_start_time ?? '',
+      preferred_end_time: st?.preferred_end_time ?? '',
+      preferred_time_note: st?.preferred_time_note ?? '',
+    });
+  }
+
+  function handleSelectOpenSlotForStudent(slotId: string) {
+    const slot = (schedule?.openSlots ?? []).find((s) => s.id === slotId);
+    setAssignForm((prev) => ({
+      ...prev,
+      slot_id: slotId,
+      preferred_start_time: slot ? slot.start_time : prev.preferred_start_time,
+      preferred_end_time: slot ? slot.end_time : prev.preferred_end_time,
+    }));
+  }
+
+  async function handleRegistrarAssignStudent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!assignForm.student_id) return;
     setBusy(true);
     try {
       const { localTime, localDate } = getClientLocalClock();
-      const res = await apiFetch<{ assignment: EnrichedAssignment; linkJustDispatched: boolean }>(
-        '/api/meetings/auto-assign',
-        {
-          method: 'POST',
-          role: activeRole,
-          body: JSON.stringify({
-            ...(slotId ? { slot_id: slotId } : {}),
-            localTime,
-            localDate,
-          }),
-        }
-      );
-      if (firebaseUser) {
+      const targetStudent = schedulableStudents.find((s) => s.id === assignForm.student_id);
+      const res = await apiFetch<{
+        ok?: boolean;
+        pendingSaved?: boolean;
+        assignment: EnrichedAssignment | null;
+        linkJustDispatched: boolean;
+      }>('/api/meetings/auto-assign', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({
+          student_id: assignForm.student_id,
+          ...(assignForm.slot_id ? { slot_id: assignForm.slot_id } : {}),
+          preferred_start_time: assignForm.preferred_start_time || undefined,
+          preferred_end_time: assignForm.preferred_end_time || undefined,
+          preferred_time_note: assignForm.preferred_time_note || undefined,
+          localTime,
+          localDate,
+        }),
+      });
+      if (firebaseUser && res.assignment) {
         syncMeetingAssignmentToCloud(res.assignment, res.assignment.ustaz_name).catch(() => {});
       }
-      toast.success(
-        t('autoAssignedNotice', {
-          ustaz: res.assignment.ustaz_name,
-          time: `${res.assignment.scheduled_time}–${res.assignment.end_time}`,
-        })
-      );
+      const timeSummary = res.assignment
+        ? `${res.assignment.scheduled_time}–${res.assignment.end_time}`
+        : `${assignForm.preferred_start_time || '—'}${assignForm.preferred_end_time ? `–${assignForm.preferred_end_time}` : ''}`;
+      if (res.pendingSaved) {
+        toast.success(
+          t('pendingStudentTimeSavedNotice', {
+            student: targetStudent?.full_name || '',
+            time: timeSummary,
+          })
+        );
+      } else {
+        toast.success(
+          t('studentScheduleSavedNotice', {
+            student: res.assignment?.student_name || targetStudent?.full_name || '',
+            time: timeSummary,
+          })
+        );
+      }
       await load();
       await refreshApp();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      const code = err instanceof Error ? err.message : String(err);
+      toast.error(code === 'USTAZ_REQUIRES_FINANCE_APPROVAL' ? t('ustazRequiresFinanceApproval') : code);
     } finally {
       setBusy(false);
     }
@@ -311,6 +411,10 @@ export function MeetingsPage() {
   const openSlots = schedule?.openSlots ?? [];
   const manageSlots = schedule?.manageSlots ?? [];
   const allAssignments = schedule?.assignments ?? [];
+  const unassignedCount = schedulableStudents.filter(
+    (s) => !s.assigned_slot_id && !s.preferred_start_time
+  ).length;
+  const selectedStudentObj = schedulableStudents.find((s) => s.id === assignForm.student_id) ?? null;
 
   return (
     <div className="space-y-8">
@@ -321,12 +425,7 @@ export function MeetingsPage() {
           canManage ? (
             <Button onClick={openNewSlot}>
               <Plus className="size-4" />
-              {t('addOpenSlot')}
-            </Button>
-          ) : activeRole === 'student' ? (
-            <Button variant="outline" disabled={busy} onClick={() => handleChooseSlot()}>
-              <RefreshCw className="size-4" />
-              {t('autoMatchBestSlot')}
+              {activeRole === 'ustaz' ? t('fillMyAvailableHours') : t('addOpenSlot')}
             </Button>
           ) : undefined
         }
@@ -341,7 +440,7 @@ export function MeetingsPage() {
             </div>
             <Button size="sm" onClick={openNewSlot}>
               <Plus className="size-4" />
-              {t('addOpenSlot')}
+              {t('fillMyAvailableHours')}
             </Button>
           </div>
         </Card>
@@ -515,73 +614,175 @@ export function MeetingsPage() {
             )}
           </Card>
 
-          <div>
-            <h2 className="mb-3 text-lg font-semibold text-foreground">
-              {t('openUstazSlots')}
-            </h2>
-            {openSlots.length === 0 ? (
-              <Card>
-                <EmptyState message={t('noFreeSlotsYet')} />
-              </Card>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {openSlots.map((slot) => {
-                  const isMine = assignment?.slot_id === slot.id;
-                  return (
-                    <Card
-                      key={slot.id}
-                      className={isMine ? 'border-primary/50 bg-primary/5' : ''}
-                    >
-                      <div className="flex h-full flex-col justify-between gap-4">
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-sm font-bold text-primary">
-                              {slot.start_time} – {slot.end_time}
-                            </span>
-                            <span className="rounded bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">
-                              {t('seatsAvailable', {
-                                free: slot.free_seats,
-                                max: slot.max_students,
-                              })}
-                            </span>
-                          </div>
-                          <h3 className="text-base font-semibold text-foreground">
-                            {slot.ustaz_name}
-                          </h3>
-                          <p className="text-xs text-muted-foreground">{slot.label}</p>
-                        </div>
-
-                        <div className="pt-2">
-                          {isMine ? (
-                            <span className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary/15 px-3 py-2 text-xs font-semibold text-primary">
-                              <CheckCircle2 className="size-3.5" />
-                              {t('currentSlotBadge')}
-                            </span>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="w-full"
-                              disabled={busy}
-                              onClick={() => handleChooseSlot(slot.id)}
-                            >
-                              <CalendarClock className="size-3.5" />
-                              {t('selectThisSlot')}
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </Card>
-                  );
-                })}
+          <Card className="border-border bg-muted/30">
+            <div className="flex items-start gap-3">
+              <CalendarClock className="mt-0.5 size-5 shrink-0 text-primary" />
+              <div className="space-y-1 text-sm">
+                <p className="font-medium text-foreground">
+                  {t('studentScheduleManagedByRegistrar')}
+                </p>
+                {schedule?.studentProfile?.preferred_start_time && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('preferredTimeLabel')}:{' '}
+                    <span className="font-mono font-semibold text-foreground">
+                      {schedule.studentProfile.preferred_start_time}
+                      {schedule.studentProfile.preferred_end_time
+                        ? `–${schedule.studentProfile.preferred_end_time}`
+                        : ''}
+                    </span>
+                  </p>
+                )}
               </div>
-            )}
-          </div>
+            </div>
+          </Card>
         </div>
       ) : (
         <div className="space-y-8">
+          {canAssignStudents && (
+            <Card className="border-primary/35 bg-primary/5">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+                      <CalendarClock className="size-5 text-primary" />
+                      {t('registrarFillStudentScheduleTitle')}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {t('registrarFillStudentScheduleSub')}
+                    </p>
+                  </div>
+                  {unassignedCount > 0 && (
+                    <span className="rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      {t('unassignedStudentsCount', { count: unassignedCount })}
+                    </span>
+                  )}
+                </div>
+
+                {schedulableStudents.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">{t('noData')}</p>
+                ) : (
+                  <form onSubmit={handleRegistrarAssignStudent} className="space-y-4">
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <Field label={t('selectStudentToSchedule')}>
+                        <Select
+                          required
+                          value={assignForm.student_id}
+                          onChange={(e) => handleSelectStudentForSchedule(e.target.value)}
+                        >
+                          {schedulableStudents.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.full_name} ({t(st.status)})
+                              {st.assigned_time
+                                ? ` · ${st.assigned_time}`
+                                : st.preferred_start_time
+                                ? ` · ${st.preferred_start_time}`
+                                : ''}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+
+                      <Field label={t('selectOpenUstazSlot')}>
+                        <Select
+                          value={assignForm.slot_id}
+                          onChange={(e) => handleSelectOpenSlotForStudent(e.target.value)}
+                        >
+                          <option value="">{t('none')}</option>
+                          {openSlots.map((slot) => (
+                            <option key={slot.id} value={slot.id}>
+                              {slot.ustaz_name} · {slot.start_time}–{slot.end_time} ({slot.free_seats}/{slot.max_students})
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                    </div>
+
+                    {openSlots.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-muted-foreground">
+                          {t('pickFromUstazHours')}:
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {openSlots.map((slot) => {
+                            const selected = assignForm.slot_id === slot.id;
+                            return (
+                              <button
+                                key={slot.id}
+                                type="button"
+                                onClick={() => handleSelectOpenSlotForStudent(slot.id)}
+                                className={`rounded-lg border px-3 py-1.5 text-left text-xs transition-colors ${
+                                  selected
+                                    ? 'border-primary bg-primary text-primary-foreground'
+                                    : 'border-border bg-card text-foreground hover:border-primary/50'
+                                }`}
+                              >
+                                <span className="font-mono font-semibold">
+                                  {slot.start_time}–{slot.end_time}
+                                </span>{' '}
+                                · {slot.ustaz_name} ({slot.free_seats}/{slot.max_students})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        {t('noOpenUstazSlotsRegistrarHint')}
+                      </p>
+                    )}
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <Field label={t('preferredStartTime')}>
+                        <Input
+                          type="time"
+                          value={assignForm.preferred_start_time}
+                          onChange={(e) =>
+                            setAssignForm({ ...assignForm, preferred_start_time: e.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label={t('preferredEndTime')}>
+                        <Input
+                          type="time"
+                          value={assignForm.preferred_end_time}
+                          onChange={(e) =>
+                            setAssignForm({ ...assignForm, preferred_end_time: e.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label={t('preferredTimeNote')}>
+                        <Input
+                          value={assignForm.preferred_time_note}
+                          onChange={(e) =>
+                            setAssignForm({ ...assignForm, preferred_time_note: e.target.value })
+                          }
+                          placeholder={t('preferredTimeNotePlaceholder')}
+                        />
+                      </Field>
+                    </div>
+
+                    {selectedStudentObj?.status === 'pending' && (
+                      <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                        {t('assignAfterFinanceNote')}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Button type="submit" disabled={busy || !assignForm.student_id}>
+                        <CheckCircle2 className="size-4" />
+                        {t('assignSlotToStudentBtn')}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </Card>
+          )}
+
           <section className="space-y-3">
-            <h2 className="text-lg font-semibold text-foreground">{t('openUstazSlots')}</h2>
+            <h2 className="text-lg font-semibold text-foreground">
+              {activeRole === 'ustaz' ? t('ustazMyConvenientHours') : t('openUstazSlots')}
+            </h2>
             <Card>
               <DataTable
                 rows={manageSlots}
@@ -773,11 +974,11 @@ export function MeetingsPage() {
           )}
           <Field label={t('slotLabel')}>
             <Input
-              required
               value={slotForm.label}
               onChange={(e) => setSlotForm({ ...slotForm, label: e.target.value })}
               placeholder="Morning Tajwid & Safina"
             />
+            <p className="mt-1 text-[11px] text-muted-foreground">{t('slotDefaultTitleHint')}</p>
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label={t('startTime')}>
@@ -796,6 +997,24 @@ export function MeetingsPage() {
                 onChange={(e) => setSlotForm({ ...slotForm, end_time: e.target.value })}
               />
             </Field>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground">{t('durationLabel')}:</span>
+            {[30, 45, 60, 90].map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                onClick={() =>
+                  setSlotForm((prev) => ({
+                    ...prev,
+                    end_time: addMinutesHHMM(prev.start_time, mins),
+                  }))
+                }
+                className="rounded-md border border-border bg-muted/50 px-2.5 py-1 font-mono text-xs font-medium text-foreground hover:border-primary/50 hover:text-primary"
+              >
+                +{mins}m
+              </button>
+            ))}
           </div>
           <Field label={t('meetingLink')}>
             <Input

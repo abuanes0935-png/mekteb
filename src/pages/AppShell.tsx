@@ -26,6 +26,7 @@ import {
   Radio,
   ShieldCheck,
   Sparkles,
+  Sun,
   UserCheck,
   UserCog,
   Users,
@@ -86,6 +87,7 @@ const NAV_CONFIG: Record<NavTab, { segment: string; icon: LucideIcon; label: str
   studyCertificate: { segment: 'study/certificate', icon: Award, label: 'viewCertificate' },
   quranStudy: { segment: 'quran', icon: BookOpen, label: 'quranStudy' },
   nooraniyaStudy: { segment: 'nooraniya', icon: Palette, label: 'nooraniyaStudy' },
+  adhkarStudy: { segment: 'adhkar', icon: Sun, label: 'adhkarStudy' },
 };
 
 interface DueMeetingInfo extends StudentMeetingAssignment {

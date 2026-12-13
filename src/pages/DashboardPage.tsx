@@ -37,6 +37,7 @@ const TAB_PATH: Record<NavTab, string> = {
   studyCertificate: 'study/certificate',
   quranStudy: 'quran',
   nooraniyaStudy: 'nooraniya',
+  adhkarStudy: 'adhkar',
 };
 
 interface StudentDashSchedule extends StudentMeetingAssignment {
@@ -92,7 +93,13 @@ export function DashboardPage() {
           setServerDate(res.serverDate);
         })
         .catch(() => {});
-    } else if (role === 'supervisor' || role === 'admin' || role === 'finance' || role === 'owner') {
+    } else if (
+      role === 'supervisor' ||
+      role === 'admin' ||
+      role === 'finance' ||
+      role === 'owner' ||
+      role === 'operator'
+    ) {
       apiFetch<{ students: Student[] }>('/api/students', { role })
         .then((res) => setOverviewStudents(Array.isArray(res?.students) ? res.students : []))
         .catch(() => {});
@@ -226,7 +233,7 @@ export function DashboardPage() {
                   to="/app/student/meetings"
                   className="rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs font-medium text-foreground hover:bg-muted"
                 >
-                  {t('openUstazSlots')}
+                  {t('meetings')}
                 </Link>
               </div>
             </div>
@@ -269,7 +276,48 @@ export function DashboardPage() {
         </Card>
       )}
 
-      {(role === 'supervisor' || role === 'admin' || role === 'finance' || role === 'owner') &&
+      {role === 'ustaz' && (
+        <Card className="mt-6 border-primary/35 bg-primary/5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-primary">
+                <Clock className="size-4" />
+                {t('ustazMyConvenientHours')}
+              </p>
+              <p className="text-sm text-foreground">{t('ustazAddHoursCardDesc')}</p>
+              {(() => {
+                const mySlots = (data.ustazSlots ?? []).filter(
+                  (sl) => sl.ustaz_id === user.id && sl.is_active
+                );
+                if (mySlots.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {mySlots.map((sl) => (
+                      <span
+                        key={sl.id}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-primary/25 bg-card px-2.5 py-1 font-mono text-xs font-semibold text-foreground"
+                      >
+                        <Clock className="size-3 text-primary" />
+                        {sl.start_time}–{sl.end_time}
+                      </span>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+            <Link
+              to="/app/ustaz/meetings"
+              className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-soft hover:opacity-95"
+            >
+              <Clock className="size-4" />
+              {t('fillMyAvailableHours')}
+              <ArrowRight className="size-4" />
+            </Link>
+          </div>
+        </Card>
+      )}
+
+      {perms.assignStudentSchedules(role) &&
         overviewStudents.length > 0 && (
           <Card className="mt-6">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -279,13 +327,22 @@ export function DashboardPage() {
                 </h2>
                 <p className="text-xs text-muted-foreground">{t('studentUstazSupervisorSub')}</p>
               </div>
-              <Link
-                to={`/app/${role}/students`}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-primary hover:bg-muted"
-              >
-                {t('viewAllStudents')}
-                <ArrowRight className="size-3.5" />
-              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to={`/app/${role}/meetings`}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground shadow-soft hover:opacity-95"
+                >
+                  <Clock className="size-3.5" />
+                  {t('assignTimeShortcut')}
+                </Link>
+                <Link
+                  to={`/app/${role}/students`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-primary hover:bg-muted"
+                >
+                  {t('viewAllStudents')}
+                  <ArrowRight className="size-3.5" />
+                </Link>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">

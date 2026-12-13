@@ -73,6 +73,7 @@ import {
 } from './src/shared/roles.ts';
 import type {
   AccountRecord,
+  AdhkarReminderConfig,
   BlogPost,
   CenterComment,
   CenterMediaItem,
@@ -3416,7 +3417,9 @@ async function startServer() {
           (s.group_id && ownUstazGroups.has(s.group_id)) ||
           s.registered_by === user.id
       );
-    } else if (role === 'operator' || role === 'media_officer' || role === 'qa') {
+    } else if (role === 'operator') {
+      list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id || s.source === 'website');
+    } else if (role === 'media_officer' || role === 'qa') {
       list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id);
     }
     res.json({ students: list });
@@ -3464,11 +3467,10 @@ async function startServer() {
     return tailLen >= 8 && a.slice(-tailLen) === b.slice(-tailLen);
   }
 
-  function ensureStudentAccountAndIssueLoginLink(
+  function ensureStudentAccount(
     db: ReturnType<typeof loadDb>,
-    st: Student,
-    actorId: string
-  ): { ok: true; loginPath: string; expiresAt: string } | { ok: false; error: string } {
+    st: Student
+  ): { ok: true; account: AccountRecord } | { ok: false; error: string } {
     if (st.status === 'left' || st.status === 'cancelled') {
       return { ok: false, error: 'Cannot issue login link for a student who left or was cancelled' };
     }
@@ -3516,9 +3518,20 @@ async function startServer() {
       st.user_id = account.id;
     }
 
+    return { ok: true, account };
+  }
+
+  function ensureStudentAccountAndIssueLoginLink(
+    db: ReturnType<typeof loadDb>,
+    st: Student,
+    actorId: string
+  ): { ok: true; loginPath: string; expiresAt: string } | { ok: false; error: string } {
+    const ensured = ensureStudentAccount(db, st);
+    if (!ensured.ok) return ensured;
+
     const issued = issueStudentLoginLinkRecord(db, {
       studentId: st.id,
-      userId: account.id,
+      userId: ensured.account.id,
       createdBy: actorId,
     });
     return { ok: true, loginPath: issued.loginPath, expiresAt: issued.expiresAt };
@@ -3637,13 +3650,16 @@ async function startServer() {
       role === 'supervisor' &&
       ((st.group_id && db.groups.some((g) => g.id === st.group_id && g.supervisor_id === user.id)) ||
         st.registered_by === user.id);
-    const canEditFields = perms.registerStudents(role) || Boolean(ownSupervisorGroup);
+    const ownOperatorStudent =
+      role === 'operator' &&
+      (st.registered_by === user.id || st.referrer_id === user.id || st.source === 'website');
+    const canEditFields = perms.registerStudents(role) || Boolean(ownSupervisorGroup) || Boolean(ownOperatorStudent);
+    const canEditScheduleOnly = perms.assignStudentSchedules(role);
 
-    const hasFieldUpdates =
+    const hasNonScheduleUpdates =
       full_name !== undefined ||
       phone !== undefined ||
       group_id !== undefined ||
-      ustaz_id !== undefined ||
       course_id !== undefined ||
       referrer_id !== undefined ||
       source !== undefined ||
@@ -3651,12 +3667,15 @@ async function startServer() {
       paid_months !== undefined ||
       enrollment_type !== undefined ||
       fee_amount_etb !== undefined ||
-      remaining_lessons !== undefined ||
+      remaining_lessons !== undefined;
+
+    const hasScheduleUpdates =
+      ustaz_id !== undefined ||
       preferred_start_time !== undefined ||
       preferred_end_time !== undefined ||
       preferred_time_note !== undefined;
 
-    if (hasFieldUpdates && !canEditFields) {
+    if ((hasNonScheduleUpdates && !canEditFields) || (hasScheduleUpdates && !canEditFields && !canEditScheduleOnly)) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -3755,7 +3774,7 @@ async function startServer() {
           });
         }
       }
-    } else if (!canEditFields) {
+    } else if (!canEditFields && !canEditScheduleOnly) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -3780,6 +3799,9 @@ async function startServer() {
       if (remaining_lessons !== undefined) {
         st.remaining_lessons = (remaining_lessons ?? '').trim().slice(0, 500) || null;
       }
+    }
+
+    if (canEditFields || canEditScheduleOnly) {
       if (preferred_start_time !== undefined) {
         st.preferred_start_time = sanitizeTimeHHMM(preferred_start_time);
       }
@@ -5837,7 +5859,8 @@ async function startServer() {
       .sort((a, b) => a.start_time.localeCompare(b.start_time));
 
     const openSlots = enrichedSlots.filter((s) => s.is_active && s.free_seats > 0);
-    const canViewAllSchedule = perms.manageUstazSlots(role) || role === 'finance';
+    const canAssignSchedules = perms.assignStudentSchedules(role);
+    const canViewAllSchedule = perms.manageUstazSlots(role) || canAssignSchedules;
     const manageSlots =
       role === 'ustaz'
         ? enrichedSlots.filter((s) => s.ustaz_id === user.id)
@@ -5890,6 +5913,45 @@ async function startServer() {
         is_due_now: isSlotDueWindow(a.scheduled_time, a.end_time, timeInfo.minutes),
       };
     });
+
+    const schedulableStudents = canAssignSchedules
+      ? db.students
+          .filter((st) => {
+            if (st.status === 'left' || st.status === 'cancelled') return false;
+            if (role === 'supervisor') {
+              return (
+                (st.group_id && ownSupervisorGroupIds?.has(st.group_id)) ||
+                st.registered_by === user.id
+              );
+            }
+            return true;
+          })
+          .map((st) => {
+            const grp = st.group_id ? db.groups.find((g) => g.id === st.group_id) : undefined;
+            const activeAssign = db.studentMeetingAssignments.find(
+              (a) => a.student_id === st.id || (st.user_id && a.student_user_id === st.user_id)
+            );
+            const resolvedUstazId = st.ustaz_id ?? activeAssign?.ustaz_id ?? null;
+            const ustazAcc = resolvedUstazId ? db.accounts.find((a) => a.id === resolvedUstazId) : undefined;
+            return {
+              id: st.id,
+              user_id: st.user_id ?? null,
+              full_name: st.full_name,
+              phone: st.phone,
+              status: st.status,
+              group_id: st.group_id ?? null,
+              group_name: grp?.name ?? null,
+              ustaz_id: resolvedUstazId,
+              ustaz_name: ustazAcc?.full_name ?? null,
+              preferred_start_time: st.preferred_start_time ?? null,
+              preferred_end_time: st.preferred_end_time ?? null,
+              preferred_time_note: st.preferred_time_note ?? null,
+              assigned_slot_id: activeAssign?.slot_id ?? null,
+              assigned_time: activeAssign ? `${activeAssign.scheduled_time}–${activeAssign.end_time}` : null,
+              assigned_slot_label: activeAssign?.slot_label ?? null,
+            };
+          })
+      : [];
 
     const assignedUstaz = studentResult.assignment
       ? db.accounts.find((a) => a.id === studentResult.assignment!.ustaz_id)
@@ -5962,6 +6024,7 @@ async function startServer() {
       openSlots,
       manageSlots,
       assignments: enrichedAssignments,
+      studentsForScheduling: schedulableStudents,
     });
   });
 
@@ -5969,33 +6032,73 @@ async function startServer() {
     const db = loadDb();
     const user = req.authUser!;
     const role = req.activeRole!;
-    const { slot_id, student_user_id, localTime, localDate } = req.body as {
+    const {
+      slot_id,
+      student_id,
+      student_user_id,
+      preferred_start_time,
+      preferred_end_time,
+      preferred_time_note,
+      localTime,
+      localDate,
+    } = req.body as {
       slot_id?: string;
+      student_id?: string;
       student_user_id?: string;
+      preferred_start_time?: string;
+      preferred_end_time?: string;
+      preferred_time_note?: string;
       localTime?: string;
       localDate?: string;
     };
 
-    let targetUser = user;
-    if (student_user_id && student_user_id !== user.id) {
-      if (!perms.manageUstazSlots(role)) {
-        res.status(403).json({ error: 'Forbidden' });
-        return;
-      }
-      const found = db.accounts.find((a) => a.id === student_user_id && a.is_active && a.roles.includes('student'));
-      if (!found) {
-        res.status(404).json({ error: 'Student account not found' });
-        return;
-      }
-      targetUser = found;
-    } else if (role !== 'student' && !perms.manageUstazSlots(role)) {
+    if (role === 'student') {
+      res.status(403).json({ error: 'STUDENTS_CANNOT_SELF_SCHEDULE' });
+      return;
+    }
+
+    if (!perms.assignStudentSchedules(role)) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
 
-    const linkedStudent = findStudentForAccount(db, targetUser);
-    if (linkedStudent && linkedStudent.status !== 'approved') {
-      res.status(400).json({ error: 'USTAZ_REQUIRES_FINANCE_APPROVAL' });
+    let linkedStudent: Student | null = null;
+    let targetUser: AccountRecord | null = null;
+
+    if (student_id) {
+      linkedStudent = db.students.find((s) => s.id === student_id) ?? null;
+      if (!linkedStudent) {
+        res.status(404).json({ error: 'Student not found' });
+        return;
+      }
+    } else if (student_user_id) {
+      const foundAcc = db.accounts.find(
+        (a) => a.id === student_user_id && a.is_active && a.roles.includes('student')
+      );
+      if (!foundAcc) {
+        res.status(404).json({ error: 'Student account not found' });
+        return;
+      }
+      targetUser = foundAcc;
+      linkedStudent = findStudentForAccount(db, foundAcc);
+    } else {
+      res.status(400).json({ error: 'student_id or student_user_id required' });
+      return;
+    }
+
+    if (linkedStudent && role === 'supervisor') {
+      const ownGroups = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+      const allowed =
+        (linkedStudent.group_id && ownGroups.has(linkedStudent.group_id)) ||
+        linkedStudent.registered_by === user.id;
+      if (!allowed) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+    }
+
+    if (linkedStudent && (linkedStudent.status === 'left' || linkedStudent.status === 'cancelled')) {
+      res.status(400).json({ error: 'Cannot assign schedule for inactive student' });
       return;
     }
 
@@ -6008,12 +6111,52 @@ async function startServer() {
         res.status(404).json({ error: 'Open slot not found' });
         return;
       }
-      if (countSlotOccupancy(db, candidate.id, targetUser.id) >= candidate.max_students) {
-        res.status(400).json({ error: 'Selected time slot is full' });
+      chosenSlot = candidate;
+    }
+
+    if (linkedStudent) {
+      if (preferred_start_time !== undefined) {
+        linkedStudent.preferred_start_time = sanitizeTimeHHMM(preferred_start_time);
+      } else if (chosenSlot) {
+        linkedStudent.preferred_start_time = chosenSlot.start_time;
+      }
+      if (preferred_end_time !== undefined) {
+        linkedStudent.preferred_end_time = sanitizeTimeHHMM(preferred_end_time);
+      } else if (chosenSlot) {
+        linkedStudent.preferred_end_time = chosenSlot.end_time;
+      }
+      if (preferred_time_note !== undefined) {
+        linkedStudent.preferred_time_note = (preferred_time_note ?? '').trim().slice(0, 200) || null;
+      }
+    }
+
+    if (linkedStudent && linkedStudent.status === 'pending') {
+      saveDb();
+      res.json({
+        ok: true,
+        pendingSaved: true,
+        student: linkedStudent,
+        assignment: null,
+        linkJustDispatched: false,
+      });
+      return;
+    }
+
+    if (!targetUser && linkedStudent) {
+      const ensured = ensureStudentAccount(db, linkedStudent);
+      if (!ensured.ok) {
+        res.status(400).json({ error: ensured.error });
         return;
       }
-      chosenSlot = candidate;
-    } else {
+      targetUser = ensured.account;
+    }
+
+    if (!targetUser) {
+      res.status(404).json({ error: 'Student account not found' });
+      return;
+    }
+
+    if (!chosenSlot && !slot_id) {
       const grpUstaz = linkedStudent?.group_id
         ? db.groups.find((g) => g.id === linkedStudent.group_id)?.ustaz_id ?? null
         : null;
@@ -6024,9 +6167,41 @@ async function startServer() {
         linkedStudent?.preferred_start_time ?? null
       );
       if (!chosenSlot) {
+        if (
+          linkedStudent &&
+          (preferred_start_time !== undefined ||
+            preferred_end_time !== undefined ||
+            preferred_time_note !== undefined)
+        ) {
+          saveDb();
+          res.json({
+            ok: true,
+            pendingSaved: false,
+            student: linkedStudent,
+            assignment: null,
+            linkJustDispatched: false,
+          });
+          return;
+        }
         res.status(400).json({ error: 'No open Ustaz time slots are currently available' });
         return;
       }
+    }
+
+    if (!chosenSlot) {
+      res.status(404).json({ error: 'Open slot not found' });
+      return;
+    }
+
+    if (countSlotOccupancy(db, chosenSlot.id, targetUser.id) >= chosenSlot.max_students) {
+      res.status(400).json({ error: 'Selected time slot is full' });
+      return;
+    }
+
+    if (linkedStudent) {
+      linkedStudent.ustaz_id = chosenSlot.ustaz_id;
+      if (!linkedStudent.preferred_start_time) linkedStudent.preferred_start_time = chosenSlot.start_time;
+      if (!linkedStudent.preferred_end_time) linkedStudent.preferred_end_time = chosenSlot.end_time;
     }
 
     const result = assignStudentToSlot(db, targetUser, chosenSlot, timeInfo);
@@ -6035,10 +6210,12 @@ async function startServer() {
     res.json({
       assignment: {
         ...result.assignment,
+        student_name: linkedStudent?.full_name || targetUser.full_name,
         ustaz_name: ustaz?.full_name || 'Ustaz',
         is_due_now: isSlotDueWindow(chosenSlot.start_time, chosenSlot.end_time, timeInfo.minutes),
       },
       linkJustDispatched: result.linkDispatched,
+      student: linkedStudent,
     });
   });
 
@@ -6066,23 +6243,25 @@ async function startServer() {
       res.status(400).json({ error: 'Valid active Ustaz account required' });
       return;
     }
-    if (!label?.trim() || !start_time || parseMinutesHHMM(start_time) === null || !end_time || parseMinutesHHMM(end_time) === null) {
-      res.status(400).json({ error: 'Session title and valid HH:mm start/end times required' });
+    if (!start_time || parseMinutesHHMM(start_time) === null || !end_time || parseMinutesHHMM(end_time) === null) {
+      res.status(400).json({ error: 'Valid HH:mm start/end times required' });
       return;
     }
-    if (!meeting_link?.trim() || !isValidMeetingUrl(meeting_link)) {
+    const resolvedLink = (meeting_link?.trim() || 'https://meet.google.com/').slice(0, 300);
+    if (!isValidMeetingUrl(resolvedLink)) {
       res.status(400).json({ error: 'Valid https:// meeting link required' });
       return;
     }
+    const resolvedLabel = (label?.trim() || `${ustazAcc.full_name} (${start_time}–${end_time})`).slice(0, 160);
 
     const slot: UstazSlot = {
       id: makeId('slot'),
       ustaz_id: ustazAcc.id,
-      label: label.trim().slice(0, 160),
+      label: resolvedLabel,
       start_time,
       end_time,
       days: ['daily'],
-      meeting_link: meeting_link.trim().slice(0, 300),
+      meeting_link: resolvedLink,
       max_students: Math.max(1, Math.min(100, Math.floor(Number(max_students) || 6))),
       is_active: is_active === undefined ? true : Boolean(is_active),
       created_at: new Date().toISOString(),
@@ -7736,6 +7915,132 @@ async function startServer() {
     }
     if (!item.last_called_slots) item.last_called_slots = {};
     item.last_called_slots[`slot_${slotIdx}`] = localDate;
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/adhkar/reminders', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const db = loadDb();
+    const resolved = resolveSessionFromToken(db, token);
+    const deviceKey =
+      typeof req.query.device_key === 'string' ? req.query.device_key.trim().slice(0, 100) : '';
+    const list = db.adhkarReminders ?? [];
+    const match =
+      (resolved?.user?.id
+        ? list.find((r) => r.user_id === resolved.user.id)
+        : undefined) ??
+      (deviceKey ? list.find((r) => r.device_key === deviceKey) : undefined) ??
+      null;
+    res.json({ reminder: match });
+  });
+
+  app.post('/api/adhkar/reminders', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`adhkar:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const db = loadDb();
+    const resolved = resolveSessionFromToken(db, token);
+
+    const body = (req.body ?? {}) as {
+      device_key?: string;
+      display_name?: string;
+      morning_enabled?: unknown;
+      morning_time?: string;
+      evening_enabled?: unknown;
+      evening_time?: string;
+      voice_enabled?: unknown;
+    };
+
+    const deviceKey = (body.device_key ?? '').trim().slice(0, 100);
+    if (!deviceKey && !resolved?.user?.id) {
+      res.status(400).json({ error: 'device_key is required' });
+      return;
+    }
+
+    const sanitizeTime = (val: unknown, fallback: string): string => {
+      const s = typeof val === 'string' ? val.trim() : '';
+      return /^\d{2}:\d{2}$/.test(s) ? s : fallback;
+    };
+
+    const nowIso = new Date().toISOString();
+    const list = db.adhkarReminders ?? (db.adhkarReminders = []);
+    const existing =
+      (resolved?.user?.id ? list.find((r) => r.user_id === resolved.user.id) : undefined) ??
+      (deviceKey ? list.find((r) => r.device_key === deviceKey) : undefined);
+
+    const displayName = (body.display_name ?? resolved?.user?.full_name ?? '')
+      .trim()
+      .slice(0, 100);
+    const morningEnabled =
+      body.morning_enabled === undefined
+        ? existing?.morning_enabled ?? true
+        : Boolean(body.morning_enabled);
+    const eveningEnabled =
+      body.evening_enabled === undefined
+        ? existing?.evening_enabled ?? true
+        : Boolean(body.evening_enabled);
+    const voiceEnabled =
+      body.voice_enabled === undefined
+        ? existing?.voice_enabled ?? true
+        : Boolean(body.voice_enabled);
+    const morningTime = sanitizeTime(body.morning_time, existing?.morning_time ?? '06:00');
+    const eveningTime = sanitizeTime(body.evening_time, existing?.evening_time ?? '17:30');
+
+    if (existing) {
+      if (deviceKey) existing.device_key = deviceKey;
+      if (resolved?.user?.id) existing.user_id = resolved.user.id;
+      existing.display_name = displayName || existing.display_name;
+      existing.morning_enabled = morningEnabled;
+      existing.morning_time = morningTime;
+      existing.evening_enabled = eveningEnabled;
+      existing.evening_time = eveningTime;
+      existing.voice_enabled = voiceEnabled;
+      existing.updated_at = nowIso;
+      saveDb();
+      res.json({ ok: true, reminder: existing });
+      return;
+    }
+
+    const created: AdhkarReminderConfig = {
+      id: makeId('adhk'),
+      device_key: deviceKey || `user-${resolved?.user?.id}`,
+      user_id: resolved?.user?.id ?? null,
+      display_name: displayName || undefined,
+      morning_enabled: morningEnabled,
+      morning_time: morningTime,
+      evening_enabled: eveningEnabled,
+      evening_time: eveningTime,
+      voice_enabled: voiceEnabled,
+      last_sent: {},
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    list.unshift(created);
+    saveDb();
+    res.status(201).json({ ok: true, reminder: created });
+  });
+
+  app.post('/api/adhkar/reminders/mark-sent', (req, res) => {
+    const body = (req.body ?? {}) as { id?: string; period?: string; localDate?: string };
+    const id = (body.id ?? '').trim();
+    const period = body.period === 'evening' ? 'evening' : 'morning';
+    const localDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.localDate ?? ''))
+      ? String(body.localDate)
+      : new Date().toISOString().slice(0, 10);
+    const db = loadDb();
+    const item = (db.adhkarReminders ?? []).find((r) => r.id === id);
+    if (!item) {
+      res.json({ ok: true });
+      return;
+    }
+    if (!item.last_sent) item.last_sent = {};
+    item.last_sent[period] = localDate;
     saveDb();
     res.json({ ok: true });
   });
@@ -9816,6 +10121,59 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
           }
         }
       }
+
+      const adhkarList = db.adhkarReminders ?? [];
+      for (const rem of adhkarList) {
+        for (const period of ['morning', 'evening'] as const) {
+          const enabled = period === 'morning' ? rem.morning_enabled : rem.evening_enabled;
+          const target = period === 'morning' ? rem.morning_time : rem.evening_time;
+          if (!enabled || !target || !/^\d{2}:\d{2}$/.test(target)) continue;
+          const [th, tm] = target.split(':').map(Number);
+          const targetMins = (th || 0) * 60 + (tm || 0);
+          const diff = nowMins - targetMins;
+          if (diff >= 0 && diff <= 3 && rem.last_sent?.[period] !== todayStr) {
+            if (!rem.last_sent) rem.last_sent = {};
+            rem.last_sent[period] = todayStr;
+            dirty = true;
+            const targets = rem.user_id
+              ? (db.pushSubscriptions ?? []).filter((s) => s.user_id === rem.user_id)
+              : db.pushSubscriptions ?? [];
+            if (targets.length > 0) {
+              const namePrefix = rem.display_name ? `${rem.display_name}፣ ` : '';
+              const namePrefixEn = rem.display_name ? `${rem.display_name}, ` : '';
+              const namePrefixAr = rem.display_name ? `يا ${rem.display_name}، ` : '';
+              void sendWebPushToTargets(db, targets, {
+                title_am:
+                  period === 'morning'
+                    ? 'የጠዋት አዝካር ማስታወሻ (አዝካሩ ሶባህ)'
+                    : 'የማታ አዝካር ማስታወሻ (አዝካሩል መሳእ)',
+                title_en:
+                  period === 'morning'
+                    ? 'Morning Adhkar Reminder'
+                    : 'Evening Adhkar Reminder',
+                title_ar:
+                  period === 'morning' ? 'تذكير أذكار الصباح' : 'تذكير أذكار المساء',
+                body_am:
+                  period === 'morning'
+                    ? `${namePrefix}የጠዋት አዝካርዎን (${target}) የሚያነቡበት ሰዓት ደርሷል!`
+                    : `${namePrefix}የማታ አዝካርዎን (${target}) የሚያነቡበት ሰዓት ደርሷል!`,
+                body_en:
+                  period === 'morning'
+                    ? `${namePrefixEn}It is time for your Morning Adhkar (${target}).`
+                    : `${namePrefixEn}It is time for your Evening Adhkar (${target}).`,
+                body_ar:
+                  period === 'morning'
+                    ? `${namePrefixAr}حان موعد قراءة أذكار الصباح (${target}).`
+                    : `${namePrefixAr}حان موعد قراءة أذكار المساء (${target}).`,
+                url: `/adhkar?period=${period}`,
+                tag: `adhkar-${rem.id}-${period}`,
+                urgent: true,
+              });
+            }
+          }
+        }
+      }
+
       if (dirty) saveDb();
     } catch {
       // ignore scheduler error

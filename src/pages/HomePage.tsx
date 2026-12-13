@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Sun,
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -378,6 +379,9 @@ export function HomePage() {
               <Link to="/nooraniya" onClick={() => setMobileNavOpen(false)} className="rounded-lg px-2.5 py-1.5 text-[#9C6F0C] hover:bg-secondary">
                 {t('navNooraniya')}
               </Link>
+              <Link to="/adhkar" onClick={() => setMobileNavOpen(false)} className="rounded-lg px-2.5 py-1.5 text-[#9C6F0C] hover:bg-secondary">
+                {t('navAdhkar')}
+              </Link>
               <Link to="/login/student" onClick={() => setMobileNavOpen(false)} className="rounded-lg px-2.5 py-1.5 hover:bg-secondary hover:text-[#13223D]">
                 {t('navDashboard')}
               </Link>
@@ -432,6 +436,13 @@ export function HomePage() {
               >
                 <Sparkles className="size-4 text-white" />
                 {t('navNooraniya')}
+              </Link>
+              <Link
+                to="/adhkar"
+                className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+              >
+                <Sun className="size-4 text-white" />
+                {t('navAdhkar')}
               </Link>
               <Link
                 to="/kitab"
@@ -704,6 +715,14 @@ export function HomePage() {
                   >
                     <Sparkles className="size-4 text-white" />
                     {t('openNooraniyaStudioCta')}
+                    <ArrowRight className="size-4 rtl:rotate-180" />
+                  </Link>
+                  <Link
+                    to="/adhkar"
+                    className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#F0CE68]/55 bg-[#142342] px-5 text-sm font-semibold text-[#F6D77B] shadow-soft transition-colors hover:bg-[#1B2E54]"
+                  >
+                    <Sun className="size-4 text-[#F6D77B]" />
+                    {t('openAdhkarCta')}
                     <ArrowRight className="size-4 rtl:rotate-180" />
                   </Link>
                 </div>

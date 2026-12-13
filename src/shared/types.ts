@@ -37,7 +37,8 @@ export type NavTab =
   | 'studyAdmin'
   | 'studyCertificate'
   | 'quranStudy'
-  | 'nooraniyaStudy';
+  | 'nooraniyaStudy'
+  | 'adhkarStudy';
 
 export interface AccountRecord {
   id: string;
@@ -748,6 +749,21 @@ export interface QuranSurahMeta {
 export interface QuranMetaPayload {
   surahs: QuranSurahMeta[];
   juzPages: number[]; // length 30, index 0 = Juz 1 startPage
+}
+
+export interface AdhkarReminderConfig {
+  id: string;
+  device_key: string;
+  user_id?: string | null;
+  display_name?: string;
+  morning_enabled: boolean;
+  morning_time: string; // HH:mm
+  evening_enabled: boolean;
+  evening_time: string; // HH:mm
+  voice_enabled: boolean;
+  last_sent?: Record<string, string>; // e.g. { morning: 'YYYY-MM-DD', evening: 'YYYY-MM-DD' }
+  created_at: string;
+  updated_at: string;
 }
 
 

@@ -6,6 +6,7 @@ import { isAdminOrOwnerRole } from '../src/shared/roles.ts';
 import type {
   AccountRecord,
   ActivityLog,
+  AdhkarReminderConfig,
   AiFollowupReview,
   AiStudentCheck,
   BlogPost,
@@ -99,6 +100,7 @@ export interface DatabaseState {
   };
   quranBookmarks: Record<string, QuranBookmark>;
   quranStudySchedules: QuranStudentSchedule[];
+  adhkarReminders: AdhkarReminderConfig[];
   pushConfig?: {
     vapidPublicKey: string;
     vapidPrivateKey: string;
@@ -1420,6 +1422,7 @@ function createSeedState(): DatabaseState {
     adminSecurity: { recoveryKeyHash: null, updatedAt: null },
     quranBookmarks: {},
     quranStudySchedules: [],
+    adhkarReminders: [],
   };
 }
 
@@ -1509,6 +1512,7 @@ function ensureStudyCollections(db: DatabaseState): void {
   if (!db.adminSecurity) db.adminSecurity = { recoveryKeyHash: null, updatedAt: null };
   if (!db.quranBookmarks) db.quranBookmarks = {};
   if (!db.quranStudySchedules) db.quranStudySchedules = [];
+  if (!Array.isArray(db.adhkarReminders)) db.adhkarReminders = [];
   for (const st of db.students ?? []) {
     if (st.status === 'left' || st.status === 'cancelled') continue;
     const exists = db.quranStudySchedules.some((s) => s.student_id === st.id);

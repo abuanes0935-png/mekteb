@@ -2283,6 +2283,9 @@ export function PublicQuranPage({
               <Link to="/nooraniya" className="shrink-0 whitespace-nowrap text-[#F0CE68] hover:text-white hover:underline underline-offset-4">
                 {lang === 'ar' ? 'القاعدة النورانية' : lang === 'am' ? 'ኑራኒያ' : 'Al-Nooraniya'}
               </Link>
+              <Link to="/adhkar" className="shrink-0 whitespace-nowrap hover:text-white hover:underline underline-offset-4">
+                {lang === 'ar' ? 'الأذكار' : lang === 'am' ? 'አዝካር' : 'Adhkar'}
+              </Link>
               <Link to="/kitab" className="shrink-0 whitespace-nowrap hover:text-white hover:underline underline-offset-4">
                 {lang === 'ar' ? 'سفينة النجاة' : lang === 'am' ? 'ሰፊና ኪታብ' : 'Safinat Kitab'}
               </Link>

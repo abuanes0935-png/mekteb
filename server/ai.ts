@@ -1130,6 +1130,9 @@ export type CoachPresetKind =
   | 'phrase_skipped'
   | 'tajweed'
   | 'over3'
+  | 'retry_please'
+  | 'listen_correct'
+  | 'start_practice'
   | 'nooraniya_rule'
   | 'nooraniya_skipped'
   | 'completed_next'
@@ -1155,6 +1158,21 @@ export const COACH_PRESET_SCRIPTS: Record<CoachPresetKind, Record<'am' | 'ar' | 
     am: 'አሁን ትንሽ ማስተካከያ ብቻ — ትክክለኛውን አዳምጠን አብረን እንቀጥል።',
     ar: 'تعديل بسيط فقط الآن — لنستمع للتلاوة الصحيحة ثم نواصل معاً.',
     en: 'Just a small adjustment now — let us hear the right recitation and continue.',
+  },
+  retry_please: {
+    am: 'እባክዎ ደግመው በትክክል ያንብቡ።',
+    ar: 'من فضلك أعد القراءة بشكل صحيح.',
+    en: 'Please read it again accurately.',
+  },
+  listen_correct: {
+    am: 'እባክዎ ትክክለኛውን ንባብ ያድምጡ።',
+    ar: 'من فضلك استمع إلى التلاوة الصحيحة.',
+    en: 'Please listen to the correct recitation.',
+  },
+  start_practice: {
+    am: 'እባክዎ ልምምድ ይጀምሩ።',
+    ar: 'من فضلك ابدأ التدريب.',
+    en: 'Please start practicing.',
   },
   nooraniya_rule: {
     am: 'አሁን ትንሽ ማስተካከያ ብቻ — የዚህችን ፊደል ድምጽ አብረን እናስተካክል።',
@@ -1791,11 +1809,51 @@ let nooraniyaLastSynthStartAt = 0;
 let nooraniyaActiveSynth = 0;
 const nooraniyaSynthQueue: Array<{ priority: 'high' | 'low'; resolve: () => void }> = [];
 
+async function synthesizeSpeechViaFlashLiteTts(opts: {
+  text: string;
+  voice: 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+  styleHint: string;
+  timeoutMs?: number;
+}): Promise<{ audioBase64: string; mimeType: string }> {
+  const ttsAi = getLiveAiClient();
+  const response = await withTimeout(
+    ttsAi.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: opts.text,
+              speechMetadata: {
+                style: opts.styleHint,
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: opts.voice },
+          },
+        },
+      },
+    }),
+    opts.timeoutMs ?? 8_500
+  );
+  const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+  const rawBase64 = inlineData?.data ?? '';
+  if (!rawBase64) throw new Error('AI_EMPTY_RESPONSE');
+  return ensurePlayableWavBase64(rawBase64, inlineData?.mimeType);
+}
+
 async function withNooraniyaSynthSlot<T>(
   priority: 'high' | 'low',
   fn: () => Promise<T>
 ): Promise<T> {
-  const maxConcurrent = priority === 'low' ? 1 : 3;
+  const maxConcurrent = priority === 'low' ? 3 : 6;
   if (nooraniyaActiveSynth >= maxConcurrent) {
     await new Promise<void>((resolve) => {
       if (priority === 'high') {
@@ -1812,7 +1870,7 @@ async function withNooraniyaSynthSlot<T>(
   }
   nooraniyaActiveSynth += 1;
   try {
-    const minSpacingMs = priority === 'low' ? 320 : 80;
+    const minSpacingMs = priority === 'low' ? 45 : 15;
     const elapsedSinceLast = Date.now() - nooraniyaLastSynthStartAt;
     if (elapsedSinceLast < minSpacingMs) {
       await sleep(minSpacingMs - elapsedSinceLast);
@@ -1878,6 +1936,10 @@ export async function generateNooraniyaTileSpeech(opts: {
   const isClipLongEnough = (dur: number): boolean => dur >= Math.min(0.28, timingSpec.minExpectedSec);
 
   const priority = opts.priority === 'low' ? 'low' : 'high';
+  if (priority === 'high') {
+    lastUserAiActivityAt = Date.now();
+  }
+
   const task = withNooraniyaSynthSlot(priority, async () => {
     if (priority === 'low' && (Date.now() < nooraniyaLowCooldownUntil || Date.now() < nooraniyaTtsCooldownUntil)) {
       const busy = new Error('AI_BUSY');
@@ -1885,60 +1947,107 @@ export async function generateNooraniyaTileSpeech(opts: {
       throw busy;
     }
 
-    let audioOut: { audioBase64: string; mimeType: string; durationSec: number } | null = null;
-    let fallbackShortClip: { audioBase64: string; mimeType: string; durationSec: number } | null = null;
+    type ClipOut = { audioBase64: string; mimeType: string; durationSec: number };
+    let audioOut: ClipOut | null = null;
+    let fallbackShortClip: ClipOut | null = null;
     let lastError: unknown;
 
-    // Single consistent voice engine (gemini-4-live) across ALL 17 lessons so voice timbre & pace never change mid-lesson
-    const liveRetries = priority === 'low' ? 1 : 2;
-    for (let lr = 0; lr < liveRetries; lr += 1) {
-      if (lr > 0) await sleep(280);
+    const recordCleaned = (rawOut: { audioBase64: string; mimeType: string }) => {
+      const cleaned = cleanNooraniyaWavBase64(rawOut.audioBase64, {
+        maxGapMs: mode === 'spelling' ? 420 : 520,
+        keepGapMs: mode === 'spelling' ? 180 : 240,
+      });
+      if (cleaned.durationSec > 0.14) {
+        if (isClipLongEnough(cleaned.durationSec)) {
+          nooraniyaTtsCooldownUntil = 0;
+          nooraniyaLowCooldownUntil = 0;
+          return { full: cleaned, short: null as ClipOut | null };
+        }
+        return { full: null as ClipOut | null, short: cleaned };
+      }
+      return { full: null as ClipOut | null, short: null as ClipOut | null };
+    };
+
+    const pickShort = (cur: ClipOut | null, candidate: ClipOut | null): ClipOut | null => {
+      if (!candidate) return cur;
+      if (!cur || candidate.durationSec > cur.durationSec) return candidate;
+      return cur;
+    };
+
+    const handleSynthErr = (err: unknown) => {
+      lastError = err;
+      const errTxt = extractErrorText(err).toLowerCase();
+      const isAuthOrKeyErr =
+        errTxt.includes('403') ||
+        errTxt.includes('permission_denied') ||
+        errTxt.includes('api_key') ||
+        errTxt.includes('api key') ||
+        errTxt.includes('ai_credits');
+      if (isAuthOrKeyErr) {
+        mapAiError(err);
+      }
+      if (isTransientAiError(err)) {
+        if (priority === 'low') {
+          nooraniyaLowCooldownUntil = Date.now() + 2_500;
+        } else {
+          nooraniyaTtsCooldownUntil = Date.now() + 900;
+        }
+      }
+    };
+
+    // Fast REST TTS primary path for Tajweed/Quran words & phrases (eliminates WebSocket setup wait)
+    if (mode === 'tajweed') {
+      try {
+        const restOut = await synthesizeSpeechViaFlashLiteTts({
+          text: spokenPromptText,
+          voice,
+          styleHint: timingSpec.style,
+          timeoutMs: 7_500,
+        });
+        const r = recordCleaned(restOut);
+        if (r.full) audioOut = r.full;
+        else fallbackShortClip = pickShort(fallbackShortClip, r.short);
+      } catch (restErr) {
+        handleSynthErr(restErr);
+      }
+    }
+
+    // Standard consistent Live API voice for Nooraniya lessons (or fallback if Tajweed REST missed)
+    if (!audioOut) {
       try {
         const liveOut = await synthesizeSpeechViaLiveApi({
           text: spokenPromptText,
           voice,
-          timeoutMs: mode === 'spelling' ? 14_500 : 9_500,
+          timeoutMs: mode === 'spelling' ? 10_500 : 6_000,
           systemInstruction: `${timingSpec.liveInstruction} Pronounce ONLY the exact Arabic text cleanly once without extra commentary, greetings, or repeating.`,
         });
-        const cleanedLive = cleanNooraniyaWavBase64(liveOut.audioBase64, {
-          maxGapMs: mode === 'spelling' ? 420 : 520,
-          keepGapMs: mode === 'spelling' ? 180 : 240,
-        });
-        if (cleanedLive.durationSec > 0.14) {
-          if (isClipLongEnough(cleanedLive.durationSec)) {
-            audioOut = cleanedLive;
-            nooraniyaTtsCooldownUntil = 0;
-            nooraniyaLowCooldownUntil = 0;
-            break;
-          }
-          if (!fallbackShortClip || cleanedLive.durationSec > fallbackShortClip.durationSec) {
-            fallbackShortClip = cleanedLive;
-          }
-        }
+        const r = recordCleaned(liveOut);
+        if (r.full) audioOut = r.full;
+        else fallbackShortClip = pickShort(fallbackShortClip, r.short);
       } catch (liveErr) {
-        lastError = liveErr;
-        const errTxt = extractErrorText(liveErr).toLowerCase();
-        const isAuthOrKeyErr =
-          errTxt.includes('403') ||
-          errTxt.includes('permission_denied') ||
-          errTxt.includes('api_key') ||
-          errTxt.includes('api key') ||
-          errTxt.includes('ai_credits');
-        if (isAuthOrKeyErr) {
-          mapAiError(liveErr);
-        }
-        if (isTransientAiError(liveErr)) {
-          if (priority === 'low') {
-            nooraniyaLowCooldownUntil = Date.now() + 3_500;
-          } else {
-            nooraniyaTtsCooldownUntil = Date.now() + 1_200;
-          }
-        }
+        handleSynthErr(liveErr);
+      }
+    }
+
+    // Ultra-fast REST TTS fallback if Live API timed out or returned empty on interactive tap
+    if (!audioOut && mode !== 'tajweed') {
+      try {
+        const restOut = await synthesizeSpeechViaFlashLiteTts({
+          text: spokenPromptText,
+          voice,
+          styleHint: timingSpec.style,
+          timeoutMs: mode === 'spelling' ? 11_000 : 7_500,
+        });
+        const r = recordCleaned(restOut);
+        if (r.full) audioOut = r.full;
+        else fallbackShortClip = pickShort(fallbackShortClip, r.short);
+      } catch (restErr) {
+        handleSynthErr(restErr);
       }
     }
 
     if (!audioOut) {
-      if (fallbackShortClip && fallbackShortClip.durationSec >= 0.18) {
+      if (fallbackShortClip && fallbackShortClip.durationSec >= 0.16) {
         audioOut = fallbackShortClip;
       } else {
         mapAiError(lastError ?? new Error('AI_EMPTY_RESPONSE'));
@@ -1947,7 +2056,7 @@ export async function generateNooraniyaTileSpeech(opts: {
 
     const finalClip = { audioBase64: audioOut.audioBase64, mimeType: audioOut.mimeType };
     if (audioOut.durationSec >= 0.2) {
-      if (nooraniyaTtsCache.size >= 800) {
+      if (nooraniyaTtsCache.size >= 1000) {
         const oldest = nooraniyaTtsCache.keys().next().value;
         if (oldest) nooraniyaTtsCache.delete(oldest);
       }
@@ -2144,42 +2253,45 @@ export function warmInitialNooraniyaLessonsOnIdle(): void {
   startupNooraniyaWarmStarted = true;
 
   void (async () => {
-    await sleep(10_000);
+    await sleep(4_000);
 
     const waitUntilTrulyIdle = async () => {
       while (
         nooraniyaActiveSynth > 0 ||
         Date.now() < nooraniyaTtsCooldownUntil ||
         Date.now() < nooraniyaLowCooldownUntil ||
-        Date.now() - lastUserAiActivityAt < 15_000
+        Date.now() - lastUserAiActivityAt < 8_000
       ) {
-        await sleep(2_500);
+        await sleep(1_200);
       }
     };
 
-    // 1) Pre-warm gentle Amharic coach clips quietly only if not already cached
+    // 1) Pre-warm gentle Amharic/Arabic/English coach clips quietly if not already cached
     const priorityClips: Array<{ kind: CoachPresetKind; lang: 'am' | 'ar' | 'en' }> = [
+      { kind: 'retry_please', lang: 'am' },
+      { kind: 'listen_correct', lang: 'am' },
+      { kind: 'start_practice', lang: 'am' },
+      { kind: 'completed_next', lang: 'am' },
       { kind: 'nooraniya_rule', lang: 'am' },
       { kind: 'nooraniya_skipped', lang: 'am' },
       { kind: 'over3', lang: 'am' },
       { kind: 'tajweed', lang: 'am' },
       { kind: 'ayah_skipped', lang: 'am' },
-      { kind: 'completed_next', lang: 'am' },
     ];
     for (const clip of priorityClips) {
       await waitUntilTrulyIdle();
       try {
         await getCoachPresetClip({ kind: clip.kind, lang: clip.lang, voice: 'Charon' });
-        await sleep(1_000);
+        await sleep(180);
       } catch {
-        await sleep(4_500);
+        await sleep(2_000);
       }
     }
 
-    // 2) Pre-warm Lessons 1 & 2 uncached items gently without competing with live user traffic
+    // 2) Pre-warm Lessons 1..6 uncached items in parallel workers while yielding immediately to user clicks
     const queue: Array<{ text: string; mode: NooraniyaTimingMode }> = [];
     for (const lesson of NOORANIYA_LESSONS) {
-      if (lesson.number > 2) continue;
+      if (lesson.number > 6) continue;
       for (const item of lesson.items) {
         const clean = item.ttsArabic.trim();
         if (!clean) continue;
@@ -2190,20 +2302,26 @@ export function warmInitialNooraniyaLessonsOnIdle(): void {
       }
     }
 
-    for (const job of queue) {
-      if (isNooraniyaTileCached(job.text, 'Charon', job.mode)) continue;
-      await waitUntilTrulyIdle();
-      try {
-        await generateNooraniyaTileSpeech({
-          text: job.text,
-          voice: 'Charon',
-          mode: job.mode,
-          priority: 'low',
-        });
-        await sleep(900);
-      } catch {
-        await sleep(4_000);
+    let nextIdx = 0;
+    const runIdleWorker = async () => {
+      while (nextIdx < queue.length) {
+        const job = queue[nextIdx];
+        nextIdx += 1;
+        if (!job || isNooraniyaTileCached(job.text, 'Charon', job.mode)) continue;
+        await waitUntilTrulyIdle();
+        try {
+          await generateNooraniyaTileSpeech({
+            text: job.text,
+            voice: 'Charon',
+            mode: job.mode,
+            priority: 'low',
+          });
+          await sleep(150);
+        } catch {
+          await sleep(2_500);
+        }
       }
-    }
+    };
+    await Promise.all([runIdleWorker(), runIdleWorker(), runIdleWorker()]);
   })();
 }

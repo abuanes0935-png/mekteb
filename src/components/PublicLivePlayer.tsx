@@ -1021,7 +1021,7 @@ export function PublicLivePlayer({
 
         const el = remoteVideoRef.current;
         if (
-          Date.now() - mseStartedAt > 1800 &&
+          Date.now() - mseStartedAt > 2800 &&
           (!el || !el.buffered || el.buffered.length === 0)
         ) {
           mseFailedRef.current = true;

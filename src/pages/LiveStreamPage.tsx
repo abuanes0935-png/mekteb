@@ -72,30 +72,82 @@ const CAMERA_QUALITY_SPECS: Record<
   }
 > = {
   sd: {
-    width: 854,
-    height: 480,
+    width: 960,
+    height: 540,
     frameRate: 30,
-    webrtcBitrate: 1_500_000,
-    relayBitrate: 900_000,
+    webrtcBitrate: 2_000_000,
+    relayBitrate: 1_500_000,
     labelKey: 'qualitySd',
   },
   hd: {
     width: 1280,
     height: 720,
     frameRate: 30,
-    webrtcBitrate: 2_800_000,
-    relayBitrate: 1_800_000,
+    webrtcBitrate: 4_000_000,
+    relayBitrate: 3_000_000,
     labelKey: 'qualityHd',
   },
   fhd: {
     width: 1920,
     height: 1080,
-    frameRate: 60,
-    webrtcBitrate: 4_500_000,
-    relayBitrate: 3_000_000,
+    frameRate: 30,
+    webrtcBitrate: 6_500_000,
+    relayBitrate: 5_000_000,
     labelKey: 'qualityFhd',
   },
 };
+
+function boostSdpVideoBandwidth(sdp: string | undefined, kbps: number): string | undefined {
+  if (!sdp || !Number.isFinite(kbps) || kbps <= 0) return sdp;
+  const lines = sdp.split(/\r?\n/);
+  const out: string[] = [];
+  let inVideo = false;
+  let injected = false;
+  for (const line of lines) {
+    if (line.startsWith('m=')) {
+      inVideo = line.startsWith('m=video ');
+      injected = false;
+      out.push(line);
+      continue;
+    }
+    if (inVideo && line.startsWith('b=AS:')) {
+      out.push(`b=AS:${kbps}`);
+      injected = true;
+      continue;
+    }
+    if (inVideo && !injected && line.startsWith('c=')) {
+      out.push(line);
+      out.push(`b=AS:${kbps}`);
+      injected = true;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\r\n');
+}
+
+function preferHighResVideoCodecs(pc: RTCPeerConnection): void {
+  try {
+    if (typeof RTCRtpReceiver === 'undefined' || typeof RTCRtpReceiver.getCapabilities !== 'function') return;
+    const caps = RTCRtpReceiver.getCapabilities('video');
+    if (!caps?.codecs?.length) return;
+    const rank = (mime: string) => {
+      const m = mime.toLowerCase();
+      if (m.includes('vp9')) return 0;
+      if (m.includes('h264')) return 1;
+      if (m.includes('vp8')) return 2;
+      return 3;
+    };
+    const sorted = [...caps.codecs].sort((a, b) => rank(a.mimeType) - rank(b.mimeType));
+    for (const tr of pc.getTransceivers()) {
+      if (tr.sender.track?.kind === 'video' && typeof tr.setCodecPreferences === 'function') {
+        tr.setCodecPreferences(sorted);
+      }
+    }
+  } catch {
+    // ignore unsupported codec preference APIs
+  }
+}
 
 function applyVideoSenderEncoding(pc: RTCPeerConnection, quality: CameraQuality): void {
   const spec = CAMERA_QUALITY_SPECS[quality];
@@ -109,6 +161,9 @@ function applyVideoSenderEncoding(pc: RTCPeerConnection, quality: CameraQuality)
         ...encodings[0],
         maxBitrate: spec.webrtcBitrate,
         maxFramerate: spec.frameRate,
+        scaleResolutionDownBy: 1.0,
+        priority: 'high',
+        networkPriority: 'high',
       };
       params.encodings = encodings;
       params.degradationPreference = 'maintain-resolution';
@@ -159,12 +214,12 @@ function getRelayMimeCandidates(
     return ['audio/webm;codecs=opus', 'audio/webm', 'video/webm;codecs=vp8,opus', 'video/webm'];
   }
   if (hasVideo && !hasAudio) {
-    return ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
+    return ['video/webm;codecs=vp9', 'video/webm;codecs=h264', 'video/webm;codecs=vp8', 'video/webm'];
   }
   if (mode === 'audio') {
     return ['audio/webm;codecs=opus', 'audio/webm', 'video/webm;codecs=vp8,opus', 'video/webm'];
   }
-  return ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'];
+  return ['video/webm;codecs=vp9,opus', 'video/webm;codecs=h264,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
 }
 
 const OFFLINE_STREAM: LiveStreamConfig = {
@@ -239,19 +294,19 @@ const RECORDING_PRESET_SPECS: Record<
   }
 > = {
   compact: {
-    maxWidth: 854,
-    maxHeight: 480,
-    fps: 24,
-    videoBitsPerSecond: 650_000,
-    audioBitsPerSecond: 64_000,
-    labelKey: 'recordingPresetCompact',
-  },
-  standard: {
     maxWidth: 1280,
     maxHeight: 720,
     fps: 30,
-    videoBitsPerSecond: 1_600_000,
+    videoBitsPerSecond: 1_400_000,
     audioBitsPerSecond: 96_000,
+    labelKey: 'recordingPresetCompact',
+  },
+  standard: {
+    maxWidth: 1920,
+    maxHeight: 1080,
+    fps: 30,
+    videoBitsPerSecond: 3_500_000,
+    audioBitsPerSecond: 128_000,
     labelKey: 'recordingPresetStandard',
   },
 };
@@ -675,7 +730,7 @@ export function LiveStreamPage() {
   // Host broadcast state (Admin / Owner)
   const [hostBroadcasting, setHostBroadcasting] = useState(false);
   const [broadcastMode, setBroadcastMode] = useState<'camera' | 'screen' | 'audio'>('camera');
-  const [cameraQuality, setCameraQuality] = useState<CameraQuality>('hd');
+  const [cameraQuality, setCameraQuality] = useState<CameraQuality>('fhd');
   const [actualResolution, setActualResolution] = useState('');
   const [actualVideoDims, setActualVideoDims] = useState<{
     width: number;
@@ -792,7 +847,7 @@ export function LiveStreamPage() {
     micMuted: false,
     camOff: false,
     broadcastMode: 'camera' as 'camera' | 'screen' | 'audio',
-    cameraQuality: 'hd' as CameraQuality,
+    cameraQuality: 'fhd' as CameraQuality,
   });
   universalHostStateRef.current = { micMuted, camOff, broadcastMode, cameraQuality };
   const hostPcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
@@ -1045,7 +1100,7 @@ export function LiveStreamPage() {
             .catch(() => {});
         };
 
-        recorder.start(250);
+        recorder.start(400);
       } catch {
         stopHostRelay();
       }
@@ -1167,6 +1222,8 @@ export function LiveStreamPage() {
           toast.error(t('recordingFailedNotice'));
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
 
         const frameIntervalMs = 1000 / spec.fps;
         let lastDrawMs = 0;
@@ -1435,16 +1492,31 @@ export function LiveStreamPage() {
         return { stream, effectiveMode };
       }
 
-      const baseConstraints: MediaTrackConstraints = {
+      const strictHdConstraints: MediaTrackConstraints = {
+        width:
+          quality === 'sd'
+            ? { ideal: spec.width }
+            : { min: 1280, ideal: spec.width },
+        height:
+          quality === 'sd'
+            ? { ideal: spec.height }
+            : { min: 720, ideal: spec.height },
+        aspectRatio: { ideal: 16 / 9 },
+        frameRate: { ideal: spec.frameRate },
+        ...(targetDeviceId ? { deviceId: { exact: targetDeviceId } } : { facingMode: 'user' }),
+      };
+
+      const idealConstraints: MediaTrackConstraints = {
         width: { ideal: spec.width },
         height: { ideal: spec.height },
+        aspectRatio: { ideal: 16 / 9 },
         frameRate: { ideal: spec.frameRate },
         ...(targetDeviceId ? { deviceId: { exact: targetDeviceId } } : { facingMode: 'user' }),
       };
 
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: baseConstraints,
+          video: strictHdConstraints,
           audio: HOST_AUDIO_CONSTRAINTS,
         });
       } catch (camErr) {
@@ -1461,36 +1533,44 @@ export function LiveStreamPage() {
         }
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: targetDeviceId ? { deviceId: { exact: targetDeviceId } } : true,
+            video: idealConstraints,
             audio: HOST_AUDIO_CONSTRAINTS,
           });
-        } catch (relaxedErr) {
-          const relaxedMsg =
-            relaxedErr instanceof Error ? relaxedErr.message.toLowerCase() : String(relaxedErr).toLowerCase();
-          const relaxedName = relaxedErr instanceof DOMException ? relaxedErr.name : '';
-          if (
-            relaxedName === 'NotFoundError' ||
-            relaxedName === 'DevicesNotFoundError' ||
-            relaxedName === 'OverconstrainedError' ||
-            relaxedName === 'NotReadableError' ||
-            relaxedName === 'TrackStartError' ||
-            relaxedMsg.includes('not found') ||
-            relaxedMsg.includes('requested device') ||
-            relaxedMsg.includes('could not start')
-          ) {
-            try {
-              stream = await navigator.mediaDevices.getUserMedia({ audio: HOST_AUDIO_CONSTRAINTS });
-              effectiveMode = 'audio';
-              toast.success(t('cameraUnavailableAudioFallback'));
-            } catch {
-              stream = await navigator.mediaDevices.getUserMedia({
-                video: targetDeviceId ? { deviceId: { exact: targetDeviceId } } : true,
-                audio: false,
-              });
-              effectiveMode = 'camera';
+        } catch (idealErr) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: targetDeviceId ? { deviceId: { exact: targetDeviceId } } : true,
+              audio: HOST_AUDIO_CONSTRAINTS,
+            });
+          } catch (relaxedErr) {
+            const targetErr = relaxedErr || idealErr;
+            const relaxedMsg =
+              targetErr instanceof Error ? targetErr.message.toLowerCase() : String(targetErr).toLowerCase();
+            const relaxedName = targetErr instanceof DOMException ? targetErr.name : '';
+            if (
+              relaxedName === 'NotFoundError' ||
+              relaxedName === 'DevicesNotFoundError' ||
+              relaxedName === 'OverconstrainedError' ||
+              relaxedName === 'NotReadableError' ||
+              relaxedName === 'TrackStartError' ||
+              relaxedMsg.includes('not found') ||
+              relaxedMsg.includes('requested device') ||
+              relaxedMsg.includes('could not start')
+            ) {
+              try {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: HOST_AUDIO_CONSTRAINTS });
+                effectiveMode = 'audio';
+                toast.success(t('cameraUnavailableAudioFallback'));
+              } catch {
+                stream = await navigator.mediaDevices.getUserMedia({
+                  video: targetDeviceId ? { deviceId: { exact: targetDeviceId } } : true,
+                  audio: false,
+                });
+                effectiveMode = 'camera';
+              }
+            } else {
+              throw targetErr;
             }
-          } else {
-            throw relaxedErr;
           }
         }
       }
@@ -1646,6 +1726,7 @@ export function LiveStreamPage() {
         await vTrack.applyConstraints({
           width: { ideal: spec.width },
           height: { ideal: spec.height },
+          aspectRatio: { ideal: 16 / 9 },
           frameRate: { ideal: spec.frameRate },
         });
         window.setTimeout(() => syncLocalVideoMetrics(), 350);
@@ -2125,7 +2206,13 @@ export function LiveStreamPage() {
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            aspectRatio: { ideal: 16 / 9 },
+            frameRate: { ideal: 30 },
+            facingMode: 'user',
+          },
           audio: audioConstraints,
         });
       } catch (camErr) {
@@ -2167,6 +2254,8 @@ export function LiveStreamPage() {
       for (const track of stream.getTracks()) {
         pc.addTrack(track, stream);
       }
+      preferHighResVideoCodecs(pc);
+      applyVideoSenderEncoding(pc, 'hd');
 
       const sendStageSig = async (type: 'stage-offer' | 'stage-ice', rawPayload: unknown) => {
         const { publicKeyJwk: curPub, encryptSignalForPeer: enc } = e2eeToolsRef.current;
@@ -2818,6 +2907,7 @@ export function LiveStreamPage() {
         for (const track of activeTracks) {
           pc.addTrack(track, stream);
         }
+        preferHighResVideoCodecs(pc);
         applyVideoSenderEncoding(pc, universalHostStateRef.current.cameraQuality);
 
         pc.onicecandidate = (ev) => {
@@ -2827,6 +2917,9 @@ export function LiveStreamPage() {
         };
 
         const handleDisconnect = () => {
+          if (pc.iceConnectionState === 'connected' || pc.connectionState === 'connected') {
+            applyVideoSenderEncoding(pc, universalHostStateRef.current.cameraQuality);
+          }
           if (
             pc.connectionState === 'failed' ||
             pc.connectionState === 'closed' ||
@@ -2848,8 +2941,16 @@ export function LiveStreamPage() {
         pc.oniceconnectionstatechange = handleDisconnect;
 
         const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        await sendHostSignal(sig.fromId, 'offer', pc.localDescription ?? offer);
+        const targetKbps = Math.round(
+          CAMERA_QUALITY_SPECS[universalHostStateRef.current.cameraQuality].webrtcBitrate / 1000
+        );
+        const tunedOffer: RTCSessionDescriptionInit = {
+          type: offer.type,
+          sdp: boostSdpVideoBandwidth(offer.sdp, targetKbps),
+        };
+        await pc.setLocalDescription(tunedOffer);
+        applyVideoSenderEncoding(pc, universalHostStateRef.current.cameraQuality);
+        await sendHostSignal(sig.fromId, 'offer', pc.localDescription ?? tunedOffer);
       } else if (sig.type === 'answer' && sig.payload) {
         const pc = hostPcsRef.current.get(sig.fromId);
         const answerPayload = await e2eeToolsRef.current.decryptSignalFromPeer<RTCSessionDescriptionInit>(
@@ -2870,6 +2971,7 @@ export function LiveStreamPage() {
         }
         if (pc) {
           await pc.setRemoteDescription(new RTCSessionDescription(answerPayload));
+          applyVideoSenderEncoding(pc, universalHostStateRef.current.cameraQuality);
           const queued = hostPendingIceRef.current.get(sig.fromId) ?? [];
           hostPendingIceRef.current.delete(sig.fromId);
           for (const cand of queued) {
@@ -3462,8 +3564,18 @@ export function LiveStreamPage() {
           vEl.videoHeight > 0
         ) {
           const { cameraQuality: curQuality } = universalHostStateRef.current;
-          const targetMaxW = curMode === 'screen' || curQuality === 'fhd' ? 1280 : 960;
-          const targetMaxH = curMode === 'screen' || curQuality === 'fhd' ? 720 : 540;
+          const targetMaxW =
+            curMode === 'screen' || curQuality === 'fhd'
+              ? 1600
+              : curQuality === 'hd'
+                ? 1280
+                : 960;
+          const targetMaxH =
+            curMode === 'screen' || curQuality === 'fhd'
+              ? 900
+              : curQuality === 'hd'
+                ? 720
+                : 540;
           const scale = Math.min(targetMaxW / vEl.videoWidth, targetMaxH / vEl.videoHeight, 1);
           const w = Math.max(16, Math.round(vEl.videoWidth * scale));
           const h = Math.max(16, Math.round(vEl.videoHeight * scale));
@@ -3471,10 +3583,12 @@ export function LiveStreamPage() {
             canvas.width = w;
             canvas.height = h;
           }
+          ctx2d.imageSmoothingEnabled = true;
+          ctx2d.imageSmoothingQuality = 'high';
           ctx2d.drawImage(vEl, 0, 0, w, h);
-          let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-          if (dataUrl.length > 350_000) {
-            dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+          let dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+          if (dataUrl.length > 520_000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.76);
           }
           const commaIdx = dataUrl.indexOf(',');
           if (commaIdx > 0) {
@@ -4262,7 +4376,7 @@ export function LiveStreamPage() {
 
         const el = remoteVideoRef.current;
         if (
-          Date.now() - mseStartedAt > 1800 &&
+          Date.now() - mseStartedAt > 2800 &&
           (!el || !el.buffered || el.buffered.length === 0)
         ) {
           mseFailedRef.current = true;
@@ -4728,7 +4842,10 @@ export function LiveStreamPage() {
             {actualVideoDims ? (
               (() => {
                 const targetH = CAMERA_QUALITY_SPECS[cameraQuality].height;
-                const metTarget = actualVideoDims.height >= targetH * 0.9;
+                const metTarget =
+                  cameraQuality === 'fhd'
+                    ? actualVideoDims.height >= 720
+                    : actualVideoDims.height >= targetH * 0.9;
                 return (
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold ${

@@ -7770,6 +7770,9 @@ async function startServer() {
       'phrase_skipped',
       'tajweed',
       'over3',
+      'retry_please',
+      'listen_correct',
+      'start_practice',
       'nooraniya_rule',
       'nooraniya_skipped',
       'completed_next',
@@ -7926,6 +7929,56 @@ async function startServer() {
     }
     try {
       const audio = await generateNooraniyaTileSpeech({ text, voice, mode, priority });
+      const buf = Buffer.from(audio.audioBase64, 'base64');
+      res.setHeader('Content-Type', audio.mimeType || 'audio/wav');
+      res.setHeader('Content-Length', String(buf.length));
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+      res.send(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.get('/api/quran/phrase-audio', async (req, res) => {
+    const rawText = typeof req.query.text === 'string' ? req.query.text : '';
+    // Strip Quranic waqf stop marks that are silent annotations while preserving Arabic letters & harakat
+    const text = rawText
+      .replace(/[\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 320);
+    if (!text) {
+      res.status(400).json({ error: 'text query param required' });
+      return;
+    }
+    const rawVoice = typeof req.query.voice === 'string' ? req.query.voice.trim() : 'Charon';
+    const voice: NooraniyaVoiceId =
+      rawVoice === 'Charon' ||
+      rawVoice === 'Fenrir' ||
+      rawVoice === 'Aoede' ||
+      rawVoice === 'Zephyr' ||
+      rawVoice === 'Kore'
+        ? rawVoice
+        : 'Charon';
+    const isPrewarmReq = req.query.prewarm === '1';
+    const priority = isPrewarmReq ? 'low' : 'high';
+
+    if (!isNooraniyaTileCached(text, voice, 'tajweed')) {
+      const ipKey = req.ip || 'unknown';
+      if (!checkNooraniyaAudioRateLimit(ipKey)) {
+        res.status(429).json({ error: 'Too many phrase audio requests. Please wait a moment.' });
+        return;
+      }
+    }
+    try {
+      const audio = await generateNooraniyaTileSpeech({
+        text,
+        voice,
+        mode: 'tajweed',
+        priority,
+      });
       const buf = Buffer.from(audio.audioBase64, 'base64');
       res.setHeader('Content-Type', audio.mimeType || 'audio/wav');
       res.setHeader('Content-Length', String(buf.length));

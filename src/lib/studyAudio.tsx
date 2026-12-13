@@ -36,7 +36,7 @@ export function StudyAudioProvider({ children }: { children: React.ReactNode }) 
 
   useEffect(() => {
     const el = new Audio();
-    el.preload = 'metadata';
+    el.preload = 'auto';
     audioRef.current = el;
 
     const onTime = () => {
@@ -83,18 +83,27 @@ export function StudyAudioProvider({ children }: { children: React.ReactNode }) 
         return;
       }
       const savedPos = study?.progress.audioPos[nextTrack.id] ?? 0;
+      el.preload = 'auto';
       el.src = nextTrack.src;
       el.playbackRate = rate;
       setTrack(nextTrack);
       setDuration(nextTrack.duration);
       setCurrentTime(savedPos);
-      el.onloadedmetadata = () => {
+      let seekApplied = false;
+      const applySavedSeek = () => {
+        if (seekApplied) return;
+        seekApplied = true;
         if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
         if (savedPos > 2 && savedPos < (el.duration || nextTrack.duration) - 4) {
-          el.currentTime = savedPos;
+          try {
+            el.currentTime = savedPos;
+          } catch {
+            // ignore seek before ready
+          }
         }
-        el.onloadedmetadata = null;
       };
+      el.onloadedmetadata = applySavedSeek;
+      el.oncanplay = applySavedSeek;
       el.play().catch(() => {});
       logEvent('audio_play', nextTrack.id, { positionSec: savedPos });
     },

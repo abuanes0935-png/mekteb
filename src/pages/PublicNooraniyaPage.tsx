@@ -17,11 +17,13 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  Sparkles,
   Square,
   Sun,
   Volume2,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { CelebrationOverlay } from '../components/CelebrationOverlay.tsx';
 import { PWAInstallButton } from '../components/PWAControls.tsx';
 import { Button, LanguageSwitch, Select, cn } from '../components/ui.tsx';
 import {
@@ -411,9 +413,11 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
   const [mistakeCount, setMistakeCount] = useState(0);
   const [mistakeNotes, setMistakeNotes] = useState<string[]>([]);
   const [over3Blocked, setOver3Blocked] = useState(false);
+  const [celebrationBurstId, setCelebrationBurstId] = useState(0);
   const [aiCoachFeedback, setAiCoachFeedback] = useState('');
   const [stopAlert, setStopAlert] = useState<{
-    kind: 'rule' | 'skipped' | 'over3';
+    kind: 'rule' | 'skipped' | 'over3' | 'retry';
+    attemptNum?: number;
     title: string;
     detail: string;
     expectedArabic: string;
@@ -429,6 +433,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
   const monitorTimerRef = useRef<number | null>(null);
   const liveCheckInFlightRef = useRef(false);
   const lastMonitorChunkCountRef = useRef(0);
+  const mistakeRetryCountRef = useRef(0);
   const coachAudioRef = useRef<HTMLAudioElement | null>(typeof Audio !== 'undefined' ? new Audio() : null);
   const coachSpeechSeqRef = useRef(0);
   const coachPresetCacheRef = useRef<Map<string, string>>(new Map());
@@ -598,10 +603,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         const maxAttempts = isPrewarm ? 1 : 2;
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
           if (attempt > 0) {
-            await new Promise((r) => window.setTimeout(r, 350));
+            await new Promise((r) => window.setTimeout(r, 120));
           }
           const controller = new AbortController();
-          const timeoutId = window.setTimeout(() => controller.abort(), isPrewarm ? 14000 : 16500);
+          const timeoutId = window.setTimeout(() => controller.abort(), isPrewarm ? 8500 : 10000);
           try {
             const res = await fetch(audioUrl, {
               signal: controller.signal,
@@ -684,12 +689,12 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     []
   );
 
-  // Fast 2-lane non-blocking pre-warm for first & surrounding tiles right when lesson opens
+  // Fast 4-lane non-blocking pre-warm for first & surrounding tiles right when lesson opens
   useEffect(() => {
     let cancelled = false;
     const items = activeLesson.items;
     const curIdx = Math.max(0, items.findIndex((it) => it.id === selectedItemId));
-    const prioritySlice = [...items.slice(curIdx, curIdx + 8), ...items.slice(0, 6)];
+    const prioritySlice = [...items.slice(curIdx, curIdx + 16), ...items.slice(0, 10)];
     const seenIds = new Set<string>();
     const windowItems = prioritySlice.filter((it) => {
       if (seenIds.has(it.id)) return false;
@@ -705,7 +710,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           nextIdx += 1;
           while (interactiveFetchCountRef.current > 0) {
             if (cancelled) return;
-            await new Promise((r) => window.setTimeout(r, 120));
+            await new Promise((r) => window.setTimeout(r, 45));
           }
           const spoken = getSpokenTextForItem(item, readingMode).trim();
           const timingMode = getTimingModeForItem(item, lessonNumber, readingMode);
@@ -715,10 +720,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           await fetchOrGetTileAudioSrc(spoken, reciterVoice, timingMode, { isPrewarm: true });
           if (cancelled) return;
           const elapsed = performance.now() - t0;
-          await new Promise((r) => window.setTimeout(r, elapsed < 80 ? 25 : 120));
+          await new Promise((r) => window.setTimeout(r, elapsed < 80 ? 10 : 40));
         }
       };
-      await Promise.all([runWorker(), runWorker()]);
+      await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()]);
     };
 
     void warmParallel();
@@ -815,56 +820,45 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         onFinished?.();
       };
 
-      // Primary: Web Audio API playback (immune to mobile user-gesture expiry after async fetches)
+      // Fast zero-latency path: Web Audio API when decoded buffer is already warm and context is running
       const ctx = getNooraniyaAudioCtx();
-      if (ctx && (entry.decodedBuffer || entry.arrayBuffer)) {
+      if (ctx && entry.decodedBuffer) {
         try {
           if (ctx.state === 'suspended') {
-            await Promise.race([
-              ctx.resume(),
-              new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
-            ]);
+            void ctx.resume().catch(() => {});
           }
-          if (playbackSeqRef.current !== mySeq) return;
           if (ctx.state === 'running') {
-            let audioBuf = entry.decodedBuffer;
-            if (!audioBuf && entry.arrayBuffer) {
-              audioBuf = await ctx.decodeAudioData(entry.arrayBuffer.slice(0));
-              entry.decodedBuffer = audioBuf;
+            if (activeBufferSourceRef.current) {
+              try {
+                activeBufferSourceRef.current.onended = null;
+                activeBufferSourceRef.current.stop();
+                activeBufferSourceRef.current.disconnect();
+              } catch {
+                // ignore
+              }
+              activeBufferSourceRef.current = null;
             }
-            if (playbackSeqRef.current !== mySeq) return;
-            if (audioBuf) {
-              if (activeBufferSourceRef.current) {
-                try {
-                  activeBufferSourceRef.current.onended = null;
-                  activeBufferSourceRef.current.stop();
-                  activeBufferSourceRef.current.disconnect();
-                } catch {
-                  // ignore
-                }
+            const source = ctx.createBufferSource();
+            source.buffer = entry.decodedBuffer;
+            source.playbackRate.value = rate;
+            source.connect(ctx.destination);
+            source.onended = () => {
+              if (activeBufferSourceRef.current === source) {
                 activeBufferSourceRef.current = null;
               }
-              const source = ctx.createBufferSource();
-              source.buffer = audioBuf;
-              source.playbackRate.value = rate;
-              source.connect(ctx.destination);
-              source.onended = () => {
-                if (activeBufferSourceRef.current === source) {
-                  activeBufferSourceRef.current = null;
-                }
-                finishSafely();
-              };
-              activeBufferSourceRef.current = source;
-              source.start(0);
-              return;
-            }
+              finishSafely();
+            };
+            activeBufferSourceRef.current = source;
+            source.start(0);
+            return;
           }
         } catch {
-          // Fall back to HTMLAudioElement below
+          // Fall back to immediate HTMLAudioElement below
         }
       }
 
-      // Fallback: HTMLAudioElement playback
+      // Immediate HTMLAudioElement playback (no blocking 600ms resume/decode wait)
+      preDecodeIntoEntry(entry);
       const audio = audioRef.current ?? new Audio();
       audioRef.current = audio;
       audio.pause();
@@ -876,12 +870,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       };
       audio.src = entry.src;
       audio.playbackRate = rate;
-      try {
-        audio.currentTime = 0;
-      } catch {
-        // ignore before metadata
-      }
-      audio.load();
       try {
         await audio.play();
       } catch {
@@ -941,13 +929,13 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     [playSingleItemOnce, stopAudio]
   );
 
-  // Quick click on a Nooraniya box: unlocks audio synchronously & plays teacher pronunciation clearly
+  // Quick click on a Nooraniya box: unlocks Web Audio synchronously & plays teacher pronunciation clearly
   const handleSelectAndSpeakBox = useCallback(
     (item: NooraniyaItem) => {
       autoPracticeRef.current = false;
       stopAudio();
       stopCoachSpeech();
-      unlockAudioElement(audioRef.current);
+      unlockNooraniyaAudioCtx();
       setRepeatScope('item');
       setCurrentRepeatDone(1);
       setSelectedItemId(item.id);
@@ -959,28 +947,63 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
   );
 
   const warmCoachPresets = useCallback(async (targetLang: 'am' | 'ar' | 'en') => {
-    const kinds = ['nooraniya_rule', 'nooraniya_skipped', 'over3', 'completed_next'] as const;
-    for (const kind of kinds) {
-      const key = `${targetLang}:${kind}:v3`;
-      if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) continue;
-      coachPresetWarmingRef.current.add(key);
-      try {
-        const resp = await fetch(
-          `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=3`
-        );
-        if (resp.ok) {
-          const blob = await resp.blob();
-          if (blob.type.toLowerCase().startsWith('audio/') && blob.size > 100) {
-            coachPresetCacheRef.current.set(key, URL.createObjectURL(blob));
+    const kinds = [
+      'retry_please',
+      'listen_correct',
+      'start_practice',
+      'completed_next',
+      'nooraniya_rule',
+      'nooraniya_skipped',
+      'over3',
+    ] as const;
+    const browserCache = await openNooraniyaBrowserCache();
+    await Promise.all(
+      kinds.map(async (kind) => {
+        const key = `${targetLang}:${kind}:v3`;
+        if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) return;
+        coachPresetWarmingRef.current.add(key);
+        const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=3`;
+        try {
+          if (browserCache) {
+            const hit = await browserCache.match(clipUrl);
+            if (hit) {
+              const blob = await hit.blob();
+              if (blob.size > 100) {
+                coachPresetCacheRef.current.set(key, URL.createObjectURL(blob));
+                return;
+              }
+            }
           }
+          const resp = await fetch(clipUrl);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (blob.type.toLowerCase().startsWith('audio/') && blob.size > 100) {
+              if (browserCache) {
+                void browserCache
+                  .put(
+                    clipUrl,
+                    new Response(blob.slice(0), {
+                      status: 200,
+                      headers: { 'Content-Type': blob.type || 'audio/wav' },
+                    })
+                  )
+                  .catch(() => {});
+              }
+              coachPresetCacheRef.current.set(key, URL.createObjectURL(blob));
+            }
+          }
+        } catch {
+          // retry on demand
+        } finally {
+          coachPresetWarmingRef.current.delete(key);
         }
-      } catch {
-        // retry on demand
-      } finally {
-        coachPresetWarmingRef.current.delete(key);
-      }
-    }
+      })
+    );
   }, []);
+
+  useEffect(() => {
+    void warmCoachPresets(lang);
+  }, [lang, warmCoachPresets]);
 
   // Play crisp clear model correction for active (or overridden skipped) box & invoke onFinished when done
   const playSlowModelCorrection = useCallback(
@@ -1003,68 +1026,14 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     [activeItem, playSingleItemOnce, stopAudio]
   );
 
-  // Speak teacher correction strictly in the active website language, then optionally play Arabic teacher pronunciation
-  const speakCoachCorrection = useCallback(
+  // Play cached preset clip cleanly (retry_please / listen_correct / start_practice / completed_next)
+  const playCachedCoachClip = useCallback(
     async (
-      spokenText: string,
+      kind: 'retry_please' | 'listen_correct' | 'start_practice' | 'completed_next',
       targetLang: 'am' | 'ar' | 'en',
-      playModelAfter: boolean,
+      fallbackText: string,
       onFinished?: () => void
     ) => {
-      stopCoachSpeech();
-      const mySeq = coachSpeechSeqRef.current;
-      const clean = spokenText.trim();
-      if (!clean) {
-        if (playModelAfter) {
-          playSlowModelCorrection(undefined, onFinished);
-        } else {
-          onFinished?.();
-        }
-        return;
-      }
-
-      const proceedAfter = () => {
-        if (coachSpeechSeqRef.current !== mySeq) return;
-        if (playModelAfter) {
-          playSlowModelCorrection(undefined, onFinished);
-        } else {
-          onFinished?.();
-        }
-      };
-
-      try {
-        const res = await apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
-          method: 'POST',
-          body: JSON.stringify({ text: clean, lang: targetLang, voice: 'Charon' }),
-        });
-        if (coachSpeechSeqRef.current !== mySeq) return;
-        if (res.audioBase64) {
-          const audio = coachAudioRef.current ?? new Audio();
-          coachAudioRef.current = audio;
-          audio.pause();
-          audio.src = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
-          audio.onended = proceedAfter;
-          audio.onerror = () => speakBrowserFallback(clean, targetLang, proceedAfter);
-          await audio.play().catch(() => {
-            if (coachSpeechSeqRef.current === mySeq) {
-              speakBrowserFallback(clean, targetLang, proceedAfter);
-            }
-          });
-          return;
-        }
-      } catch {
-        // fallback below
-      }
-      if (coachSpeechSeqRef.current !== mySeq) return;
-      speakBrowserFallback(clean, targetLang, proceedAfter);
-    },
-    [playSlowModelCorrection, stopCoachSpeech]
-  );
-
-  // Play cached "በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።" praise clip & invoke callback
-  const playCompletedNextClip = useCallback(
-    async (targetLang: 'am' | 'ar' | 'en', fallbackMsg: string, onFinished?: () => void) => {
-      stopCoachSpeech();
       const mySeq = coachSpeechSeqRef.current;
       const doneSafely = () => {
         if (coachSpeechSeqRef.current === mySeq) {
@@ -1072,12 +1041,12 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         }
       };
 
-      const key = `${targetLang}:completed_next:v3`;
+      const key = `${targetLang}:${kind}:v3`;
       let clipSrc = coachPresetCacheRef.current.get(key) ?? '';
       if (!clipSrc) {
         try {
           const resp = await fetch(
-            `/api/quran/coach-clip?kind=completed_next&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=3`
+            `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=3`
           );
           if (resp.ok) {
             const blob = await resp.blob();
@@ -1098,100 +1067,104 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         coachAudioRef.current = audio;
         audio.pause();
         audio.src = clipSrc;
-        audio.playbackRate = 1.0;
+        audio.playbackRate = 1.02;
         audio.onended = doneSafely;
-        audio.onerror = () => speakBrowserFallback(fallbackMsg, targetLang, doneSafely);
+        audio.onerror = () => speakBrowserFallback(fallbackText, targetLang, doneSafely);
         audio.play().catch(() => {
           if (coachSpeechSeqRef.current === mySeq) {
-            speakBrowserFallback(fallbackMsg, targetLang, doneSafely);
+            speakBrowserFallback(fallbackText, targetLang, doneSafely);
           }
         });
         return;
       }
 
-      void speakCoachCorrection(fallbackMsg, targetLang, false, onFinished);
+      try {
+        const res = await apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
+          method: 'POST',
+          body: JSON.stringify({ text: fallbackText, lang: targetLang, voice: 'Charon' }),
+        });
+        if (coachSpeechSeqRef.current !== mySeq) return;
+        if (res.audioBase64) {
+          const audio = coachAudioRef.current ?? new Audio();
+          coachAudioRef.current = audio;
+          audio.pause();
+          audio.src = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
+          audio.onended = doneSafely;
+          audio.onerror = () => speakBrowserFallback(fallbackText, targetLang, doneSafely);
+          await audio.play().catch(() => speakBrowserFallback(fallbackText, targetLang, doneSafely));
+          return;
+        }
+      } catch {
+        // fallback below
+      }
+      if (coachSpeechSeqRef.current === mySeq) {
+        speakBrowserFallback(fallbackText, targetLang, doneSafely);
+      }
     },
-    [speakCoachCorrection, stopCoachSpeech]
+    []
   );
 
-  // Instant gentle voice adjustment -> slow Arabic teacher pronunciation -> hands-free auto-resume
-  const playInstantStopCoach = useCallback(
-    async (
-      presetKind: 'nooraniya_rule' | 'nooraniya_skipped' | 'over3',
-      targetLang: 'am' | 'ar' | 'en',
-      overrideItem?: NooraniyaItem,
-      onAllFinished?: () => void
-    ) => {
+  // Full guided teacher correction sequence: "እባክዎ ትክክለኛውን ንባብ ያድምጡ" -> teacher audio -> "እባክዎ ልምምድ ይጀምሩ"
+  const playGuidedTeacherWithPracticePrompt = useCallback(
+    async (opts?: {
+      targetLang?: 'am' | 'ar' | 'en';
+      overrideItem?: NooraniyaItem;
+      onAllFinished?: () => void;
+    }) => {
       stopCoachSpeech();
+      const targetLang = opts?.targetLang ?? langRef.current;
       const mySeq = coachSpeechSeqRef.current;
-      const proceedToModel = () => {
+
+      const listenPrompt =
+        targetLang === 'ar'
+          ? 'من فضلك استمع إلى التلاوة الصحيحة.'
+          : targetLang === 'en'
+            ? 'Please listen to the correct recitation.'
+            : 'እባክዎ ትክክለኛውን ንባብ ያድምጡ።';
+      const startPrompt =
+        targetLang === 'ar'
+          ? 'من فضلك ابدأ التدريب.'
+          : targetLang === 'en'
+            ? 'Please start practicing.'
+            : 'እባክዎ ልምምድ ይጀምሩ።';
+
+      const playStartPromptStep = () => {
         if (coachSpeechSeqRef.current !== mySeq) return;
-        playSlowModelCorrection(overrideItem, onAllFinished);
+        setAiCoachFeedback(startPrompt);
+        void playCachedCoachClip('start_practice', targetLang, startPrompt, opts?.onAllFinished);
       };
 
-      const key = `${targetLang}:${presetKind}:v3`;
-      let leadSrc = coachPresetCacheRef.current.get(key) ?? '';
-      if (!leadSrc) {
-        try {
-          const resp = await fetch(
-            `/api/quran/coach-clip?kind=${encodeURIComponent(presetKind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=3`
-          );
-          if (resp.ok) {
-            const blob = await resp.blob();
-            if (blob.size > 44) {
-              leadSrc = URL.createObjectURL(blob);
-              coachPresetCacheRef.current.set(key, leadSrc);
-            }
-          }
-        } catch {
-          // fallback below
-        }
-      }
+      const playModelStep = () => {
+        if (coachSpeechSeqRef.current !== mySeq) return;
+        playSlowModelCorrection(opts?.overrideItem, playStartPromptStep);
+      };
 
-      if (coachSpeechSeqRef.current !== mySeq) return;
-      if (leadSrc) {
-        const audio = coachAudioRef.current ?? new Audio();
-        coachAudioRef.current = audio;
-        audio.pause();
-        audio.src = leadSrc;
-        audio.playbackRate = 1.02;
-        audio.onended = proceedToModel;
-        audio.onerror = proceedToModel;
-        audio.play().catch(proceedToModel);
-        return;
-      }
-
-      const fallbackLine =
-        presetKind === 'nooraniya_skipped'
-          ? targetLang === 'ar'
-            ? 'تعديل بسيط فقط الآن — لنكمل معاً من هذه الخانة.'
-            : targetLang === 'en'
-              ? 'Just a small adjustment now — let us continue gently from this box.'
-              : 'አሁን ትንሽ ማስተካከያ ብቻ — ከዚችው ሳጥን አብረን እንቀጥል።'
-          : presetKind === 'nooraniya_rule'
-            ? targetLang === 'ar'
-              ? 'تعديل بسيط فقط الآن — لنضبط معاً نطق هذا الحرف برفق.'
-              : targetLang === 'en'
-                ? 'Just a small adjustment now — let us gently adjust this letter together.'
-                : 'አሁን ትንሽ ማስተካከያ ብቻ — የዚህችን ፊደል ድምጽ አብረን እናስተካክል።'
-            : targetLang === 'ar'
-              ? 'تعديل بسيط فقط الآن — لنستمع للتلاوة الصحيحة ثم نواصل معاً.'
-              : targetLang === 'en'
-                ? 'Just a small adjustment now — let us hear the right recitation and continue.'
-                : 'አሁን ትንሽ ማስተካከያ ብቻ — ትክክለኛውን አዳምጠን አብረን እንቀጥል።';
-      void speakCoachCorrection(fallbackLine, targetLang, true, onAllFinished);
+      setAiCoachFeedback(listenPrompt);
+      await playCachedCoachClip('listen_correct', targetLang, listenPrompt, playModelStep);
     },
-    [playSlowModelCorrection, speakCoachCorrection, stopCoachSpeech]
+    [playCachedCoachClip, playSlowModelCorrection, stopCoachSpeech]
   );
 
-  // Warm Guiding Intervention: gently pauses mic, plays pleasant soft chime, speaks gentle guidance & model audio, then auto-resumes listening
+  // Play cached "በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።" praise clip & invoke callback
+  const playCompletedNextClip = useCallback(
+    async (targetLang: 'am' | 'ar' | 'en', fallbackMsg: string, onFinished?: () => void) => {
+      stopCoachSpeech();
+      await playCachedCoachClip('completed_next', targetLang, fallbackMsg, onFinished);
+    },
+    [playCachedCoachClip, stopCoachSpeech]
+  );
+
+  // Unified 3-Attempt Guided Correction:
+  // Attempts 1, 2, 3 -> pause mic cleanly, say "እባክዎ ደግመው በትክክል ያንብቡ", and auto-resume listening for 3 retries.
+  // After 3 failed attempts (> 3) -> say "እባክዎ ትክክለኛውን ንባብ ያድምጡ" -> teacher speaks -> say "እባክዎ ልምምድ ይጀምሩ" -> reset & auto-resume mic!
   const triggerImmediateStop = useCallback(
     (opts: {
-      kind: 'rule' | 'skipped' | 'over3';
+      kind: 'rule' | 'skipped' | 'over3' | 'word';
       rules?: string[];
       jumpedToArabic?: string | null;
       detailOverride?: string;
       expectedItemOverride?: NooraniyaItem;
+      forceTeacherNow?: boolean;
     }) => {
       const activeLang = langRef.current;
       const shouldResumeAfter = autoPracticeRef.current;
@@ -1211,12 +1184,12 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         }
       }
       setIsListening(false);
-      setOver3Blocked(true);
+
+      const attempt = opts.forceTeacherNow ? 4 : mistakeRetryCountRef.current + 1;
+      mistakeRetryCountRef.current = attempt;
+      setMistakeCount(Math.min(3, attempt));
 
       playTirrAlertSound();
-      if (opts.kind === 'over3') {
-        window.setTimeout(() => playOver3LimitChime(), 130);
-      }
 
       const targetItem = opts.expectedItemOverride ?? activeItem;
       if (targetItem && targetItem.id !== activeItem?.id) {
@@ -1227,77 +1200,81 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       const expectedPhonetic = targetItem?.phonetic ?? '';
       const rulesList = opts.rules?.filter(Boolean) ?? [];
 
-      let title = '';
-      let detail = '';
+      const retryVoiceLine =
+        activeLang === 'ar'
+          ? 'من فضلك أعد القراءة بشكل صحيح.'
+          : activeLang === 'en'
+            ? 'Please read it again accurately.'
+            : 'እባክዎ ደግመው በትክክል ያንብቡ።';
 
-      if (opts.kind === 'rule') {
-        title =
+      if (attempt <= 3) {
+        setOver3Blocked(false);
+        const retryTitle =
           activeLang === 'ar'
-            ? 'تعديل بسيط فقط الآن — لنضبط النطق معاً'
+            ? `من فضلك أعد القراءة بشكل صحيح (${attempt}/3)`
             : activeLang === 'en'
-              ? 'Just a small adjustment now — let us polish this sound'
-              : 'አሁን ትንሽ ማስተካከያ ብቻ — አነባበቡን አብረን እናስተካክል';
-        const rulesStr = rulesList.join('፣ ');
-        const defaultDetail =
-          activeLang === 'ar'
-            ? `تعديل بسيط فقط الآن${rulesStr ? ` (${rulesStr})` : ''}: «${expectedArabic}» (${expectedPhonetic}).`
-            : activeLang === 'en'
-              ? `Just a small adjustment now${rulesStr ? ` (${rulesStr})` : ''}: «${expectedArabic}» (${expectedPhonetic}).`
-              : `አሁን ትንሽ ማስተካከያ ብቻ${rulesStr ? ` (${rulesStr})` : ''} — አብረን እንበለው፦ «${expectedArabic}» (${expectedPhonetic})`;
-        detail = opts.detailOverride?.trim()
-          ? `${opts.detailOverride.trim()}${
-              expectedArabic && !opts.detailOverride.includes(expectedArabic)
-                ? activeLang === 'ar'
-                  ? ` — لنجرب معاً: «${expectedArabic}»`
-                  : activeLang === 'en'
-                    ? ` — Let us read: «${expectedArabic}»`
-                    : ` — አብረን እንበለው፦ «${expectedArabic}»`
-                : ''
-            }`
-          : defaultDetail;
-      } else if (opts.kind === 'skipped') {
-        title =
-          activeLang === 'ar'
-            ? 'تعديل بسيط فقط الآن — لنقرأ هذه الخانة معاً'
-            : activeLang === 'en'
-              ? 'Just a small adjustment now — let us read this box together'
-              : 'አሁን ትንሽ ማስተካከያ ብቻ — ይህችን ሳጥን አብረን እንቅራ';
-        const jumpedAr = opts.jumpedToArabic ? ` (${opts.jumpedToArabic})` : '';
-        const defaultSkip =
-          activeLang === 'ar'
-            ? `تعديل بسيط فقط الآن${jumpedAr} — لنقرأ هذه الخانة معاً: «${expectedArabic}» (${expectedPhonetic}).`
-            : activeLang === 'en'
-              ? `Just a small adjustment now${jumpedAr} — let us read this box together: «${expectedArabic}» (${expectedPhonetic}).`
-              : `አሁን ትንሽ ማስተካከያ ብቻ${jumpedAr} — ይህችን ሳጥን አብረን እንበላት፦ «${expectedArabic}» (${expectedPhonetic})`;
-        detail = opts.detailOverride?.trim()
-          ? `${opts.detailOverride.trim()}${
-              expectedArabic && !opts.detailOverride.includes(expectedArabic)
-                ? activeLang === 'ar'
-                  ? ` — لنقرأ الآن معاً: «${expectedArabic}»`
-                  : activeLang === 'en'
-                    ? ` — Let us try now: «${expectedArabic}»`
-                    : ` — አብረን እንቅራው፦ «${expectedArabic}»`
-                : ''
-            }`
-          : defaultSkip;
-      } else {
-        title =
-          activeLang === 'ar'
-            ? 'تعديل بسيط فقط الآن — لنستمع معاً بهدوء'
-            : activeLang === 'en'
-              ? 'Just a small adjustment now — let us listen smoothly'
-              : 'አሁን ትንሽ ማስተካከያ ብቻ — ትክክለኛውን አዳምጠን እንቀጥል';
-        detail =
+              ? `Please read it again accurately (${attempt}/3)`
+              : `እባክዎ ደግመው በትክክል ያንብቡ (${attempt}/3)`;
+
+        const hintPart =
           opts.detailOverride?.trim() ||
-          (activeLang === 'ar'
-            ? `تعديل بسيط فقط الآن — لنستمع للنطق الصحيح ثم نردد معاً: «${expectedArabic}» (${expectedPhonetic}).`
-            : activeLang === 'en'
-              ? `Just a small adjustment now — let us listen to the teacher and glide into: «${expectedArabic}» (${expectedPhonetic}).`
-              : `አሁን ትንሽ ማስተካከያ ብቻ — ትክክለኛውን ድምጽ አዳምጠን አብረን እንለማመድ፦ «${expectedArabic}» (${expectedPhonetic})`);
+          (rulesList.length > 0
+            ? rulesList.join('፣ ')
+            : opts.jumpedToArabic
+              ? opts.jumpedToArabic
+              : '');
+
+        setStopAlert({
+          kind: 'retry',
+          attemptNum: attempt,
+          title: retryTitle,
+          detail: hintPart ? `${retryVoiceLine} (${hintPart})` : retryVoiceLine,
+          expectedArabic,
+          expectedPhonetic,
+          rules: rulesList,
+          jumpedToArabic: opts.jumpedToArabic ?? null,
+        });
+        setAiCoachFeedback(retryVoiceLine);
+
+        window.setTimeout(() => {
+          stopCoachSpeech();
+          void playCachedCoachClip('retry_please', activeLang, retryVoiceLine, () => {
+            if (!shouldResumeAfter || !autoPracticeRef.current) return;
+            if (autoResumeTimerRef.current !== null) {
+              window.clearTimeout(autoResumeTimerRef.current);
+            }
+            autoResumeTimerRef.current = window.setTimeout(() => {
+              autoResumeTimerRef.current = null;
+              if (autoPracticeRef.current && !listeningActiveRef.current) {
+                void startListeningRef.current();
+              }
+            }, 220);
+          });
+        }, 120);
+        return;
       }
 
+      // Attempt > 3: After 3 unsuccessful retries -> play "እባክዎ ትክክለኛውን ንባብ ያድምጡ" -> teacher -> "እባክዎ ልምምድ ይጀምሩ"
+      setOver3Blocked(true);
+      window.setTimeout(() => playOver3LimitChime(), 130);
+
+      const title =
+        activeLang === 'ar'
+          ? 'من فضلك استمع إلى التلاوة الصحيحة'
+          : activeLang === 'en'
+            ? 'Please listen to the correct recitation'
+            : 'እባክዎ ትክክለኛውን ንባብ ያድምጡ';
+
+      const detail =
+        opts.detailOverride?.trim() ||
+        (activeLang === 'ar'
+          ? `من فضلك استمع إلى التلاوة الصحيحة ثم ابدأ التدريب: «${expectedArabic}» (${expectedPhonetic}).`
+          : activeLang === 'en'
+            ? `Please listen to the correct recitation, then start practicing: «${expectedArabic}» (${expectedPhonetic}).`
+            : `እባክዎ ትክክለኛውን ንባብ ያድምጡ፣ ከዚያም ልምምድ ይጀምሩ፦ «${expectedArabic}» (${expectedPhonetic})`);
+
       setStopAlert({
-        kind: opts.kind,
+        kind: 'over3',
         title,
         detail,
         expectedArabic,
@@ -1306,45 +1283,42 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         jumpedToArabic: opts.jumpedToArabic ?? null,
       });
       setAiCoachFeedback(detail);
-      const presetKind: 'nooraniya_rule' | 'nooraniya_skipped' | 'over3' =
-        opts.kind === 'rule'
-          ? 'nooraniya_rule'
-          : opts.kind === 'skipped'
-            ? 'nooraniya_skipped'
-            : 'over3';
+
       window.setTimeout(() => {
-        void playInstantStopCoach(presetKind, activeLang, targetItem, () => {
-          if (!shouldResumeAfter || !autoPracticeRef.current) return;
-          if (autoResumeTimerRef.current !== null) {
-            window.clearTimeout(autoResumeTimerRef.current);
-          }
-          autoResumeTimerRef.current = window.setTimeout(() => {
-            autoResumeTimerRef.current = null;
-            if (!autoPracticeRef.current || listeningActiveRef.current) return;
+        void playGuidedTeacherWithPracticePrompt({
+          targetLang: activeLang,
+          overrideItem: targetItem,
+          onAllFinished: () => {
+            mistakeRetryCountRef.current = 0;
+            setMistakeCount(0);
             setOver3Blocked(false);
             setStopAlert(null);
-            if (opts.kind === 'over3') {
-              setMistakeCount(0);
+            if (!shouldResumeAfter || !autoPracticeRef.current) return;
+            if (autoResumeTimerRef.current !== null) {
+              window.clearTimeout(autoResumeTimerRef.current);
             }
-            void startListeningRef.current();
-          }, 240);
+            autoResumeTimerRef.current = window.setTimeout(() => {
+              autoResumeTimerRef.current = null;
+              if (!autoPracticeRef.current || listeningActiveRef.current) return;
+              void startListeningRef.current();
+            }, 240);
+          },
         });
       }, 140);
     },
-    [activeItem, clearLiveMonitor, playInstantStopCoach]
+    [
+      activeItem,
+      clearLiveMonitor,
+      playCachedCoachClip,
+      playGuidedTeacherWithPracticePrompt,
+      stopCoachSpeech,
+    ]
   );
 
   const registerMistake = useCallback(
     (label: string) => {
-      playTirrAlertSound();
       setMistakeNotes((prev) => [label, ...prev].slice(0, 6));
-      setMistakeCount((prev) => {
-        const next = prev + 1;
-        if (next > 3) {
-          window.setTimeout(() => triggerImmediateStop({ kind: 'over3' }), 180);
-        }
-        return next;
-      });
+      triggerImmediateStop({ kind: 'word', detailOverride: label });
     },
     [triggerImmediateStop]
   );
@@ -1448,7 +1422,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         setAiCoachFeedback(res.feedback || '');
 
         if (res.itemSkipped) {
-          setMistakeCount((prev) => prev + 1);
           triggerImmediateStop({
             kind: 'skipped',
             jumpedToArabic: res.jumpedToItemArabic ?? null,
@@ -1458,7 +1431,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         }
 
         if (res.ruleViolated) {
-          setMistakeCount((prev) => prev + 1);
           if (res.violatedRules?.length) {
             setMistakeNotes((prev) => [...res.violatedRules!, ...prev].slice(0, 6));
           }
@@ -1471,33 +1443,17 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         }
 
         if (res.hasMistake) {
-          playTirrAlertSound();
-          const added = Math.max(1, res.mistakeCountEstimate || 1);
           setMistakeNotes((prev) => [res.feedback || activeItem.arabic, ...prev].slice(0, 6));
-          let exceeded = false;
-          setMistakeCount((prev) => {
-            const next = prev + added;
-            if (next > 3) {
-              exceeded = true;
-              window.setTimeout(() => triggerImmediateStop({ kind: 'over3' }), 460);
-            }
-            return next;
+          triggerImmediateStop({
+            kind: 'word',
+            detailOverride: res.feedback,
           });
-          if (!exceeded && res.feedback) {
-            window.setTimeout(() => {
-              void speakCoachCorrection(res.feedback, activeLang, true, () => {
-                if (autoPracticeRef.current) {
-                  autoResumeTimerRef.current = window.setTimeout(() => {
-                    autoResumeTimerRef.current = null;
-                    if (autoPracticeRef.current && !listeningActiveRef.current) {
-                      void startListeningRef.current();
-                    }
-                  }, 220);
-                }
-              });
-            }, 380);
-          }
         } else if (res.matched) {
+          mistakeRetryCountRef.current = 0;
+          setMistakeCount(0);
+          setOver3Blocked(false);
+          setStopAlert(null);
+          setCelebrationBurstId((b) => b + 1);
           const seqDone =
             res.transcribedArabic
               ? detectNooraniyaSequentialProgress(
@@ -1558,7 +1514,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       buildOtherItemsPayload,
       clearLiveMonitor,
       playCompletedNextClip,
-      speakCoachCorrection,
       toast,
       triggerImmediateStop,
     ]
@@ -1677,6 +1632,8 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         });
 
         if (!listeningActiveRef.current) return;
+        // Avoid triggering live stop on pure silence before the user speaks
+        if (!res.transcribedArabic && !res.ruleViolated) return;
         let seqLive = null;
         if (res.transcribedArabic) {
           setSpokenTranscript(res.transcribedArabic);
@@ -1689,7 +1646,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
               ? seqLive.skippedItemIndex
               : startItemIdx;
           const skippedItemObj = activeLesson.items[skippedIdx];
-          setMistakeCount((prev) => prev + 1);
           triggerImmediateStop({
             kind: 'skipped',
             jumpedToArabic:
@@ -1704,7 +1660,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         }
         if (res.ruleViolated) {
           const curItemObj = activeLesson.items[liveItemIdxRef.current];
-          setMistakeCount((prev) => prev + 1);
           if (res.violatedRules?.length) {
             setMistakeNotes((prev) => [...res.violatedRules!, ...prev].slice(0, 6));
           }
@@ -1763,7 +1718,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
             if (jumpedItemObj && sig !== lastSkipSigRef.current) {
               lastSkipSigRef.current = sig;
               liveItemIdxRef.current = seq.skippedItemIndex;
-              setMistakeCount((prev) => prev + 1);
               triggerImmediateStop({
                 kind: 'skipped',
                 jumpedToArabic: jumpedItemObj.arabic,
@@ -1781,6 +1735,11 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
               setSelectedItemId(nextItem.id);
               if (finishedItem && lastCompletedNooraniyaIdRef.current !== finishedItem.id) {
                 lastCompletedNooraniyaIdRef.current = finishedItem.id;
+                mistakeRetryCountRef.current = 0;
+                setMistakeCount(0);
+                setOver3Blocked(false);
+                setStopAlert(null);
+                setCelebrationBurstId((b) => b + 1);
                 const activeL = langRef.current;
                 const successMsg =
                   activeL === 'ar'
@@ -1926,6 +1885,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
 
   return (
     <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground')}>
+      <CelebrationOverlay burstId={celebrationBurstId} lang={lang} />
       {!embedded && (
         <header className="bg-hero text-white border-b border-gold/25">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4">
@@ -2650,7 +2610,11 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                   )}
 
                   <div className="flex flex-wrap gap-2">
-                    <Button type="button" size="sm" onClick={() => playSlowModelCorrection()}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void playGuidedTeacherWithPracticePrompt({ targetLang: lang })}
+                    >
                       <Volume2 className="size-3.5" />
                       {lang === 'ar' ? 'اسمع الصحيح ببطء' : lang === 'en' ? 'Hear Gentle Teacher' : 'ትክክለኛውን በዝግታ ስማ'}
                     </Button>
@@ -2661,6 +2625,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                       onClick={() => {
                         autoPracticeRef.current = false;
                         stopCoachSpeech();
+                        mistakeRetryCountRef.current = 0;
                         setStopAlert(null);
                         setOver3Blocked(false);
                         setMistakeCount(0);
@@ -2710,6 +2675,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                   onClick={() => {
                     autoPracticeRef.current = false;
                     stopCoachSpeech();
+                    mistakeRetryCountRef.current = 0;
                     setMistakeCount(0);
                     setMistakeNotes([]);
                     setOver3Blocked(false);
@@ -2725,7 +2691,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
 
               {isListening && (
                 <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                  <span className="size-2.5 animate-ping rounded-full bg-emerald-600" />
+                  <Mic className="size-3.5 shrink-0 text-emerald-700" />
                   {lang === 'ar'
                     ? 'معك بكل لطف — يتابع نطقك ويشجعك...'
                     : lang === 'en'
@@ -2836,6 +2802,14 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                     className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
                   >
                     {lang === 'ar' ? 'تجربة تنبيه التخطي' : lang === 'en' ? 'Try Skip Guidance' : 'መዝለል እርማት ሞክር'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCelebrationBurstId((b) => b + 1)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#0369A1] hover:bg-sky-100"
+                  >
+                    <Sparkles className="size-3" />
+                    {lang === 'ar' ? 'احتفال الأزهار' : lang === 'en' ? 'Preview Flowers' : 'አበባ እና ርችት ሞክር'}
                   </button>
                 </div>
               </div>

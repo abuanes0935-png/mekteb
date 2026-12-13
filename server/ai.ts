@@ -1140,29 +1140,29 @@ export type CoachPresetKind =
 
 export const COACH_PRESET_SCRIPTS: Record<CoachPresetKind, Record<'am' | 'ar' | 'en', string>> = {
   ayah_skipped: {
-    am: 'አሁን ትንሽ ማስተካከያ ብቻ — ይህን አንቀጽ ሳናልፍ አብረን እንቅራው።',
-    ar: 'تعديل بسيط فقط الآن — لنقرأ هذه الآية معاً دون أن نتجاوزها.',
-    en: 'Just a small adjustment now — let us read this Ayah together without skipping.',
+    am: 'ምንም አይደል፣ ቀስ ብለን ይህን አንቀጽ ሳናልፍ አብረን እንቅራው።',
+    ar: 'لا بأس، لنقرأ هذه الآية معاً بهدوء دون أن نتجاوزها.',
+    en: 'No worries at all — let us read this Ayah calmly in order.',
   },
   phrase_skipped: {
-    am: 'አሁን ትንሽ ማስተካከያ ብቻ — እዚች ጋር ያለችውን ቃል አብረን እንበላት።',
-    ar: 'تعديل بسيط فقط الآن — لنقرأ هذه الكلمات معاً لتكتمل الآية.',
-    en: 'Just a small adjustment now — let us read this phrase together.',
+    am: 'ምንም አይደል፣ እዚች ጋር ያለችውን ቃል ቀስ ብለን አብረን እንበላት።',
+    ar: 'لا بأس، لنقرأ هذه الكلمات معاً بهدوء.',
+    en: 'No worries — let us read this short phrase together calmly.',
   },
   tajweed: {
-    am: 'አሁን ትንሽ ማስተካከያ ብቻ — የዚህችን ቦታ ተጅዊድ አብረን እናስተካክል።',
-    ar: 'تعديل بسيط فقط الآن — لنجوّد هذا الموضع معاً برفق.',
-    en: 'Just a small adjustment now — let us softly polish this Tajweed together.',
+    am: 'ጥሩ ሙከራ ነው! አሁን ትንሽ አስተካክለን ይህን ተጅዊድ አብረን እናሳምረው።',
+    ar: 'محاولة طيبة! لنجوّد هذا الموضع معاً برفق.',
+    en: 'Lovely effort! Let us gently polish this Tajweed together.',
   },
   over3: {
-    am: 'አሁን ትንሽ ማስተካከያ ብቻ — ትክክለኛውን አዳምጠን አብረን እንቀጥል።',
-    ar: 'تعديل بسيط فقط الآن — لنستمع للتلاوة الصحيحة ثم نواصل معاً.',
-    en: 'Just a small adjustment now — let us hear the right recitation and continue.',
+    am: 'ምንም አይጨነቁ — ትክክለኛውን ንባብ አብረን አዳምጠን ቀስ ብለን እንቀጥል።',
+    ar: 'لا تقلق أبداً — لنستمع للتلاوة الصحيحة معاً ثم نكمل بهدوء.',
+    en: 'No stress at all — let us listen calmly together and then continue.',
   },
   retry_please: {
-    am: 'እባክዎ ደግመው በትክክል ያንብቡ።',
-    ar: 'من فضلك أعد القراءة بشكل صحيح.',
-    en: 'Please read it again accurately.',
+    am: 'ምንም አይደል፣ ቀስ ብለው እንደገና ይሞክሩ።',
+    ar: 'لا بأس، أعد القراءة بهدوء واطمئنان.',
+    en: 'No worries at all, take your time and try again calmly.',
   },
   listen_correct: {
     am: 'እባክዎ ትክክለኛውን ንባብ ያድምጡ።',
@@ -1175,14 +1175,14 @@ export const COACH_PRESET_SCRIPTS: Record<CoachPresetKind, Record<'am' | 'ar' | 
     en: 'Please start practicing.',
   },
   nooraniya_rule: {
-    am: 'አሁን ትንሽ ማስተካከያ ብቻ — የዚህችን ፊደል ድምጽ አብረን እናስተካክል።',
-    ar: 'تعديل بسيط فقط الآن — لنضبط معاً نطق هذا الحرف برفق.',
-    en: 'Just a small adjustment now — let us gently adjust this letter together.',
+    am: 'ጥሩ ሙከራ ነው! አሁን የዚህችን ፊደል ድምጽ ለስላሳ አድርገን እናስተካክል።',
+    ar: 'محاولة جميلة! لنضبط نطق هذا الحرف معاً برفق.',
+    en: 'Nice try! Let us gently shape this letter together.',
   },
   nooraniya_skipped: {
-    am: 'አሁን ትንሽ ማስተካከያ ብቻ — ከዚችው ሳጥን አብረን እንቀጥል።',
-    ar: 'تعديل بسيط فقط الآن — لنكمل معاً من هذه الخانة.',
-    en: 'Just a small adjustment now — let us continue gently from this box.',
+    am: 'ምንም አይደል፣ ቀስ ብለን ከዚችው ሳጥን አብረን እንቀጥል።',
+    ar: 'لا بأس، لنكمل معاً بهدوء من هذه الخانة.',
+    en: 'No worries — let us continue gently from this box.',
   },
   completed_next: {
     am: 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።',
@@ -1252,7 +1252,7 @@ export async function generateQuranCoachSpeech(opts: {
       ? opts.voice
       : 'Charon';
 
-  const cacheKey = `v3|${voice}|${opts.lang}|${cleanText}`;
+  const cacheKey = `v4|${voice}|${opts.lang}|${cleanText}`;
   const cached = coachTtsCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return { audioBase64: cached.audioBase64, mimeType: cached.mimeType };
@@ -1496,21 +1496,26 @@ export async function verifyQuranRecitationAudio(opts: {
                 tajweedPromptSection +
                 followingSection +
                 partialGuardNote +
-                `\n\nEvaluate the student's audio recitation strictly for ALL of:\n` +
-                `1) Sequential Ayah Continuity & Skip Check: Track every Ayah recited in the audio from Ayah #${opts.ayahNumber ?? 1} forward. ` +
-                `If the student skips Ayah #${opts.ayahNumber ?? 1}, OR completes Ayah #${opts.ayahNumber ?? 1} and then skips a subsequent Ayah before reciting a later Ayah, OR skips a middle phrase and jumps to a later phrase inside an Ayah, OR jumps to a different Surah/verse, set ayahSkipped=true!\n` +
-                `2) Tajweed rule adherence (Madd elongation lengths 2/4-5/6 beats, Ghunnah 2-beat nasalization, Qalqalah bounce, Ikhfa, Iqlab, Idgham, silent Hamzat Wasl / Lam Shamsiyyah).\n` +
-                `3) Word accuracy: catch wrong words or vowel errors.`,
+                `\n\nEvaluate the student's audio recitation with WARMTH, PATIENCE, AND FLEXIBILITY (do NOT be overly strict or nitpicky):\n` +
+                `1) Encouraging Learner Tolerance: Accept natural non-native accents, gentle breathing pauses, varied reading speeds, minor mic noise, self-corrections (if they fix a slip on the next breath, treat it as matched=true!), and approximate Tajweed beat durations (~1.5–2+ beats for Madd Tabi'i, ~3–6 beats for longer Madd). Only mark a problem when there is a CLEAR mistake (skipping an Ayah/phrase, a clearly wrong/omitted word, or clearly skipping a major Tajweed rule like omitting a long Madd or clear Ghunnah/Qalqalah).\n` +
+                `2) Sequential Ayah Continuity: Track from Ayah #${opts.ayahNumber ?? 1} forward. Flag ayahSkipped=true ONLY if they genuinely skipped an expected Ayah or jumped past a middle phrase to a later phrase.\n` +
+                `3) Silence / Mid-Breath Guard: ${opts.isInProgress ? 'If the student has barely started, is taking a breath, or the clip has mostly quiet background noise, set matched=false, hasMistake=false, tajweedViolated=false, ayahSkipped=false, and feedback="".' : 'If silent/inaudible overall, warmly invite them in feedback to read a little closer to the mic when ready.'}`,
             },
           ],
         },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           systemInstruction:
-            `You are a very warm, gentle, easy-to-talk-to Quran Tajweed teacher whose simple words make students love practicing. Be accurate so no missed Ayah or Tajweed slip goes unnoticed, yet use VERY SIMPLE, SHORT, EVERYDAY WORDS ONLY — NEVER say "Stop!", "STOP!", "አቁም!", "توقف!", "ይበርቱ", or formal heavy expressions. When an adjustment is needed in Amharic, start gently with "አሁን ትንሽ ማስተካከያ ብቻ..." (in English "Just a small adjustment now...", in Arabic "تعديل بسيط فقط الآن..."). When the student recites accurately (matched=true), praise them simply like "በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።" (or matching simple AR/EN). ` +
+            `You are a deeply kind, gentle, stress-free Quran Tajweed mentor who makes beginners feel relaxed, respected, and confident. ` +
+            `NEVER be overly strict, harsh, or intimidating. NEVER say "Stop!", "STOP!", "Wrong!", "Failed!", "አቁም!", "توقف!", or "ይበርቱ". ` +
+            `HOW-TO-FIX COACHING RULE (ESSENTIAL): Whenever hasMistake=true, tajweedViolated=true, or ayahSkipped=true, your feedback MUST be 1–2 short, super-warm, conversational sentences (under 230 characters) in ${langLabel} that: ` +
+            `(a) first comfort them gently (e.g. in Amharic "ምንም አይደል፣ ጥሩ ሙከራ ነው!", in Arabic "لا بأس، محاولة جميلة!", in English "No worries, lovely effort!"), AND ` +
+            `(b) clearly explain HOW to fix it in practical simple steps (e.g. stretch the 'aa' sound like counting two or four fingers, gently let the nasal buzz flow through the nose for Ghunnah, give a soft light bounce on Qalqalah, place the tongue gently against the upper teeth/throat, or name the missed Ayah/word cleanly), AND ` +
+            `(c) softly invite them to try at their own pace (e.g. "ቀስ ብለው እንደገና ይሞክሩ።"). ` +
+            `When the student recites well (matched=true), praise them simply like "በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።" (or matching simple AR/EN). ` +
             `STRICT LANGUAGE RULE: Write ALL text in violatedTajweedRules and feedback ONLY in ${langLabel}. ` +
-            `CRITICAL PARTIAL-AYAH GUARD: ${opts.isInProgress ? 'The student is currently mid-recitation live. Never punish an incomplete ending as a skip while they are still reading Ayah #' + (opts.ayahNumber ?? 1) + ' in order!' : 'Check full completion accurately.'} ` +
-            `Return strict JSON with: matched, hasMistake, tajweedViolated, violatedTajweedRules, ayahSkipped, skippedAyahNumbers, jumpedToAyahNumber, transcribedArabic, mistakeCountEstimate, mistakeWords, and feedback (1 short, simple sentence in ${langLabel}).`,
+            `CRITICAL PARTIAL-AYAH GUARD: ${opts.isInProgress ? 'The student is currently mid-recitation live. Never punish an incomplete ending or mid-breath pause as a mistake while they are still reading Ayah #' + (opts.ayahNumber ?? 1) + ' in order!' : 'Check overall completion gently.'} ` +
+            `Return strict JSON with: matched, hasMistake, tajweedViolated, violatedTajweedRules, ayahSkipped, skippedAyahNumbers, jumpedToAyahNumber, transcribedArabic, mistakeCountEstimate, mistakeWords, and feedback (1-2 short, warm, actionable how-to-fix sentences in ${langLabel}).`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2101,6 +2106,7 @@ export async function verifyNooraniyaRecitationAudio(opts: {
   expectedSpelling?: string;
   readingMode?: 'direct' | 'spelling';
   followingItems?: Array<{ id?: string; arabic: string; phonetic?: string }>;
+  isInProgress?: boolean;
   lang: 'am' | 'ar' | 'en';
 }): Promise<NooraniyaCheckResult> {
   const ai = getAiClient();
@@ -2143,21 +2149,27 @@ export async function verifyNooraniyaRecitationAudio(opts: {
                   ? `\nAuthentic Nooraniya Tahajji Spelling Form (ACCEPT if student recites in Tahajji spelling style OR direct pronunciation accurately): ${opts.expectedSpelling}`
                   : '') +
                 followingSection +
-                `\n\nEvaluate the student's audio strictly:\n` +
-                `1) Sequential Skip Check: Did the student skip "${opts.expectedArabic}" (or skip an intermediate item while continuing sequentially from "${opts.expectedArabic}" into Next Items #1, #2, ...)? Continuing cleanly in exact order ("${opts.expectedArabic}" -> Next Item #1 -> Next Item #2) with accurate pronunciation (either direct sound or authentic Nooraniya Tahajji spelling) is VALID (matched=true, itemSkipped=false).\n` +
-                `2) Nooraniya & Tajweed Rule Check: Check heavy (خ ص ض غ ط ق ظ) vs light articulation, accurate Harakat/Tanween vowel, Madd elongation length (2 or 4-5 or 6 beats), Sukoon stillness, Qalqalah bounce (ق ط ب ج د), Shaddah doubling, and Ghunnah 2-beat nasalization.`,
+                `\n\nEvaluate the student's audio with WARMTH, PATIENCE, AND FLEXIBILITY (do NOT be overly strict or stress the learner):\n` +
+                `1) Beginner-Friendly Tolerance: Accept natural Ethiopian/international accents, slight pauses, varied pace, self-corrections mid-breath, and either direct pronunciation OR authentic Nooraniya Tahajji spelling. Only flag a mistake on a CLEAR error (wrong letter/vowel, clearly skipped box, or clearly missing a major rule like heavy-vs-light/Madd/Shaddah/Qalqalah).\n` +
+                `2) Sequential Skip Check: Continuing cleanly in order ("${opts.expectedArabic}" -> Next Item #1 -> Next Item #2) is VALID (matched=true, itemSkipped=false). Only flag itemSkipped=true if they clearly jumped past "${opts.expectedArabic}" or an earlier box.\n` +
+                `3) Silence / In-Progress Guard: ${opts.isInProgress ? 'If the student has not spoken yet or only breathed quietly in this live clip, set matched=false, hasMistake=false, ruleViolated=false, itemSkipped=false, and feedback="".' : 'If silent overall, gently invite them to speak a bit closer when ready.'}`,
             },
           ],
         },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           systemInstruction:
-            `You are a very warm, gentle Al-Qaida Al-Nooraniya teacher whose simple everyday words make students love staying and practicing. Notice any skipped box or Makhraj/Tajweed slip accurately, yet use VERY SIMPLE, SHORT WORDS ONLY — NEVER write "Stop!", "STOP!", "አቁም!", "توقف!", or "ይበርቱ". In Amharic adjustments, say "አሁን ትንሽ ማስተካከያ ብቻ..." (English "Just a small adjustment now...", Arabic "تعديل بسيط فقط الآن...") and softly invite them to try "${opts.expectedArabic}". When matched accurately (matched=true), say "በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።" (or matching simple AR/EN). ` +
-            `TAHAJJI SPELLING ACCEPTANCE: Students often recite boxes in full Al-Qaida Al-Nooraniya Tahajji spelling style (naming the letter + harakah/rule + resulting sound, e.g., Hamza fathah a, Hamza kasrah i, a i, Hamza dammah u, a i u, or Ta fathatayn tan, Ta kasratayn tin, tan tin, Ta dammatayn tun, tan tin tun) OR direct pronunciation. Accept accurate Tahajji spelling and direct pronunciation equally! ` +
+            `You are a very warm, gentle, patient Al-Qaida Al-Nooraniya teacher whose encouraging words make beginners relax and enjoy learning. ` +
+            `NEVER be harsh, demanding, or overly strict. NEVER write "Stop!", "STOP!", "Wrong!", "Failed!", "አቁም!", "توقف!", or "ይበርቱ". ` +
+            `HOW-TO-FIX COACHING RULE (ESSENTIAL): Whenever hasMistake=true, ruleViolated=true, or itemSkipped=true, your feedback MUST be 1–2 short, soothing, practical sentences (under 230 characters) in ${langLabel} that: ` +
+            `(a) comfort them gently ("ምንም አይደል፣ ጥሩ ሙከራ ነው!" / "لا بأس، محاولة جميلة!" / "No worries, good try!"), AND ` +
+            `(b) clearly explain HOW to shape their mouth, tongue, lips, or vowel length to pronounce "${opts.expectedArabic}" cleanly (for example: open mouth gently for Fathah 'a', drop jaw slightly like a smile for Kasrah 'i', round lips forward for Dammah 'u', raise back of tongue for heavy letters خ ص ض غ ط ق ظ, stretch Madd smoothly for 2/4 beats, pause briefly on Sukoon, or double-hold Shaddah softly), AND ` +
+            `(c) softly invite them to try calmly at their own pace ("ቀስ ብለው ይሞክሩ።"). ` +
+            `When matched accurately (matched=true), praise them warmly: "በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።" (or matching simple AR/EN). ` +
+            `TAHAJJI SPELLING ACCEPTANCE: Accept accurate Tahajji spelling and direct pronunciation equally! ` +
             `STRICT LANGUAGE RULE: Write ALL text in violatedRules and feedback ONLY in ${langLabel}. ` +
             `CRITICAL SEQUENTIAL SKIP RULE: Reading ONLY "${opts.expectedArabic}" accurately OR continuing cleanly in order without skipping is valid (itemSkipped=false, matched=true). Set itemSkipped=true ONLY if they jumped past "${opts.expectedArabic}" or an intermediate item into a later item. ` +
-            `CRITICAL SILENCE/NO-SPEECH RULE: If silent or unclear, set hasMistake=true and warmly invite them in ${langLabel} to pronounce "${opts.expectedArabic}". ` +
-            `Return strict JSON matching the schema.`,
+            `Return strict JSON matching the schema with warm, practical how-to-fix feedback.`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

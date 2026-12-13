@@ -36,6 +36,7 @@ import { useI18n } from '../lib/i18n.tsx';
 import {
   TAJWEED_RULES,
   buildAyahAudioUrl,
+  buildHowToFixGuidance,
   detectSkippedAyahInSpeech,
   evaluateSpokenAgainstAyah,
   extractAyahTajweedRules,
@@ -368,6 +369,7 @@ export function PublicQuranPage({
   const coachSpeechSeqRef = useRef(0);
   const coachPresetCacheRef = useRef<Map<string, string>>(new Map());
   const coachPresetWarmingRef = useRef<Set<string>>(new Set());
+  const dynamicCoachTtsCacheRef = useRef<Map<string, string>>(new Map());
   const phraseAudioCacheRef = useRef<Map<string, string>>(new Map());
   const autoPracticeRef = useRef(false);
   const autoResumeTimerRef = useRef<number | null>(null);
@@ -821,10 +823,10 @@ export function PublicQuranPage({
       const browserCache = await openQuranAudioBrowserCache();
       await Promise.all(
         kinds.map(async (kind) => {
-          const key = `${targetLang}:${kind}:v3`;
+          const key = `${targetLang}:${kind}:v4`;
           if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) return;
           coachPresetWarmingRef.current.add(key);
-          const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=3`;
+          const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=4`;
           try {
             if (browserCache) {
               const hit = await browserCache.match(clipUrl);
@@ -872,7 +874,7 @@ export function PublicQuranPage({
   // Play cached preset clip cleanly (retry_please / listen_correct / start_practice / completed_next)
   const playCachedCoachClip = useCallback(
     async (
-      kind: 'retry_please' | 'listen_correct' | 'start_practice' | 'completed_next',
+      kind: 'retry_please' | 'listen_correct' | 'start_practice' | 'completed_next' | 'tajweed' | 'ayah_skipped',
       targetLang: 'am' | 'ar' | 'en',
       fallbackText: string,
       onFinished?: () => void
@@ -884,12 +886,12 @@ export function PublicQuranPage({
         }
       };
 
-      const key = `${targetLang}:${kind}:v3`;
+      const key = `${targetLang}:${kind}:v4`;
       let clipSrc = coachPresetCacheRef.current.get(key) ?? '';
       if (!clipSrc) {
         try {
           const resp = await fetch(
-            `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=3`
+            `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=4`
           );
           if (resp.ok) {
             const blob = await resp.blob();
@@ -945,6 +947,72 @@ export function PublicQuranPage({
       }
     },
     []
+  );
+
+  // Speak custom, warm "how to fix" guidance via cached Gemini TTS with graceful preset/browser fallback
+  const playCoachGuidanceVoice = useCallback(
+    async (
+      spokenText: string,
+      targetLang: 'am' | 'ar' | 'en',
+      onFinished?: () => void,
+      fallbackKind: 'retry_please' | 'tajweed' | 'ayah_skipped' = 'retry_please'
+    ) => {
+      const clean = spokenText.trim();
+      if (!clean) {
+        await playCachedCoachClip(fallbackKind, targetLang, spokenText, onFinished);
+        return;
+      }
+      const mySeq = coachSpeechSeqRef.current;
+      const doneSafely = () => {
+        if (coachSpeechSeqRef.current === mySeq) {
+          onFinished?.();
+        }
+      };
+
+      const cacheKey = `${targetLang}|${clean}`;
+      let src = dynamicCoachTtsCacheRef.current.get(cacheKey) ?? '';
+
+      if (!src) {
+        try {
+          const res = await apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
+            method: 'POST',
+            body: JSON.stringify({ text: clean.slice(0, 400), lang: targetLang, voice: 'Charon' }),
+          });
+          if (coachSpeechSeqRef.current !== mySeq) return;
+          if (res.audioBase64) {
+            src = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
+            if (dynamicCoachTtsCacheRef.current.size > 60) {
+              const oldest = dynamicCoachTtsCacheRef.current.keys().next().value;
+              if (oldest) dynamicCoachTtsCacheRef.current.delete(oldest);
+            }
+            dynamicCoachTtsCacheRef.current.set(cacheKey, src);
+          }
+        } catch {
+          // fall back cleanly below
+        }
+      }
+
+      if (coachSpeechSeqRef.current !== mySeq) return;
+
+      if (src) {
+        const audio = coachAudioRef.current ?? new Audio();
+        coachAudioRef.current = audio;
+        audio.pause();
+        audio.src = src;
+        audio.playbackRate = 1.0;
+        audio.onended = doneSafely;
+        audio.onerror = () => speakBrowserFallback(clean, targetLang, doneSafely);
+        audio.play().catch(() => {
+          if (coachSpeechSeqRef.current === mySeq) {
+            speakBrowserFallback(clean, targetLang, doneSafely);
+          }
+        });
+        return;
+      }
+
+      await playCachedCoachClip(fallbackKind, targetLang, clean, doneSafely);
+    },
+    [playCachedCoachClip]
   );
 
   // Play crisp single Arabic word or phrase (e.g. "قَالَ" or "ٱلْحَمْدُ") via cached /api/quran/phrase-audio
@@ -1287,49 +1355,55 @@ export function PublicQuranPage({
       const skippedPhraseClean = opts.skippedPhrase?.trim() || null;
       const rulesList = opts.rules?.filter(Boolean) ?? [];
 
-      const retryVoiceLine =
-        activeLang === 'ar'
-          ? 'من فضلك أعد القراءة بشكل صحيح.'
-          : activeLang === 'en'
-            ? 'Please read it again accurately.'
-            : 'እባክዎ ደግመው በትክክል ያንብቡ።';
+      const howToFixGuidance =
+        opts.detailOverride?.trim() ||
+        buildHowToFixGuidance({
+          ruleHint: rulesList[0] || opts.reasonWord || '',
+          targetText: skippedPhraseClean || opts.reasonWord || expectedText.split(/\s+/).slice(0, 4).join(' '),
+          skipped: opts.kind === 'ayah_skipped',
+          lang: activeLang,
+        });
 
-      // Attempts 1, 2, 3: Give 3 spoken retry chances with "እባክዎ ደግመው በትክክል ያንብቡ"
+      const spokenGuidanceLine =
+        activeLang === 'ar'
+          ? howToFixGuidance
+          : activeLang === 'en'
+            ? howToFixGuidance
+            : howToFixGuidance;
+
+      // Attempts 1, 2, 3: Warmly explain HOW to fix it aloud, then gently resume listening
       if (attempt <= 3) {
         setOver3Blocked(false);
         const retryTitle =
           activeLang === 'ar'
-            ? `من فضلك أعد القراءة بشكل صحيح (${attempt}/3)`
+            ? `لنُحسّنها معاً بهدوء (${attempt}/3)`
             : activeLang === 'en'
-              ? `Please read it again accurately (${attempt}/3)`
-              : `እባክዎ ደግመው በትክክል ያንብቡ (${attempt}/3)`;
-
-        const hintPart =
-          opts.detailOverride?.trim() ||
-          (rulesList.length > 0
-            ? rulesList.join('፣ ')
-            : opts.reasonWord
-              ? opts.reasonWord
-              : opts.kind === 'ayah_skipped'
-                ? skippedPhraseClean || `#${skippedList.join(', ')}`
-                : '');
+              ? `Let us adjust gently together (${attempt}/3)`
+              : `ቀስ ብለን እናስተካክለው (${attempt}/3)`;
 
         setStopAlert({
           kind: 'retry',
           attemptNum: attempt,
           title: retryTitle,
-          detail: hintPart ? `${retryVoiceLine} (${hintPart})` : retryVoiceLine,
+          detail: howToFixGuidance,
           expectedAyahText: expectedText || undefined,
           skippedPhrase: skippedPhraseClean,
           rules: rulesList,
           skippedAyahNumbers: opts.kind === 'ayah_skipped' ? skippedList : undefined,
           jumpedToAyahNumber: opts.jumpedToAyahNumber ?? null,
         });
-        setAiCoachFeedback(retryVoiceLine);
+        setAiCoachFeedback(howToFixGuidance);
+
+        const fallbackKind =
+          opts.kind === 'ayah_skipped'
+            ? 'ayah_skipped'
+            : opts.kind === 'tajweed'
+              ? 'tajweed'
+              : 'retry_please';
 
         window.setTimeout(() => {
           stopCoachSpeech();
-          void playCachedCoachClip('retry_please', activeLang, retryVoiceLine, () => {
+          void playCoachGuidanceVoice(spokenGuidanceLine, activeLang, () => {
             if (!shouldResumeAfter || !autoPracticeRef.current) return;
             if (autoResumeTimerRef.current !== null) {
               window.clearTimeout(autoResumeTimerRef.current);
@@ -1339,30 +1413,26 @@ export function PublicQuranPage({
               if (autoPracticeRef.current && !listeningActiveRef.current) {
                 void startListeningRef.current();
               }
-            }, 220);
-          });
+            }, 450);
+          }, fallbackKind);
         }, 120);
         return;
       }
 
-      // Attempt > 3: After 3 unsuccessful retries -> play "እባክዎ ትክክለኛውን ንባብ ያድምጡ" -> Qari -> "እባክዎ ልምምድ ይጀምሩ"
+      // Attempt > 3: Calmly play "እባክዎ ትክክለኛውን ንባብ ያድምጡ" -> Qari -> "እባክዎ ልምምድ ይጀምሩ"
       setOver3Blocked(true);
       window.setTimeout(() => playOver3LimitChime(), 110);
 
       const qariTitle =
         activeLang === 'ar'
-          ? 'من فضلك استمع إلى التلاوة الصحيحة'
+          ? 'من فضلك استمع إلى التلاوة الصحيحة بهدوء'
           : activeLang === 'en'
-            ? 'Please listen to the correct recitation'
+            ? 'Let us listen calmly to the Qari together'
             : 'እባክዎ ትክክለኛውን ንባብ ያድምጡ';
 
       const detail =
         opts.detailOverride?.trim() ||
-        (activeLang === 'ar'
-          ? `من فضلك استمع إلى التلاوة الصحيحة ثم ابدأ التدريب: «${expectedText}»`
-          : activeLang === 'en'
-            ? `Please listen to the correct recitation, then start practicing: «${expectedText}»`
-            : `እባክዎ ትክክለኛውን ንባብ ያድምጡ፣ ከዚያም ልምምድ ይጀምሩ፦ «${expectedText}»`);
+        `${howToFixGuidance} — «${expectedText}»`;
 
       setStopAlert({
         kind: 'over3',
@@ -1395,7 +1465,7 @@ export function PublicQuranPage({
               autoResumeTimerRef.current = null;
               if (!autoPracticeRef.current || listeningActiveRef.current) return;
               void startListeningRef.current();
-            }, 240);
+            }, 420);
           },
         });
       }, 140);
@@ -1404,7 +1474,7 @@ export function PublicQuranPage({
       activeAyah,
       clearLiveMonitor,
       pageData?.ayahs,
-      playCachedCoachClip,
+      playCoachGuidanceVoice,
       playGuidedQariWithPracticePrompt,
       selectedPhraseDrill,
       stopCoachSpeech,
@@ -1724,13 +1794,13 @@ export function PublicQuranPage({
         : null;
     const followingAyahs = activePhrasePractice ? [] : buildFollowingAyahsPayload();
 
-    // Rolling Gemini live guard: checks cumulative valid WebM audio every 3.2s with in-progress guard so partial Ayahs are never stopped early
+    // Gentle rolling Gemini live guard: checks every 4.2s with breathing/silence tolerance so learners are never cut off mid-word
     monitorTimerRef.current = window.setInterval(async () => {
       if (!listeningActiveRef.current || liveCheckInFlightRef.current) return;
       const chunkCount = audioChunksRef.current.length;
-      if (chunkCount < 5 || chunkCount <= lastMonitorChunkCountRef.current) return;
+      if (chunkCount < 9 || chunkCount <= lastMonitorChunkCountRef.current) return;
       const snapshotBlob = new Blob([...audioChunksRef.current], { type: recorderMime });
-      if (snapshotBlob.size < 3800 || snapshotBlob.size > 9_000_000) return;
+      if (snapshotBlob.size < 4500 || snapshotBlob.size > 9_000_000) return;
 
       liveCheckInFlightRef.current = true;
       lastMonitorChunkCountRef.current = chunkCount;
@@ -1754,6 +1824,7 @@ export function PublicQuranPage({
           skippedAyahNumbers?: number[];
           jumpedToAyahNumber?: number | null;
           transcribedArabic: string;
+          mistakeCountEstimate?: number;
           feedback: string;
         }>('/api/quran/check-recitation', {
           method: 'POST',
@@ -1770,8 +1841,8 @@ export function PublicQuranPage({
         });
 
         if (!listeningActiveRef.current) return;
-        // Avoid triggering live stop on pure silence before the user starts speaking
-        if (!res.transcribedArabic && !res.tajweedViolated) return;
+        // Avoid triggering live stop on quiet pauses or short breaths
+        if (!res.transcribedArabic || res.transcribedArabic.trim().length < 4) return;
 
         let clientSkip: {
           skipped: boolean;
@@ -1786,16 +1857,14 @@ export function PublicQuranPage({
           jumpedToAyahNumber: null,
           skippedPhrase: null,
         };
-        if (res.transcribedArabic) {
-          setSpokenTranscript(res.transcribedArabic);
-          const evalRes = evaluateSpokenAgainstAyah(
-            activePhrasePractice || activeAyah.textClean,
-            res.transcribedArabic
-          );
-          setMatchedWordIndices(evalRes.matchedIndices);
-          if (!activePhrasePractice && pageData?.ayahs && activeIdx >= 0) {
-            clientSkip = detectSkippedAyahInSpeech(activeIdx, pageData.ayahs, res.transcribedArabic);
-          }
+        setSpokenTranscript(res.transcribedArabic);
+        const evalRes = evaluateSpokenAgainstAyah(
+          activePhrasePractice || activeAyah.textClean,
+          res.transcribedArabic
+        );
+        setMatchedWordIndices(evalRes.matchedIndices);
+        if (!activePhrasePractice && pageData?.ayahs && activeIdx >= 0) {
+          clientSkip = detectSkippedAyahInSpeech(activeIdx, pageData.ayahs, res.transcribedArabic);
         }
 
         const genuineLiveSkip =
@@ -1827,21 +1896,26 @@ export function PublicQuranPage({
           if (res.violatedTajweedRules?.length) {
             setMistakeNotes((prev) => [...res.violatedTajweedRules!, ...prev].slice(0, 6));
           }
-          const curAyahObj = pageData?.ayahs?.[liveUiIdxRef.current];
-          triggerImmediateStop({
-            kind: 'tajweed',
-            rules: res.violatedTajweedRules,
-            detailOverride: res.feedback,
-            overrideTargetAyahNumber:
-              liveUiIdxRef.current > activeIdx ? curAyahObj?.number : undefined,
-          });
+          // Only pause live recitation for clear persistent slips; otherwise show gentle non-interrupting tip
+          if ((res.mistakeCountEstimate ?? 1) >= 2 && chunkCount >= 12) {
+            const curAyahObj = pageData?.ayahs?.[liveUiIdxRef.current];
+            triggerImmediateStop({
+              kind: 'tajweed',
+              rules: res.violatedTajweedRules,
+              detailOverride: res.feedback,
+              overrideTargetAyahNumber:
+                liveUiIdxRef.current > activeIdx ? curAyahObj?.number : undefined,
+            });
+          } else if (res.feedback) {
+            setAiCoachFeedback(res.feedback);
+          }
         }
       } catch {
         // silent background check error; final Stop & AI Verify remains available
       } finally {
         liveCheckInFlightRef.current = false;
       }
-    }, 3200);
+    }, 4200);
 
     const SpeechCtor = getSpeechRecCtor();
     if (SpeechCtor) {
@@ -1928,20 +2002,14 @@ export function PublicQuranPage({
             }
           }
 
-          // 2. Word-by-Word Comparison against current active Ayah or selected Phrase in sequence
+          // 2. Word-by-Word Highlighting & Auto-Advance (never interrupt on noisy browser ASR word guesses; Gemini audio handles pronunciation gently)
           const evaluation = evaluateSpokenAgainstAyah(
             activePhrasePractice || currentUiAyah.textClean,
             currentSegment
           );
           setMatchedWordIndices(evaluation.matchedIndices);
 
-          if (evaluation.newMistakeDetected && evaluation.latestMistakeWord) {
-            const sig = `${currentUiAyah.number}:${evaluation.matchedIndices.length}:${evaluation.latestMistakeWord}`;
-            if (sig !== lastSpokenErrSigRef.current) {
-              lastSpokenErrSigRef.current = sig;
-              registerMistake(evaluation.latestMistakeWord, currentUiAyah.number);
-            }
-          } else if (
+          if (
             evaluation.completedAyah &&
             lastCompletedToastAyahRef.current !== currentUiAyah.number
           ) {
@@ -2859,31 +2927,35 @@ export function PublicQuranPage({
                 </h2>
                 <span
                   className={cn(
-                    'font-mono text-xs font-bold tabular-nums',
+                    'rounded-lg border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums',
                     over3Blocked || mistakeCount > 3
-                      ? 'text-rose-700'
+                      ? 'border-amber-300 bg-amber-50 text-amber-800'
                       : mistakeCount > 0
-                        ? 'text-amber-700'
-                        : 'text-emerald-700'
+                        ? 'border-sky-200 bg-sky-50 text-[#0369A1]'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   )}
                 >
-                  {lang === 'en' ? `Mistakes: ${mistakeCount}/3` : `ስህተት: ${mistakeCount}/3`}
+                  {lang === 'ar'
+                    ? `توجيه: ${mistakeCount}/3`
+                    : lang === 'en'
+                      ? `Gentle tries: ${mistakeCount}/3`
+                      : `መሞከሪያ: ${mistakeCount}/3`}
                 </span>
               </div>
 
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-50 px-3 py-2 text-[11px] leading-relaxed text-foreground">
-                <span className="font-semibold text-emerald-800">
+              <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-foreground">
+                <span className="font-semibold text-[#0369A1]">
                   {lang === 'ar'
-                    ? 'التدريب والتهجي خطوة بخطوة:'
+                    ? 'توجيه لطيف وكيفية التعديل:'
                     : lang === 'en'
-                      ? '3-Try Guided Coach & Word Drill:'
-                      : '3 ጊዜ መሞከሪያ እና የሀረግ ልምምድ፦'}
+                      ? 'Stress-Free Coach & How-to-Fix Tips:'
+                      : 'ለስላሳ እርማት እና እንዴት ማስተካከል እንደሚቻል፦'}
                 </span>{' '}
                 {lang === 'ar'
-                  ? 'عند أي خطأ يقول المعلم «من فضلك أعد القراءة بشكل صحيح» لـ٣ محاولات، ثم يستمع معك للقارئ، وعند الصواب تنثر الأزهار والألعاب النارية!'
+                  ? 'اقرأ بهدوء وبلا توتر — عند الحاجة يشرح لك المعلم كيف تصحح المخرج أو المد بلطف، وبعد ٣ محاولات تسمع القارئ، وعند الصواب تنثر الأزهار والألعاب النارية!'
                   : lang === 'en'
-                    ? 'On any mistake, your coach prompts "Please read it again accurately" for 3 tries before playing the Qari + "Please start practicing", and celebrates with flowers & fireworks!'
-                    : 'ስህተት ሲኖር «እባክዎ ደግመው በትክክል ያንብቡ» ብሎ 3 ጊዜ ይሰማል፤ ካልተስተካከለ «እባክዎ ትክክለኛውን ንባብ ያድምጡ» ብሎ ቃሪኡን አሰምቶ «እባክዎ ልምምድ ይጀምሩ» ይላል — በትክክል ሲነበብ አበባ እና ርችት ይረጫል!'}
+                    ? 'Read comfortably without pressure — whenever helpful, your coach talks you through how to adjust your pronunciation calmly, plays the Qari after 3 tries, and celebrates with flowers & fireworks!'
+                    : 'ሳይጨነቁ ረጋ ብለው ያንብቡ — ማስተካከያ ሲያስፈልግ AIው እንዴት አድርገው ማስተካከል እንዳለብዎ በድምጽ ያስረዳዎታል፤ 3 ጊዜ ከሞከሩ በኋላ ቃሪኡን ያሰማዎታል፣ በትክክል ሲሉ አበባና ርችት ይረጫል!'}
               </div>
 
               {activeAyah && (
@@ -3031,9 +3103,21 @@ export function PublicQuranPage({
               )}
 
               {(over3Blocked || stopAlert) && (
-                <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs text-foreground space-y-2">
-                  <p className="flex items-center gap-1.5 text-sm font-bold text-amber-900">
-                    <Volume2 className="size-4 shrink-0 text-amber-800" />
+                <div
+                  className={cn(
+                    'rounded-xl border-2 p-3.5 text-xs text-foreground space-y-2',
+                    over3Blocked
+                      ? 'border-amber-300 bg-amber-50/90'
+                      : 'border-sky-300 bg-sky-50/80'
+                  )}
+                >
+                  <p
+                    className={cn(
+                      'flex items-center gap-1.5 text-sm font-bold',
+                      over3Blocked ? 'text-amber-900' : 'text-[#0369A1]'
+                    )}
+                  >
+                    <Volume2 className={cn('size-4 shrink-0', over3Blocked ? 'text-amber-800' : 'text-[#0284C7]')} />
                     {stopAlert?.title || L.over3Title}
                   </p>
                   {stopAlert?.rules && stopAlert.rules.length > 0 && (
@@ -3041,7 +3125,7 @@ export function PublicQuranPage({
                       {stopAlert.rules.map((r, i) => (
                         <span
                           key={i}
-                          className="inline-flex items-center rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900"
+                          className="inline-flex items-center rounded border border-sky-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#0369A1]"
                         >
                           {r}
                         </span>
@@ -3049,7 +3133,7 @@ export function PublicQuranPage({
                     </div>
                   )}
                   {stopAlert?.skippedAyahNumbers && stopAlert.skippedAyahNumbers.length > 0 && (
-                    <p className="font-semibold text-amber-900">
+                    <p className="font-semibold text-[#0369A1]">
                       {lang === 'ar'
                         ? `الآية التي نعود إليها: ${stopAlert.skippedAyahNumbers.join('، ')}${stopAlert.jumpedToAyahNumber ? ` (بعد الانتقال إلى ${stopAlert.jumpedToAyahNumber})` : ''}`
                         : lang === 'en'
@@ -3058,14 +3142,23 @@ export function PublicQuranPage({
                     </p>
                   )}
                   {stopAlert?.skippedPhrase && (
-                    <p dir="rtl" className="rounded border border-amber-300 bg-white px-2 py-1 font-arabic text-right text-base text-amber-900">
+                    <p dir="rtl" className="rounded border border-sky-200 bg-white px-2 py-1 font-arabic text-right text-base text-[#0369A1]">
                       {stopAlert.skippedPhrase}
                     </p>
                   )}
                   {(stopAlert?.detail || aiCoachFeedback) && (
-                    <p className="leading-relaxed text-foreground">
-                      {stopAlert?.detail || aiCoachFeedback}
-                    </p>
+                    <div className="rounded-lg border border-sky-200/80 bg-white/85 px-2.5 py-2 space-y-0.5">
+                      <p className="text-[11px] font-semibold text-[#0284C7]">
+                        {lang === 'ar'
+                          ? 'كيف نضبطها برفق:'
+                          : lang === 'en'
+                            ? 'How to adjust smoothly:'
+                            : 'እንዴት ማስተካከል እንደሚቻል፦'}
+                      </p>
+                      <p className="leading-relaxed text-foreground">
+                        {stopAlert?.detail || aiCoachFeedback}
+                      </p>
+                    </div>
                   )}
                   {stopAlert?.expectedAyahText && (
                     <div className="rounded-lg border border-primary/30 bg-background p-2.5">

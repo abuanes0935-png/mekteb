@@ -538,10 +538,10 @@ export function detectSkippedAyahInSpeech(
       continue;
     }
 
-    // 6. Unmatched spoken word (e.g. jumped to another Surah not on this page)
+    // 6. Tolerant ASR streak guard (only flag off-page jump if >= 6 consecutive unrelated words)
     unmatchedStreak += 1;
     s += 1;
-    if (unmatchedStreak >= 3) {
+    if (unmatchedStreak >= 6) {
       return {
         skipped: true,
         skippedAyahNumber: pageAyahs[ayahIdx].numberInSurah,
@@ -838,7 +838,7 @@ export function numberToAmharicWord(n: number): string {
 }
 
 /**
- * Plays a gentle, pleasant warm chime cue when a practice hint appears (never startling).
+ * Plays a very soft, pleasant two-note chime cue when a practice hint appears (never startling).
  */
 export function playTirrAlertSound(): void {
   const ctx = getAudioCtx();
@@ -848,11 +848,11 @@ export function playTirrAlertSound(): void {
   [523.25, 659.25].forEach((freq, idx) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    const start = now + idx * 0.085;
+    const start = now + idx * 0.09;
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, start);
     gain.gain.setValueAtTime(0.001, start);
-    gain.gain.linearRampToValueAtTime(0.085, start + 0.02);
+    gain.gain.linearRampToValueAtTime(0.042, start + 0.025);
     gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
     osc.connect(gain);
     gain.connect(ctx.destination);
@@ -875,13 +875,98 @@ export function playOver3LimitChime(): void {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, start);
     gain.gain.setValueAtTime(0.001, start);
-    gain.gain.linearRampToValueAtTime(0.08, start + 0.025);
+    gain.gain.linearRampToValueAtTime(0.04, start + 0.025);
     gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(start);
     osc.stop(start + 0.3);
   });
+}
+
+/**
+ * Builds warm, practical "how to fix" spoken & visual guidance from Tajweed/Nooraniya rule clues.
+ */
+export function buildHowToFixGuidance(opts: {
+  ruleHint?: string;
+  targetText?: string;
+  phoneticHint?: string;
+  skipped?: boolean;
+  lang: 'am' | 'ar' | 'en';
+}): string {
+  const raw = (opts.ruleHint || '').toLowerCase();
+  const lang = opts.lang;
+
+  if (opts.skipped) {
+    if (lang === 'ar') {
+      return 'لا بأس أبداً! لنعد بهدوء إلى الموضع المحدد ونقرأه بالترتيب دون استعجال.';
+    }
+    if (lang === 'en') {
+      return 'No worries at all! Let us return calmly to this spot and read it step by step in order.';
+    }
+    return 'ምንም አይደል! ሳንቸኩል ቀስ ብለን ወደዚች ቦታ ተመልሰን በቅደም ተከተል እንቅራት።';
+  }
+
+  if (raw.includes('madd') || raw.includes('መድ') || raw.includes('مد')) {
+    if (raw.includes('6') || raw.includes('lazim') || raw.includes('ላዚም') || raw.includes('لازم')) {
+      return lang === 'ar'
+        ? 'لتحسين المد اللازم: افتح الصوت وامدده بهدوء مقدار ست حركات متساوية دون شد، ثم أعد المحاولة برفق.'
+        : lang === 'en'
+          ? 'To smooth the long Madd: stretch the vowel gently for about six steady finger-counts without tension, then try again calmly.'
+          : 'መድ ላዚምን ለማስተካከል ድምፅዎን ሳያስጨንቁ ለስድስት ጣት ቆጠራ ያህል እኩል ሳብ አድርገው ያንብቡት።';
+    }
+    return lang === 'ar'
+      ? 'لإتقان المد: اسحب حرف المد بلطف مقدار حركتين أو أربع حركات بهدوء، ثم جرّب مرة أخرى.'
+      : lang === 'en'
+        ? 'To adjust the Madd: gently stretch the vowel smoothly for two to four finger-counts, then try again comfortably.'
+        : 'መድን ለማስተካከል የመድ ፊደሉን በለስላሳ እንደ ሁለት ወይም አራት ጣት ቆጠራ ረዘም አድርገው ይሳቡትና ቀስ ብለው ይሞክሩ።';
+  }
+
+  if (raw.includes('ghunnah') || raw.includes('ጉናህ') || raw.includes('غنة') || raw.includes('ikhfa') || raw.includes('ኢኽፋ') || raw.includes('إخفاء') || raw.includes('idgham') || raw.includes('ኢድጋም') || raw.includes('إدغام')) {
+    return lang === 'ar'
+      ? 'لضبط الغنة: دع الصوت يخرج بنعومة من الخيشوم (الأنف) مقدار حركتين دون ضغط، وأعد القراءة بهدوء.'
+      : lang === 'en'
+        ? 'To smooth the Ghunnah: let a gentle nasal hum ring softly through your nose for two beats, then try again calmly.'
+        : 'ጉናህን ለማስተካከል ድምፁን ሳያስጨንቁ በአፍንጫዎ በኩል ለሁለት ቆጠራ ያህል ለስላሳ አድርገው ያስተጋቡት።';
+  }
+
+  if (raw.includes('qalqal') || raw.includes('ቀልቀላ') || raw.includes('قلقل')) {
+    return lang === 'ar'
+      ? 'لضبط القلقلة: عند السكون على الحرف أعطه ارتداداً خفيفاً ولطيفاً دون فتحه بحركة كاملة، ثم أعد المحاولة.'
+      : lang === 'en'
+        ? 'To adjust Qalqalah: pause softly on the letter and give it a light, clean echo bounce without adding a full vowel.'
+        : 'ቀልቀላን ለማስተካከል ፊደሉ ላይ ቆም ሲሉ ሙሉ ሐረካ ሳይጨምሩ ትንሽ ለስላሳ የምትነጥር ድምፅ ይስጡትና ቀስ ብለው ይሞክሩ።';
+  }
+
+  if (raw.includes('heavy') || raw.includes('light') || raw.includes('ወፍራም') || raw.includes('ቀጭን') || raw.includes('تفخيم') || raw.includes('ترقيق')) {
+    return lang === 'ar'
+      ? 'لضبط التفخيم والترقيق: ارفع أقصى اللسان بلطف للحروف المفخمة وأرحه للحروف المرققة، ثم أعد النطق بهدوء.'
+      : lang === 'en'
+        ? 'To balance heavy and light letters: softly lift the back of your tongue for heavy letters and keep it relaxed for light ones.'
+        : 'ወፍራምና ቀጭን ፊደላትን ለማስተካከል ለወፍራም ፊደላት የምላስዎን ጀርባ ትንሽ ከፍ ያድርጉ፣ ለቀጭኖቹ ደግሞ አፍዎን ለስላሳ አድርገው ይጥሩት።';
+  }
+
+  if (raw.includes('shaddah') || raw.includes('ሸዳ') || raw.includes('شد')) {
+    return lang === 'ar'
+      ? 'لإتقان الشدة: اثبت قليلاً على الحرف المشدد وكأنه حرفان ملتصقان ثم انطلق للحركة برفق.'
+      : lang === 'en'
+        ? 'To smooth Shaddah: hold the doubled letter lightly for half a beat as two joined sounds before moving to the vowel.'
+        : 'ሸዳን ለማስተካከል የተጠበቀውን ፊደል ለአፍታ ያህል ጠበቅ አድርገው ይያዙትና ወደ ቀጣዩ ድምፅ ይለፉ።';
+  }
+
+  if (opts.targetText) {
+    return lang === 'ar'
+      ? `لا بأس، محاولة جميلة! ركز على مخارج «${opts.targetText}» ببطء ووضوح ثم أعد النطق بهدوء.`
+      : lang === 'en'
+        ? `No worries, nice effort! Relax your breath and shape «${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} clearly one sound at a time.`
+        : `ምንም አይደል፣ ጥሩ ሙከራ ነው! ትንፋሽዎን አረጋግተው «${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} ላይ ያሉትን ድምፆች በግልጽ እያወጡ ቀስ ብለው ይሞክሩ።`;
+  }
+
+  return lang === 'ar'
+    ? 'لا بأس أبداً! خذ نفساً هادئاً وانطق الحروف بوضوح وتمهّل ثم أعد المحاولة.'
+    : lang === 'en'
+      ? 'No worries at all! Take a calm breath, shape each sound clearly at your own pace, and try again.'
+      : 'ምንም አይደል! ረጋ ብለው ትንፋሽ ወስደው እያንዳንዱን ድምፅ በግልጽ እያወጡ ቀስ ብለው እንደገና ይሞክሩ።';
 }
 
 /**

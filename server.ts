@@ -8041,6 +8041,7 @@ async function startServer() {
       expectedSpelling?: string;
       readingMode?: string;
       followingItems?: Array<{ id?: string; arabic?: string; phonetic?: string }>;
+      isInProgress?: boolean;
       lang?: string;
     };
     const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
@@ -8073,6 +8074,7 @@ async function startServer() {
           typeof body.expectedSpelling === 'string' ? body.expectedSpelling.trim().slice(0, 420) : undefined,
         readingMode: body.readingMode === 'direct' ? 'direct' : 'spelling',
         followingItems,
+        isInProgress: Boolean(body.isInProgress),
         lang,
       });
       res.json(result);

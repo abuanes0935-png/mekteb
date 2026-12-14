@@ -354,14 +354,22 @@ export function PublicQuranPage({
     jumpedToAyahNumber?: number | null;
   } | null>(null);
   const [aiCoachFeedback, setAiCoachFeedback] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
   const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const headerChunkRef = useRef<Blob | null>(null);
   const lastSpokenErrSigRef = useRef('');
   const lastCompletedToastAyahRef = useRef<number | null>(null);
   const liveUiIdxRef = useRef(0);
   const listeningActiveRef = useRef(false);
   const monitorTimerRef = useRef<number | null>(null);
+  const vadTimerRef = useRef<number | null>(null);
+  const vadAnalyserRef = useRef<{ ctx: AudioContext; source: MediaStreamAudioSourceNode } | null>(null);
+  const speechDetectedAtRef = useRef(0);
+  const lastSoundAtRef = useRef(0);
+  const speechRecRestartTimerRef = useRef<number | null>(null);
+  const coachSafetyTimerRef = useRef<number | null>(null);
   const liveCheckInFlightRef = useRef(false);
   const lastMonitorChunkCountRef = useRef(0);
   const mistakeRetryCountRef = useRef(0);
@@ -523,6 +531,8 @@ export function PublicQuranPage({
     () => pageData?.ayahs.find((a) => a.number === selectedAyahNumber) ?? pageData?.ayahs[0] ?? null,
     [pageData, selectedAyahNumber]
   );
+  const activeAyahRef = useRef<QuranAyahItem | null>(activeAyah);
+  activeAyahRef.current = activeAyah;
 
   // Keep playback ref synchronized
   useEffect(() => {
@@ -673,9 +683,14 @@ export function PublicQuranPage({
       window.clearTimeout(autoResumeTimerRef.current);
       autoResumeTimerRef.current = null;
     }
+    if (coachSafetyTimerRef.current !== null) {
+      window.clearTimeout(coachSafetyTimerRef.current);
+      coachSafetyTimerRef.current = null;
+    }
     if (coachAudioRef.current) {
       coachAudioRef.current.pause();
-      coachAudioRef.current.currentTime = 0;
+      coachAudioRef.current.onended = null;
+      coachAudioRef.current.onerror = null;
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -707,8 +722,28 @@ export function PublicQuranPage({
       window.clearInterval(monitorTimerRef.current);
       monitorTimerRef.current = null;
     }
+    if (vadTimerRef.current !== null) {
+      window.clearInterval(vadTimerRef.current);
+      vadTimerRef.current = null;
+    }
+    if (speechRecRestartTimerRef.current !== null) {
+      window.clearTimeout(speechRecRestartTimerRef.current);
+      speechRecRestartTimerRef.current = null;
+    }
+    if (vadAnalyserRef.current) {
+      try {
+        vadAnalyserRef.current.source.disconnect();
+        void vadAnalyserRef.current.ctx.close().catch(() => {});
+      } catch {
+        // ignore
+      }
+      vadAnalyserRef.current = null;
+    }
     liveCheckInFlightRef.current = false;
     lastMonitorChunkCountRef.current = 0;
+    speechDetectedAtRef.current = 0;
+    lastSoundAtRef.current = 0;
+    setMicLevel(0);
   }, []);
 
   useEffect(() => {
@@ -880,10 +915,24 @@ export function PublicQuranPage({
       onFinished?: () => void
     ) => {
       const mySeq = coachSpeechSeqRef.current;
+      let settled = false;
       const doneSafely = () => {
+        if (settled) return;
+        settled = true;
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+          coachSafetyTimerRef.current = null;
+        }
         if (coachSpeechSeqRef.current === mySeq) {
           onFinished?.();
         }
+      };
+
+      const armSafety = (ms = 7500) => {
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+        }
+        coachSafetyTimerRef.current = window.setTimeout(doneSafely, ms);
       };
 
       const key = `${targetLang}:${kind}:v4`;
@@ -908,6 +957,7 @@ export function PublicQuranPage({
       if (coachSpeechSeqRef.current !== mySeq) return;
 
       if (clipSrc) {
+        armSafety(7500);
         const audio = coachAudioRef.current ?? new Audio();
         coachAudioRef.current = audio;
         audio.pause();
@@ -930,6 +980,7 @@ export function PublicQuranPage({
         });
         if (coachSpeechSeqRef.current !== mySeq) return;
         if (res.audioBase64) {
+          armSafety(7500);
           const audio = coachAudioRef.current ?? new Audio();
           coachAudioRef.current = audio;
           audio.pause();
@@ -943,6 +994,7 @@ export function PublicQuranPage({
         // fallback below
       }
       if (coachSpeechSeqRef.current === mySeq) {
+        armSafety(5500);
         speakBrowserFallback(fallbackText, targetLang, doneSafely);
       }
     },
@@ -963,7 +1015,14 @@ export function PublicQuranPage({
         return;
       }
       const mySeq = coachSpeechSeqRef.current;
+      let settled = false;
       const doneSafely = () => {
+        if (settled) return;
+        settled = true;
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+          coachSafetyTimerRef.current = null;
+        }
         if (coachSpeechSeqRef.current === mySeq) {
           onFinished?.();
         }
@@ -995,6 +1054,10 @@ export function PublicQuranPage({
       if (coachSpeechSeqRef.current !== mySeq) return;
 
       if (src) {
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+        }
+        coachSafetyTimerRef.current = window.setTimeout(doneSafely, 9000);
         const audio = coachAudioRef.current ?? new Audio();
         coachAudioRef.current = audio;
         audio.pause();
@@ -1204,20 +1267,34 @@ export function PublicQuranPage({
         return;
       }
       let settled = false;
+      let qariWatchdog: number | null = null;
       const doneSafely = () => {
         if (settled) return;
         settled = true;
+        if (qariWatchdog !== null) {
+          window.clearTimeout(qariWatchdog);
+          qariWatchdog = null;
+        }
         setIsPlaying(false);
         if (coachSpeechSeqRef.current === mySeq) {
           onFinished?.();
         }
       };
+      qariWatchdog = window.setTimeout(doneSafely, 24_000);
       const rec = selectedReciter;
       const audio = audioRef.current ?? new Audio();
       audioRef.current = audio;
       audio.pause();
       audio.src = buildAyahAudioUrl(rec.id, rec.bitrate, targetGlobalAyah);
       audio.playbackRate = 0.85;
+      audio.onloadedmetadata = () => {
+        if (settled || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+        if (qariWatchdog !== null) window.clearTimeout(qariWatchdog);
+        qariWatchdog = window.setTimeout(
+          doneSafely,
+          Math.min(45_000, Math.max(8_000, (audio.duration / 0.85) * 1000 + 2500))
+        );
+      };
       audio.onended = doneSafely;
       audio.onerror = doneSafely;
       setIsPlaying(true);
@@ -1519,6 +1596,89 @@ export function PublicQuranPage({
       }));
   }, [activeAyah, pageData]);
 
+  const scheduleActiveResume = useCallback((delayMs = 220) => {
+    if (!autoPracticeRef.current || listeningActiveRef.current) return;
+    if (autoResumeTimerRef.current !== null) {
+      window.clearTimeout(autoResumeTimerRef.current);
+    }
+    autoResumeTimerRef.current = window.setTimeout(() => {
+      autoResumeTimerRef.current = null;
+      if (autoPracticeRef.current && !listeningActiveRef.current) {
+        void startListeningRef.current();
+      }
+    }, delayMs);
+  }, []);
+
+  const handleMatchedAyahProgress = useCallback(
+    (completedAyah: QuranAyahItem, nextAyahOverride?: QuranAyahItem) => {
+      if (lastCompletedToastAyahRef.current === completedAyah.number) return;
+      lastCompletedToastAyahRef.current = completedAyah.number;
+
+      const shouldResume = autoPracticeRef.current;
+      listeningActiveRef.current = false;
+      clearLiveMonitor();
+      setIsListening(false);
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
+        try {
+          mediaRecRef.current.stream?.getTracks().forEach((tr) => tr.stop());
+          mediaRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+
+      mistakeRetryCountRef.current = 0;
+      setMistakeCount(0);
+      setUncorrectedStreak(0);
+      setOver3Blocked(false);
+      setStopAlert(null);
+      setCelebrationBurstId((b) => b + 1);
+
+      const phrasePracticeActive =
+        selectedPhraseDrill &&
+        selectedPhraseDrill.practiceActive &&
+        selectedPhraseDrill.ayahNumber === completedAyah.number;
+
+      let nextAyahOnPage = nextAyahOverride;
+      if (!phrasePracticeActive && !nextAyahOnPage && pageData?.ayahs) {
+        const curIdx = pageData.ayahs.findIndex((a) => a.number === completedAyah.number);
+        if (curIdx >= 0) {
+          nextAyahOnPage = pageData.ayahs[curIdx + 1];
+        }
+      }
+      if (nextAyahOnPage && !phrasePracticeActive) {
+        const nextIdx = pageData?.ayahs.findIndex((a) => a.number === nextAyahOnPage!.number) ?? -1;
+        if (nextIdx >= 0) liveUiIdxRef.current = nextIdx;
+        activeAyahRef.current = nextAyahOnPage;
+        setSelectedAyahNumber(nextAyahOnPage.number);
+        setMatchedWordIndices([]);
+      }
+
+      const activeL = langRef.current;
+      const successMsg =
+        activeL === 'ar'
+          ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
+          : activeL === 'en'
+            ? 'You completed your practice well! Please move on and practice the next one.'
+            : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
+      setAiCoachFeedback(successMsg);
+      toast.success(successMsg);
+      void playCompletedNextClip(activeL, successMsg, () => {
+        if ((nextAyahOnPage || phrasePracticeActive) && shouldResume && autoPracticeRef.current) {
+          scheduleActiveResume(200);
+        } else {
+          autoPracticeRef.current = false;
+        }
+      });
+    },
+    [clearLiveMonitor, pageData?.ayahs, playCompletedNextClip, scheduleActiveResume, selectedPhraseDrill, toast]
+  );
+
   // Stop Mic & send audio to Gemini for full AI Tajweed + Skip + Word verification
   const stopListeningAndVerify = useCallback(
     async (verifyWithAi: boolean) => {
@@ -1536,12 +1696,18 @@ export function PublicQuranPage({
 
       const mr = mediaRecRef.current;
       if (!mr || mr.state === 'inactive') {
+        if (verifyWithAi && autoPracticeRef.current) {
+          scheduleActiveResume(220);
+        }
         return;
       }
 
       const blob: Blob = await new Promise((resolve) => {
         mr.onstop = () => {
-          const joined = new Blob(audioChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+          const allChunks = headerChunkRef.current
+            ? [headerChunkRef.current, ...audioChunksRef.current]
+            : audioChunksRef.current;
+          const joined = new Blob(allChunks, { type: mr.mimeType || 'audio/webm' });
           mr.stream?.getTracks().forEach((tr) => tr.stop());
           resolve(joined);
         };
@@ -1552,7 +1718,16 @@ export function PublicQuranPage({
         }
       });
 
-      if (!verifyWithAi || !activeAyah || blob.size < 1200) return;
+      const currentAyah = activeAyahRef.current ?? activeAyah;
+      if (!verifyWithAi || !currentAyah) return;
+
+      if (blob.size < 900) {
+        if (autoPracticeRef.current) {
+          scheduleActiveResume(180);
+        }
+        return;
+      }
+
       setAiChecking(true);
       try {
         const base64 = await new Promise<string>((resolve) => {
@@ -1563,12 +1738,15 @@ export function PublicQuranPage({
           };
           reader.readAsDataURL(blob);
         });
-        if (!base64) return;
+        if (!base64) {
+          if (autoPracticeRef.current) scheduleActiveResume(200);
+          return;
+        }
         const activeLang = langRef.current;
         const phrasePracticeTarget =
           selectedPhraseDrill &&
           selectedPhraseDrill.practiceActive &&
-          selectedPhraseDrill.ayahNumber === activeAyah.number
+          selectedPhraseDrill.ayahNumber === currentAyah.number
             ? selectedPhraseDrill.text
             : null;
         const result = await apiFetch<{
@@ -1588,15 +1766,15 @@ export function PublicQuranPage({
           body: JSON.stringify({
             audioBase64: base64,
             mimeType: blob.type || 'audio/webm',
-            expectedArabic: phrasePracticeTarget || activeAyah.textClean,
-            expectedTajweed: phrasePracticeTarget ? undefined : activeAyah.textTajweed,
-            ayahNumber: activeAyah.numberInSurah,
+            expectedArabic: phrasePracticeTarget || currentAyah.textClean,
+            expectedTajweed: phrasePracticeTarget ? undefined : currentAyah.textTajweed,
+            ayahNumber: currentAyah.numberInSurah,
             followingAyahs: phrasePracticeTarget ? [] : buildFollowingAyahsPayload(),
             lang: activeLang,
           }),
         });
 
-        const activeIdx = pageData?.ayahs.findIndex((a) => a.number === activeAyah.number) ?? -1;
+        const activeIdx = pageData?.ayahs.findIndex((a) => a.number === currentAyah.number) ?? -1;
         let clientSkipDetected: {
           skipped: boolean;
           skippedAyahNumber: number | null;
@@ -1617,7 +1795,7 @@ export function PublicQuranPage({
         if (result.transcribedArabic) {
           setSpokenTranscript(result.transcribedArabic);
           const evalRes = evaluateSpokenAgainstAyah(
-            phrasePracticeTarget || activeAyah.textClean,
+            phrasePracticeTarget || currentAyah.textClean,
             result.transcribedArabic
           );
           setMatchedWordIndices(evalRes.matchedIndices);
@@ -1625,7 +1803,18 @@ export function PublicQuranPage({
             clientSkipDetected = detectSkippedAyahInSpeech(activeIdx, pageData.ayahs, result.transcribedArabic);
           }
         }
-        setAiCoachFeedback(result.feedback || '');
+
+        // Never stop or say "didn't hear your voice" on quiet pauses; keep active seamlessly
+        if (!result.transcribedArabic?.trim()) {
+          if (autoPracticeRef.current) {
+            scheduleActiveResume(180);
+          }
+          return;
+        }
+
+        if (result.feedback) {
+          setAiCoachFeedback(result.feedback);
+        }
 
         if (!phrasePracticeTarget && (result.ayahSkipped || clientSkipDetected.skipped)) {
           triggerImmediateStop({
@@ -1675,49 +1864,22 @@ export function PublicQuranPage({
             overrideTargetAyahNumber: progressedAyahObj?.number,
           });
         } else if (result.matched) {
-          mistakeRetryCountRef.current = 0;
-          setMistakeCount(0);
-          setUncorrectedStreak(0);
-          setOver3Blocked(false);
-          setStopAlert(null);
-          setCelebrationBurstId((b) => b + 1);
-          let nextAyahOnPage: typeof activeAyah | undefined;
-          if (!phrasePracticeTarget && pageData?.ayahs && activeIdx >= 0) {
-            const nextIdx =
-              clientSkipDetected.currentAyahIndex > activeIdx
-                ? clientSkipDetected.currentAyahIndex
-                : activeIdx + 1;
-            nextAyahOnPage = pageData.ayahs[nextIdx];
-            if (nextAyahOnPage) {
-              setSelectedAyahNumber(nextAyahOnPage.number);
-              setMatchedWordIndices([]);
-            }
-          }
-          const successMsg =
-            activeLang === 'ar'
-              ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
-              : activeLang === 'en'
-                ? 'You completed your practice well! Please move on and practice the next one.'
-                : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
-          setAiCoachFeedback(successMsg);
-          toast.success(successMsg);
-          void playCompletedNextClip(activeLang, successMsg, () => {
-            if ((nextAyahOnPage || phrasePracticeTarget) && autoPracticeRef.current) {
-              autoResumeTimerRef.current = window.setTimeout(() => {
-                autoResumeTimerRef.current = null;
-                if (autoPracticeRef.current && !listeningActiveRef.current) {
-                  void startListeningRef.current();
-                }
-              }, 240);
-            } else {
-              autoPracticeRef.current = false;
-            }
-          });
+          const nextAyahOnPage =
+            !phrasePracticeTarget && pageData?.ayahs && activeIdx >= 0
+              ? pageData.ayahs[
+                  clientSkipDetected.currentAyahIndex > activeIdx
+                    ? clientSkipDetected.currentAyahIndex
+                    : activeIdx + 1
+                ]
+              : undefined;
+          handleMatchedAyahProgress(currentAyah, nextAyahOnPage);
+        } else if (autoPracticeRef.current) {
+          scheduleActiveResume(200);
         }
-      } catch (err) {
-        setAiCoachFeedback(
-          err instanceof Error ? err.message : 'Unable to verify recitation audio right now.'
-        );
+      } catch {
+        if (autoPracticeRef.current) {
+          scheduleActiveResume(280);
+        }
       } finally {
         setAiChecking(false);
       }
@@ -1726,17 +1888,18 @@ export function PublicQuranPage({
       activeAyah,
       buildFollowingAyahsPayload,
       clearLiveMonitor,
+      handleMatchedAyahProgress,
       pageData?.ayahs,
-      playCompletedNextClip,
+      scheduleActiveResume,
       selectedPhraseDrill,
-      toast,
       triggerImmediateStop,
     ]
   );
 
-  // Start Mic Listening (Web Speech Arabic real-time skip/word check + rolling Gemini Tajweed & skip monitor)
+  // Start Mic Listening (Web Speech Arabic real-time skip/word check + fast VAD rolling Gemini monitor)
   const startListening = useCallback(async () => {
-    if (!activeAyah) return;
+    const startAyah = activeAyahRef.current ?? activeAyah;
+    if (!startAyah) return;
     stopAudio();
     clearLiveMonitor();
     unlockCoachAudio();
@@ -1751,17 +1914,26 @@ export function PublicQuranPage({
 
     let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
     } catch {
-      toast.error(
-        lang === 'en'
-          ? 'Microphone permission is needed to listen to your recitation.'
-          : 'ንባብዎን ለማዳመጥ የማይክሮፎን ፍቃድ ያስፈልጋል።'
-      );
-      return;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        toast.error(
+          lang === 'en'
+            ? 'Microphone permission is needed to listen to your recitation.'
+            : 'ንባብዎን ለማዳመጥ የማይክሮፎን ፍቃድ ያስፈልጋል።'
+        );
+        return;
+      }
     }
 
     audioChunksRef.current = [];
+    headerChunkRef.current = null;
+    speechDetectedAtRef.current = 0;
+    lastSoundAtRef.current = 0;
     let recorderMime = 'audio/webm';
     try {
       let mr: MediaRecorder;
@@ -1772,38 +1944,108 @@ export function PublicQuranPage({
       }
       recorderMime = mr.mimeType || 'audio/webm';
       mr.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        if (ev.data && ev.data.size > 0) {
+          if (!headerChunkRef.current) {
+            headerChunkRef.current = ev.data;
+          } else {
+            audioChunksRef.current.push(ev.data);
+            if (audioChunksRef.current.length > 16) {
+              audioChunksRef.current = audioChunksRef.current.slice(-16);
+            }
+          }
+        }
       };
-      mr.start(350);
+      mr.start(300);
       mediaRecRef.current = mr;
     } catch {
       stream.getTracks().forEach((tr) => tr.stop());
+    }
+
+    // Real-time Web Audio Voice Activity Detection (VAD) for zero-stall feedback & live mic bar
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const vadCtx = new AudioCtx();
+        if (vadCtx.state === 'suspended') {
+          void vadCtx.resume().catch(() => {});
+        }
+        const source = vadCtx.createMediaStreamSource(stream);
+        const analyser = vadCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        vadAnalyserRef.current = { ctx: vadCtx, source };
+        const samples = new Uint8Array(analyser.fftSize);
+        vadTimerRef.current = window.setInterval(() => {
+          if (!listeningActiveRef.current) return;
+          analyser.getByteTimeDomainData(samples);
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i++) {
+            const norm = (samples[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / samples.length);
+          const levelPct = Math.min(100, Math.round(rms * 520));
+          setMicLevel(levelPct);
+          if (rms > 0.013) {
+            const now = Date.now();
+            lastSoundAtRef.current = now;
+            if (speechDetectedAtRef.current === 0) {
+              speechDetectedAtRef.current = now;
+            }
+          }
+        }, 110);
+      }
+    } catch {
+      // ignore VAD unavailable; fallback checks will still run
     }
 
     listeningActiveRef.current = true;
     autoPracticeRef.current = true;
     setIsListening(true);
 
-    const activeIdx = pageData?.ayahs.findIndex((a) => a.number === activeAyah.number) ?? -1;
+    const activeIdx = pageData?.ayahs.findIndex((a) => a.number === startAyah.number) ?? -1;
     liveUiIdxRef.current = Math.max(0, activeIdx);
     const activePhrasePractice =
       selectedPhraseDrill &&
       selectedPhraseDrill.practiceActive &&
-      selectedPhraseDrill.ayahNumber === activeAyah.number
+      selectedPhraseDrill.ayahNumber === startAyah.number
         ? selectedPhraseDrill.text
         : null;
     const followingAyahs = activePhrasePractice ? [] : buildFollowingAyahsPayload();
 
-    // Gentle rolling Gemini live guard: checks every 4.2s with breathing/silence tolerance so learners are never cut off mid-word
+    // Fast VAD-triggered rolling Gemini guard: checks right after natural pauses without stopping on silence
     monitorTimerRef.current = window.setInterval(async () => {
       if (!listeningActiveRef.current || liveCheckInFlightRef.current) return;
-      const chunkCount = audioChunksRef.current.length;
-      if (chunkCount < 9 || chunkCount <= lastMonitorChunkCountRef.current) return;
-      const snapshotBlob = new Blob([...audioChunksRef.current], { type: recorderMime });
-      if (snapshotBlob.size < 4500 || snapshotBlob.size > 9_000_000) return;
+      const chunks = audioChunksRef.current;
+      const header = headerChunkRef.current;
+      if (!header || chunks.length < 2) return;
+
+      const now = Date.now();
+      const vadRunning = vadAnalyserRef.current !== null;
+      if (vadRunning) {
+        if (speechDetectedAtRef.current === 0) return;
+        const sinceSpeechStart = now - speechDetectedAtRef.current;
+        const sinceLastSound = now - lastSoundAtRef.current;
+        if (sinceSpeechStart < 750) return;
+        if (sinceLastSound < 540 && sinceSpeechStart < 2500) return;
+      } else {
+        if (chunks.length < 6 || chunks.length === lastMonitorChunkCountRef.current) return;
+        lastMonitorChunkCountRef.current = chunks.length;
+      }
+
+      const snapshotBlob = new Blob([header, ...chunks], { type: recorderMime });
+      if (snapshotBlob.size < 2500 || snapshotBlob.size > 6_000_000) return;
+
+      const expectedAyahNow =
+        (!activePhrasePractice && pageData?.ayahs?.[liveUiIdxRef.current]) ||
+        activeAyahRef.current ||
+        startAyah;
+      const curIdxNow = pageData?.ayahs.findIndex((a) => a.number === expectedAyahNow.number) ?? activeIdx;
 
       liveCheckInFlightRef.current = true;
-      lastMonitorChunkCountRef.current = chunkCount;
+      speechDetectedAtRef.current = 0;
       try {
         const base64 = await new Promise<string>((resolve) => {
           const reader = new FileReader();
@@ -1825,24 +2067,29 @@ export function PublicQuranPage({
           jumpedToAyahNumber?: number | null;
           transcribedArabic: string;
           mistakeCountEstimate?: number;
+          mistakeWords?: string[];
           feedback: string;
         }>('/api/quran/check-recitation', {
           method: 'POST',
           body: JSON.stringify({
             audioBase64: base64,
             mimeType: snapshotBlob.type || recorderMime,
-            expectedArabic: activePhrasePractice || activeAyah.textClean,
-            expectedTajweed: activePhrasePractice ? undefined : activeAyah.textTajweed,
-            ayahNumber: activeAyah.numberInSurah,
-            followingAyahs,
+            expectedArabic: activePhrasePractice || expectedAyahNow.textClean,
+            expectedTajweed: activePhrasePractice ? undefined : expectedAyahNow.textTajweed,
+            ayahNumber: expectedAyahNow.numberInSurah,
+            followingAyahs: activePhrasePractice
+              ? followingAyahs
+              : pageData?.ayahs
+                  ?.slice(Math.max(0, curIdxNow) + 1, Math.max(0, curIdxNow) + 21)
+                  .map((a) => ({ numberInSurah: a.numberInSurah, textClean: a.textClean })) ?? followingAyahs,
             isInProgress: true,
             lang: langRef.current,
           }),
         });
 
         if (!listeningActiveRef.current) return;
-        // Avoid triggering live stop on quiet pauses or short breaths
-        if (!res.transcribedArabic || res.transcribedArabic.trim().length < 4) return;
+        // Never interrupt or complain on quiet pauses
+        if (!res.transcribedArabic || !res.transcribedArabic.trim()) return;
 
         let clientSkip: {
           skipped: boolean;
@@ -1850,21 +2097,23 @@ export function PublicQuranPage({
           skippedAyahNumbers: number[];
           jumpedToAyahNumber: number | null;
           skippedPhrase: string | null;
+          currentAyahIndex: number;
         } = {
           skipped: false,
           skippedAyahNumber: null,
           skippedAyahNumbers: [],
           jumpedToAyahNumber: null,
           skippedPhrase: null,
+          currentAyahIndex: Math.max(0, curIdxNow),
         };
         setSpokenTranscript(res.transcribedArabic);
         const evalRes = evaluateSpokenAgainstAyah(
-          activePhrasePractice || activeAyah.textClean,
+          activePhrasePractice || expectedAyahNow.textClean,
           res.transcribedArabic
         );
         setMatchedWordIndices(evalRes.matchedIndices);
-        if (!activePhrasePractice && pageData?.ayahs && activeIdx >= 0) {
-          clientSkip = detectSkippedAyahInSpeech(activeIdx, pageData.ayahs, res.transcribedArabic);
+        if (!activePhrasePractice && pageData?.ayahs && curIdxNow >= 0) {
+          clientSkip = detectSkippedAyahInSpeech(curIdxNow, pageData.ayahs, res.transcribedArabic);
         }
 
         const genuineLiveSkip =
@@ -1873,7 +2122,7 @@ export function PublicQuranPage({
             (res.ayahSkipped &&
               res.jumpedToAyahNumber !== null &&
               res.jumpedToAyahNumber !== undefined &&
-              res.jumpedToAyahNumber !== activeAyah.numberInSurah));
+              res.jumpedToAyahNumber !== expectedAyahNow.numberInSurah));
 
         if (genuineLiveSkip) {
           triggerImmediateStop({
@@ -1889,6 +2138,7 @@ export function PublicQuranPage({
             jumpedToAyahNumber: res.jumpedToAyahNumber ?? clientSkip.jumpedToAyahNumber ?? null,
             skippedPhrase: clientSkip.skippedPhrase,
             detailOverride: res.feedback,
+            overrideTargetAyahNumber: expectedAyahNow.number,
           });
           return;
         }
@@ -1896,36 +2146,54 @@ export function PublicQuranPage({
           if (res.violatedTajweedRules?.length) {
             setMistakeNotes((prev) => [...res.violatedTajweedRules!, ...prev].slice(0, 6));
           }
-          // Only pause live recitation for clear persistent slips; otherwise show gentle non-interrupting tip
-          if ((res.mistakeCountEstimate ?? 1) >= 2 && chunkCount >= 12) {
-            const curAyahObj = pageData?.ayahs?.[liveUiIdxRef.current];
-            triggerImmediateStop({
-              kind: 'tajweed',
-              rules: res.violatedTajweedRules,
-              detailOverride: res.feedback,
-              overrideTargetAyahNumber:
-                liveUiIdxRef.current > activeIdx ? curAyahObj?.number : undefined,
-            });
-          } else if (res.feedback) {
-            setAiCoachFeedback(res.feedback);
+          triggerImmediateStop({
+            kind: 'tajweed',
+            rules: res.violatedTajweedRules,
+            detailOverride: res.feedback,
+            overrideTargetAyahNumber: expectedAyahNow.number,
+          });
+          return;
+        }
+        if (res.hasMistake && (res.mistakeCountEstimate ?? 1) >= 1 && res.feedback) {
+          if (res.mistakeWords?.length) {
+            setMistakeNotes((prev) => [...res.mistakeWords!, ...prev].slice(0, 6));
           }
+          triggerImmediateStop({
+            kind: 'word',
+            reasonWord: res.mistakeWords?.[0],
+            detailOverride: res.feedback,
+            overrideTargetAyahNumber: expectedAyahNow.number,
+          });
+          return;
+        }
+        if (res.matched || evalRes.completedAyah) {
+          const nextAyahOnPage =
+            !activePhrasePractice && pageData?.ayahs && curIdxNow >= 0
+              ? pageData.ayahs[
+                  clientSkip.currentAyahIndex > curIdxNow
+                    ? clientSkip.currentAyahIndex
+                    : curIdxNow + 1
+                ]
+              : undefined;
+          handleMatchedAyahProgress(expectedAyahNow, nextAyahOnPage);
         }
       } catch {
-        // silent background check error; final Stop & AI Verify remains available
+        // Keep active listening seamlessly on transient errors
       } finally {
         liveCheckInFlightRef.current = false;
       }
-    }, 4200);
+    }, 360);
 
     const SpeechCtor = getSpeechRecCtor();
-    if (SpeechCtor) {
+    const launchSpeechRec = () => {
+      if (!SpeechCtor || !listeningActiveRef.current) return;
       try {
         const rec = new SpeechCtor();
         rec.lang = 'ar-SA';
         rec.continuous = true;
         rec.interimResults = true;
         rec.onresult = (ev) => {
-          if (!listeningActiveRef.current || !activeAyah) return;
+          if (!listeningActiveRef.current) return;
           let full = '';
           let finalOnly = '';
           for (let i = 0; i < ev.results.length; i++) {
@@ -1940,9 +2208,9 @@ export function PublicQuranPage({
 
           const cleanFinal = finalOnly.trim();
           if (!cleanFinal) {
-            // Update word highlight smoothly while still reciting without firing mid-Ayah skips
+            const curTarget = activeAyahRef.current ?? startAyah;
             const liveEval = evaluateSpokenAgainstAyah(
-              activePhrasePractice || activeAyah.textClean,
+              activePhrasePractice || curTarget.textClean,
               cleanTranscript
             );
             if (liveEval.matchedIndices.length > 0) {
@@ -1951,11 +2219,11 @@ export function PublicQuranPage({
             return;
           }
 
-          // 1. Sequential Ayah-Skip Check & Live 1 -> 2 -> 3 Auto-Advance (evaluated strictly on finalized utterances)
           let currentSegment = cleanFinal;
-          let currentUiAyah = activeAyah;
-          if (!activePhrasePractice && pageData?.ayahs && activeIdx >= 0) {
-            const skipCheck = detectSkippedAyahInSpeech(activeIdx, pageData.ayahs, cleanFinal);
+          let currentUiAyah = activeAyahRef.current ?? startAyah;
+          const baseIdx = pageData?.ayahs.findIndex((a) => a.number === currentUiAyah.number) ?? activeIdx;
+          if (!activePhrasePractice && pageData?.ayahs && baseIdx >= 0) {
+            const skipCheck = detectSkippedAyahInSpeech(baseIdx, pageData.ayahs, cleanFinal);
             if (skipCheck.skipped) {
               triggerImmediateStop({
                 kind: 'ayah_skipped',
@@ -1970,7 +2238,7 @@ export function PublicQuranPage({
               return;
             }
 
-            const targetUiIdx = Math.max(activeIdx, skipCheck.currentAyahIndex);
+            const targetUiIdx = Math.max(baseIdx, skipCheck.currentAyahIndex);
             const targetAyahObj = pageData.ayahs[targetUiIdx];
             if (targetAyahObj) {
               currentUiAyah = targetAyahObj;
@@ -2002,7 +2270,6 @@ export function PublicQuranPage({
             }
           }
 
-          // 2. Word-by-Word Highlighting & Auto-Advance (never interrupt on noisy browser ASR word guesses; Gemini audio handles pronunciation gently)
           const evaluation = evaluateSpokenAgainstAyah(
             activePhrasePractice || currentUiAyah.textClean,
             currentSegment
@@ -2013,90 +2280,46 @@ export function PublicQuranPage({
             evaluation.completedAyah &&
             lastCompletedToastAyahRef.current !== currentUiAyah.number
           ) {
-            lastCompletedToastAyahRef.current = currentUiAyah.number;
-            mistakeRetryCountRef.current = 0;
-            setMistakeCount(0);
-            setUncorrectedStreak(0);
-            setOver3Blocked(false);
-            setStopAlert(null);
-            setCelebrationBurstId((b) => b + 1);
             const curIdxOnPage = pageData?.ayahs.findIndex((a) => a.number === currentUiAyah.number) ?? -1;
             const nextAyahObj =
               !activePhrasePractice && curIdxOnPage >= 0
                 ? pageData?.ayahs[curIdxOnPage + 1]
                 : undefined;
-            if (nextAyahObj) {
-              liveUiIdxRef.current = curIdxOnPage + 1;
-              setSelectedAyahNumber(nextAyahObj.number);
-              setMatchedWordIndices([]);
-            }
-            const activeL = langRef.current;
-            const successMsg =
-              activeL === 'ar'
-                ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
-                : activeL === 'en'
-                  ? 'You completed your practice well! Please move on and practice the next one.'
-                  : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
-            setAiCoachFeedback(successMsg);
-            toast.success(successMsg);
-
-            // Pause mic cleanly while coach celebrates & invites next Ayah, then auto-resume hands-free
-            const shouldResume = autoPracticeRef.current;
-            listeningActiveRef.current = false;
-            clearLiveMonitor();
-            setIsListening(false);
-            try {
-              rec.stop();
-            } catch {
-              // ignore
-            }
-            if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
-              try {
-                mediaRecRef.current.stream?.getTracks().forEach((tr) => tr.stop());
-                mediaRecRef.current.stop();
-              } catch {
-                // ignore
-              }
-            }
-            void playCompletedNextClip(activeL, successMsg, () => {
-              if ((nextAyahObj || activePhrasePractice) && shouldResume && autoPracticeRef.current) {
-                autoResumeTimerRef.current = window.setTimeout(() => {
-                  autoResumeTimerRef.current = null;
-                  if (autoPracticeRef.current && !listeningActiveRef.current) {
-                    void startListeningRef.current();
-                  }
-                }, 220);
-              } else {
-                autoPracticeRef.current = false;
-              }
-            });
+            handleMatchedAyahProgress(currentUiAyah, nextAyahObj);
           }
         };
-        rec.onerror = () => {
-          // MediaRecorder fallback remains active for AI check
+        rec.onerror = (ev) => {
+          if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+            return;
+          }
+          // Ignore 'no-speech' / 'aborted' / 'audio-capture' / 'network'; keep active tracker running
         };
         rec.onend = () => {
-          if (listeningActiveRef.current) {
-            try {
-              rec.start();
-            } catch {
-              // ignore restart race
-            }
+          if (!listeningActiveRef.current) return;
+          if (speechRecRestartTimerRef.current !== null) {
+            window.clearTimeout(speechRecRestartTimerRef.current);
           }
+          speechRecRestartTimerRef.current = window.setTimeout(() => {
+            speechRecRestartTimerRef.current = null;
+            if (listeningActiveRef.current) {
+              launchSpeechRec();
+            }
+          }, 180);
         };
         rec.start();
         speechRecRef.current = rec;
       } catch {
-        // fallback to AI MediaRecorder only
+        // MediaRecorder + VAD Gemini monitor remains active seamlessly
       }
-    }
+    };
+    launchSpeechRec();
   }, [
     activeAyah,
     buildFollowingAyahsPayload,
     clearLiveMonitor,
+    handleMatchedAyahProgress,
+    lang,
     pageData?.ayahs,
-    playCompletedNextClip,
-    registerMistake,
     selectedPhraseDrill,
     stopAudio,
     toast,
@@ -2269,7 +2492,7 @@ export function PublicQuranPage({
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-11 shrink-0 rounded-xl bg-white p-1 object-contain shadow-soft ring-2 ring-gold/60"
+                className="size-14 sm:size-16 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-2 ring-gold/65"
               />
               <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0">
                 {L.title}
@@ -3309,6 +3532,41 @@ export function PublicQuranPage({
                   +1 {lang === 'en' ? 'Hint' : lang === 'ar' ? 'ملاحظة' : 'ምክር'}
                 </Button>
               </div>
+
+              {isListening && (
+                <div className="space-y-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <span className="size-2.5 shrink-0 animate-pulse rounded-full bg-emerald-600" />
+                      {lang === 'ar'
+                        ? 'المدرب نشط الآن — يتابع تلاوتك باستمرار'
+                        : lang === 'en'
+                          ? 'AI Coach Active — Listening continuously'
+                          : 'AI አጋዥ ንቁ ነው — በቀጥታ እየተከታተለዎት ነው'}
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
+                      {micLevel > 8 ? 'LIVE' : 'READY'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-200/80">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-100"
+                      style={{ width: `${Math.max(8, micLevel)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {aiChecking && (
+                <div className="flex items-center gap-2 text-xs text-primary">
+                  <Loader2 className="size-4 animate-spin" />
+                  {lang === 'ar'
+                    ? 'جاري مراجعة التلاوة بالذكاء الاصطناعي...'
+                    : lang === 'en'
+                      ? 'Checking recitation with AI...'
+                      : 'ንባብዎን በAI እየመረመረ ነው...'}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <Button

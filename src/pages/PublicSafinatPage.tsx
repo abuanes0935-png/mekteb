@@ -381,7 +381,7 @@ export function PublicSafinatPage() {
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="size-12 sm:size-13 shrink-0 rounded-xl bg-white p-1 object-contain shadow-soft ring-2 ring-gold/60"
+              className="size-14 sm:size-16 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-2 ring-gold/65"
             />
             <span className="font-display text-lg font-semibold whitespace-nowrap">
               {t('appName')}

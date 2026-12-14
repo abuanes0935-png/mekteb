@@ -427,11 +427,20 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     jumpedToArabic?: string | null;
   } | null>(null);
 
+  const [micLevel, setMicLevel] = useState(0);
+
   const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const headerChunkRef = useRef<Blob | null>(null);
   const listeningActiveRef = useRef(false);
   const monitorTimerRef = useRef<number | null>(null);
+  const vadTimerRef = useRef<number | null>(null);
+  const vadAnalyserRef = useRef<{ ctx: AudioContext; source: MediaStreamAudioSourceNode } | null>(null);
+  const speechDetectedAtRef = useRef(0);
+  const lastSoundAtRef = useRef(0);
+  const speechRecRestartTimerRef = useRef<number | null>(null);
+  const coachSafetyTimerRef = useRef<number | null>(null);
   const liveCheckInFlightRef = useRef(false);
   const lastMonitorChunkCountRef = useRef(0);
   const mistakeRetryCountRef = useRef(0);
@@ -446,14 +455,36 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
   const lastSkipSigRef = useRef('');
   const liveItemIdxRef = useRef(0);
   const lastCompletedNooraniyaIdRef = useRef<string | null>(null);
+  const activeItemRef = useRef<NooraniyaItem | null>(activeItem ?? null);
+  activeItemRef.current = activeItem ?? null;
 
   const clearLiveMonitor = useCallback(() => {
     if (monitorTimerRef.current !== null) {
       window.clearInterval(monitorTimerRef.current);
       monitorTimerRef.current = null;
     }
+    if (vadTimerRef.current !== null) {
+      window.clearInterval(vadTimerRef.current);
+      vadTimerRef.current = null;
+    }
+    if (speechRecRestartTimerRef.current !== null) {
+      window.clearTimeout(speechRecRestartTimerRef.current);
+      speechRecRestartTimerRef.current = null;
+    }
+    if (vadAnalyserRef.current) {
+      try {
+        vadAnalyserRef.current.source.disconnect();
+        void vadAnalyserRef.current.ctx.close().catch(() => {});
+      } catch {
+        // ignore
+      }
+      vadAnalyserRef.current = null;
+    }
     liveCheckInFlightRef.current = false;
     lastMonitorChunkCountRef.current = 0;
+    speechDetectedAtRef.current = 0;
+    lastSoundAtRef.current = 0;
+    setMicLevel(0);
   }, []);
 
   const stopCoachSpeech = useCallback(() => {
@@ -461,6 +492,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     if (autoResumeTimerRef.current !== null) {
       window.clearTimeout(autoResumeTimerRef.current);
       autoResumeTimerRef.current = null;
+    }
+    if (coachSafetyTimerRef.current !== null) {
+      window.clearTimeout(coachSafetyTimerRef.current);
+      coachSafetyTimerRef.current = null;
     }
     if (coachAudioRef.current) {
       coachAudioRef.current.pause();
@@ -1010,7 +1045,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
   // Play crisp clear model correction for active (or overridden skipped) box & invoke onFinished when done
   const playSlowModelCorrection = useCallback(
     (overrideItem?: NooraniyaItem, onFinished?: () => void) => {
-      const target = overrideItem ?? activeItem;
+      const target = overrideItem ?? activeItemRef.current ?? activeItem;
       if (!target) {
         onFinished?.();
         return;
@@ -1018,11 +1053,14 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       stopAudio();
       unlockAudioElement(audioRef.current);
       let doneCalled = false;
+      let timer: number | null = null;
       const doneSafely = () => {
         if (doneCalled) return;
         doneCalled = true;
+        if (timer !== null) window.clearTimeout(timer);
         onFinished?.();
       };
+      timer = window.setTimeout(doneSafely, 12_000);
       void playSingleItemOnce(target, 0.95, doneSafely);
     },
     [activeItem, playSingleItemOnce, stopAudio]
@@ -1043,10 +1081,24 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       onFinished?: () => void
     ) => {
       const mySeq = coachSpeechSeqRef.current;
+      let settled = false;
       const doneSafely = () => {
+        if (settled) return;
+        settled = true;
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+          coachSafetyTimerRef.current = null;
+        }
         if (coachSpeechSeqRef.current === mySeq) {
           onFinished?.();
         }
+      };
+
+      const armSafety = (ms = 7500) => {
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+        }
+        coachSafetyTimerRef.current = window.setTimeout(doneSafely, ms);
       };
 
       const key = `${targetLang}:${kind}:v4`;
@@ -1071,6 +1123,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       if (coachSpeechSeqRef.current !== mySeq) return;
 
       if (clipSrc) {
+        armSafety(7500);
         const audio = coachAudioRef.current ?? new Audio();
         coachAudioRef.current = audio;
         audio.pause();
@@ -1093,6 +1146,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         });
         if (coachSpeechSeqRef.current !== mySeq) return;
         if (res.audioBase64) {
+          armSafety(7500);
           const audio = coachAudioRef.current ?? new Audio();
           coachAudioRef.current = audio;
           audio.pause();
@@ -1106,6 +1160,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         // fallback below
       }
       if (coachSpeechSeqRef.current === mySeq) {
+        armSafety(5500);
         speakBrowserFallback(fallbackText, targetLang, doneSafely);
       }
     },
@@ -1126,7 +1181,14 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         return;
       }
       const mySeq = coachSpeechSeqRef.current;
+      let settled = false;
       const doneSafely = () => {
+        if (settled) return;
+        settled = true;
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+          coachSafetyTimerRef.current = null;
+        }
         if (coachSpeechSeqRef.current === mySeq) {
           onFinished?.();
         }
@@ -1158,6 +1220,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       if (coachSpeechSeqRef.current !== mySeq) return;
 
       if (src) {
+        if (coachSafetyTimerRef.current !== null) {
+          window.clearTimeout(coachSafetyTimerRef.current);
+        }
+        coachSafetyTimerRef.current = window.setTimeout(doneSafely, 9000);
         const audio = coachAudioRef.current ?? new Audio();
         coachAudioRef.current = audio;
         audio.pause();
@@ -1396,18 +1462,103 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     [triggerImmediateStop]
   );
 
-  const buildOtherItemsPayload = useCallback(() => {
-    if (!activeItem) return [];
-    const curIdx = activeLesson.items.findIndex((it) => it.id === activeItem.id);
-    if (curIdx < 0) return [];
-    return activeLesson.items
-      .slice(curIdx + 1, curIdx + 17)
-      .map((it) => ({
-        id: it.id,
-        arabic: it.arabic,
-        phonetic: it.phonetic,
-      }));
-  }, [activeItem, activeLesson.items]);
+  const buildOtherItemsPayload = useCallback(
+    (overrideItem?: NooraniyaItem | null) => {
+      const target = overrideItem ?? activeItemRef.current ?? activeItem;
+      if (!target) return [];
+      const curIdx = activeLesson.items.findIndex((it) => it.id === target.id);
+      if (curIdx < 0) return [];
+      return activeLesson.items
+        .slice(curIdx + 1, curIdx + 17)
+        .map((it) => ({
+          id: it.id,
+          arabic: it.arabic,
+          phonetic: it.phonetic,
+        }));
+    },
+    [activeItem, activeLesson.items]
+  );
+
+  const scheduleActiveResume = useCallback((delayMs = 220) => {
+    if (!autoPracticeRef.current || listeningActiveRef.current) return;
+    if (autoResumeTimerRef.current !== null) {
+      window.clearTimeout(autoResumeTimerRef.current);
+    }
+    autoResumeTimerRef.current = window.setTimeout(() => {
+      autoResumeTimerRef.current = null;
+      if (autoPracticeRef.current && !listeningActiveRef.current) {
+        void startListeningRef.current();
+      }
+    }, delayMs);
+  }, []);
+
+  const handleMatchedItemProgress = useCallback(
+    (completedItem: NooraniyaItem, transcribedArabic?: string) => {
+      if (lastCompletedNooraniyaIdRef.current === completedItem.id) return;
+      lastCompletedNooraniyaIdRef.current = completedItem.id;
+      const shouldResume = autoPracticeRef.current;
+      listeningActiveRef.current = false;
+      clearLiveMonitor();
+      setIsListening(false);
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
+        try {
+          mediaRecRef.current.stream?.getTracks().forEach((tr) => tr.stop());
+          mediaRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+
+      mistakeRetryCountRef.current = 0;
+      setMistakeCount(0);
+      setOver3Blocked(false);
+      setStopAlert(null);
+      setCelebrationBurstId((b) => b + 1);
+
+      const curIdx = activeLesson.items.findIndex((i) => i.id === completedItem.id);
+      const seqDone =
+        transcribedArabic && curIdx >= 0
+          ? detectNooraniyaSequentialProgress(curIdx, activeLesson.items, transcribedArabic)
+          : null;
+      const nextIdx =
+        seqDone && !seqDone.skipped && seqDone.currentItemIndex > curIdx
+          ? seqDone.currentItemIndex
+          : curIdx + 1;
+      const nextItem = curIdx >= 0 ? activeLesson.items[nextIdx] : undefined;
+      const completedIds = new Set<string>([completedItem.id, ...(seqDone?.completedItemIds ?? [])]);
+      setMatchedItemIds((prev) => {
+        const merged = new Set(prev);
+        for (const id of completedIds) merged.add(id);
+        return Array.from(merged);
+      });
+      if (nextItem) {
+        activeItemRef.current = nextItem;
+        setSelectedItemId(nextItem.id);
+      }
+      const activeLang = langRef.current;
+      const successMsg =
+        activeLang === 'ar'
+          ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
+          : activeLang === 'en'
+            ? 'You completed your practice well! Please move on and practice the next one.'
+            : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
+      setAiCoachFeedback(successMsg);
+      toast.success(successMsg);
+      void playCompletedNextClip(activeLang, successMsg, () => {
+        if (nextItem && shouldResume && autoPracticeRef.current) {
+          scheduleActiveResume(200);
+        } else if (!nextItem) {
+          autoPracticeRef.current = false;
+        }
+      });
+    },
+    [activeLesson.items, clearLiveMonitor, playCompletedNextClip, scheduleActiveResume, toast]
+  );
 
   const stopListeningAndVerify = useCallback(
     async (verifyWithAi: boolean) => {
@@ -1425,6 +1576,9 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
 
       const mr = mediaRecRef.current;
       if (!mr || mr.state === 'inactive') {
+        if (verifyWithAi && autoPracticeRef.current) {
+          scheduleActiveResume(220);
+        }
         return;
       }
 
@@ -1441,7 +1595,16 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         }
       });
 
-      if (!verifyWithAi || !activeItem || blob.size < 1000) return;
+      const currentItem = activeItemRef.current ?? activeItem;
+      if (!verifyWithAi || !currentItem) return;
+
+      if (blob.size < 900) {
+        if (autoPracticeRef.current) {
+          scheduleActiveResume(180);
+        }
+        return;
+      }
+
       setAiChecking(true);
       try {
         const base64 = await new Promise<string>((resolve) => {
@@ -1452,7 +1615,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           };
           reader.readAsDataURL(blob);
         });
-        if (!base64) return;
+        if (!base64) {
+          if (autoPracticeRef.current) scheduleActiveResume(200);
+          return;
+        }
 
         const activeLang = langRef.current;
         const lessonTitle =
@@ -1479,12 +1645,12 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
             mimeType: blob.type || 'audio/webm',
             lessonTitle,
             ruleFocus: activeLesson.ruleFocus,
-            expectedArabic: activeItem.arabic,
-            expectedPhonetic: activeItem.phonetic,
+            expectedArabic: currentItem.arabic,
+            expectedPhonetic: currentItem.phonetic,
             expectedSpelling:
-              playbackRef.current.readingMode === 'spelling' ? activeItem.spellingArabic : undefined,
+              playbackRef.current.readingMode === 'spelling' ? currentItem.spellingArabic : undefined,
             readingMode: playbackRef.current.readingMode,
-            followingItems: buildOtherItemsPayload(),
+            followingItems: buildOtherItemsPayload(currentItem),
             lang: activeLang,
           }),
         });
@@ -1492,13 +1658,25 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         if (res.transcribedArabic) {
           setSpokenTranscript(res.transcribedArabic);
         }
-        setAiCoachFeedback(res.feedback || '');
+
+        if (!res.transcribedArabic?.trim()) {
+          // Stay smoothly active rather than stopping on quiet sound
+          if (autoPracticeRef.current) {
+            scheduleActiveResume(180);
+          }
+          return;
+        }
+
+        if (res.feedback) {
+          setAiCoachFeedback(res.feedback);
+        }
 
         if (res.itemSkipped) {
           triggerImmediateStop({
             kind: 'skipped',
             jumpedToArabic: res.jumpedToItemArabic ?? null,
             detailOverride: res.feedback,
+            expectedItemOverride: currentItem,
           });
           return;
         }
@@ -1511,89 +1689,48 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
             kind: 'rule',
             rules: res.violatedRules,
             detailOverride: res.feedback,
+            expectedItemOverride: currentItem,
           });
           return;
         }
 
         if (res.hasMistake) {
-          setMistakeNotes((prev) => [res.feedback || activeItem.arabic, ...prev].slice(0, 6));
+          setMistakeNotes((prev) => [res.feedback || currentItem.arabic, ...prev].slice(0, 6));
           triggerImmediateStop({
             kind: 'word',
             detailOverride: res.feedback,
+            expectedItemOverride: currentItem,
           });
         } else if (res.matched) {
-          mistakeRetryCountRef.current = 0;
-          setMistakeCount(0);
-          setOver3Blocked(false);
-          setStopAlert(null);
-          setCelebrationBurstId((b) => b + 1);
-          const seqDone =
-            res.transcribedArabic
-              ? detectNooraniyaSequentialProgress(
-                  Math.max(0, activeLesson.items.findIndex((i) => i.id === activeItem.id)),
-                  activeLesson.items,
-                  res.transcribedArabic
-                )
-              : null;
-          const curIdx = activeLesson.items.findIndex((i) => i.id === activeItem.id);
-          const nextIdx =
-            seqDone && !seqDone.skipped && seqDone.currentItemIndex > curIdx
-              ? seqDone.currentItemIndex
-              : curIdx + 1;
-          const nextItem = curIdx >= 0 ? activeLesson.items[nextIdx] : undefined;
-          const completedIds = new Set<string>([activeItem.id, ...(seqDone?.completedItemIds ?? [])]);
-          setMatchedItemIds((prev) => {
-            const merged = new Set(prev);
-            for (const id of completedIds) merged.add(id);
-            return Array.from(merged);
-          });
-          if (nextItem) {
-            setSelectedItemId(nextItem.id);
-          }
-          const successMsg =
-            activeLang === 'ar'
-              ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
-              : activeLang === 'en'
-                ? 'You completed your practice well! Please move on and practice the next one.'
-                : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
-          setAiCoachFeedback(successMsg);
-          toast.success(successMsg);
-          void playCompletedNextClip(activeLang, successMsg, () => {
-            if (nextItem && autoPracticeRef.current) {
-              autoResumeTimerRef.current = window.setTimeout(() => {
-                autoResumeTimerRef.current = null;
-                if (autoPracticeRef.current && !listeningActiveRef.current) {
-                  void startListeningRef.current();
-                }
-              }, 240);
-            } else {
-              autoPracticeRef.current = false;
-            }
-          });
+          handleMatchedItemProgress(currentItem, res.transcribedArabic);
+        } else if (autoPracticeRef.current) {
+          scheduleActiveResume(200);
         }
-      } catch (err) {
-        setAiCoachFeedback(err instanceof Error ? err.message : 'Unable to check recitation right now.');
+      } catch {
+        if (autoPracticeRef.current) {
+          scheduleActiveResume(280);
+        }
       } finally {
         setAiChecking(false);
       }
     },
     [
       activeItem,
-      activeLesson.items,
       activeLesson.ruleFocus,
       activeLesson.title_am,
       activeLesson.title_ar,
       activeLesson.title_en,
       buildOtherItemsPayload,
       clearLiveMonitor,
-      playCompletedNextClip,
-      toast,
+      handleMatchedItemProgress,
+      scheduleActiveResume,
       triggerImmediateStop,
     ]
   );
 
   const startListening = useCallback(async () => {
-    if (!activeItem) return;
+    const startItem = activeItemRef.current ?? activeItem;
+    if (!startItem) return;
     stopAudio();
     stopCoachSpeech();
     clearLiveMonitor();
@@ -1611,19 +1748,28 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
 
     let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
     } catch {
-      toast.error(
-        lang === 'ar'
-          ? 'يلزم السماح بالميكروفون للاستماع إلى نطقك.'
-          : lang === 'en'
-            ? 'Microphone permission is needed to listen to your pronunciation.'
-            : 'አነባበብዎን ለማዳመጥ የማይክሮፎን ፍቃድ ያስፈልጋል።'
-      );
-      return;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        toast.error(
+          lang === 'ar'
+            ? 'يلزم السماح بالميكروفون للاستماع إلى نطقك.'
+            : lang === 'en'
+              ? 'Microphone permission is needed to listen to your pronunciation.'
+              : 'አነባበብዎን ለማዳመጥ የማይክሮፎን ፍቃድ ያስፈልጋል።'
+        );
+        return;
+      }
     }
 
     audioChunksRef.current = [];
+    headerChunkRef.current = null;
+    speechDetectedAtRef.current = 0;
+    lastSoundAtRef.current = 0;
     let recorderMime = 'audio/webm';
     try {
       let mr: MediaRecorder;
@@ -1634,21 +1780,69 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       }
       recorderMime = mr.mimeType || 'audio/webm';
       mr.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        if (ev.data && ev.data.size > 0) {
+          if (!headerChunkRef.current) {
+            headerChunkRef.current = ev.data;
+          } else {
+            audioChunksRef.current.push(ev.data);
+            if (audioChunksRef.current.length > 16) {
+              audioChunksRef.current = audioChunksRef.current.slice(-16);
+            }
+          }
+        }
       };
-      mr.start(350);
+      mr.start(300);
       mediaRecRef.current = mr;
     } catch {
       stream.getTracks().forEach((tr) => tr.stop());
+    }
+
+    // Real-time Web Audio Voice Activity Detection (VAD) for zero idle-delay checks & live mic bar
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const vadCtx = new AudioCtx();
+        if (vadCtx.state === 'suspended') {
+          void vadCtx.resume().catch(() => {});
+        }
+        const source = vadCtx.createMediaStreamSource(stream);
+        const analyser = vadCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        vadAnalyserRef.current = { ctx: vadCtx, source };
+        const samples = new Uint8Array(analyser.fftSize);
+        vadTimerRef.current = window.setInterval(() => {
+          if (!listeningActiveRef.current) return;
+          analyser.getByteTimeDomainData(samples);
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i++) {
+            const norm = (samples[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / samples.length);
+          const levelPct = Math.min(100, Math.round(rms * 520));
+          setMicLevel(levelPct);
+          if (rms > 0.013) {
+            const now = Date.now();
+            lastSoundAtRef.current = now;
+            if (speechDetectedAtRef.current === 0) {
+              speechDetectedAtRef.current = now;
+            }
+          }
+        }, 110);
+      }
+    } catch {
+      // ignore VAD unavailable; fallback checks will still run
     }
 
     listeningActiveRef.current = true;
     autoPracticeRef.current = true;
     setIsListening(true);
 
-    const startItemIdx = Math.max(0, activeLesson.items.findIndex((it) => it.id === activeItem.id));
+    const startItemIdx = Math.max(0, activeLesson.items.findIndex((it) => it.id === startItem.id));
     liveItemIdxRef.current = startItemIdx;
-    const followingItems = buildOtherItemsPayload();
     const activeLangInit = langRef.current;
     const lessonTitleInit =
       activeLangInit === 'ar'
@@ -1657,16 +1851,35 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           ? activeLesson.title_en
           : activeLesson.title_am;
 
-    // Gentle rolling 4.0s Gemini guard with silence/mid-breath tolerance
+    // Fast VAD-triggered rolling Gemini coach: reacts ~0.55s after user finishes speaking (~1-1.5s latency) & never interrupts quiet breathing
     monitorTimerRef.current = window.setInterval(async () => {
       if (!listeningActiveRef.current || liveCheckInFlightRef.current) return;
-      const chunkCount = audioChunksRef.current.length;
-      if (chunkCount < 8 || chunkCount <= lastMonitorChunkCountRef.current) return;
-      const snapshotBlob = new Blob([...audioChunksRef.current], { type: recorderMime });
-      if (snapshotBlob.size < 4200 || snapshotBlob.size > 9_000_000) return;
+      const chunks = audioChunksRef.current;
+      const header = headerChunkRef.current;
+      if (!header || chunks.length < 2) return;
+
+      const now = Date.now();
+      const vadRunning = vadAnalyserRef.current !== null;
+      if (vadRunning) {
+        if (speechDetectedAtRef.current === 0) return;
+        const sinceSpeechStart = now - speechDetectedAtRef.current;
+        const sinceLastSound = now - lastSoundAtRef.current;
+        if (sinceSpeechStart < 750) return;
+        if (sinceLastSound < 540 && sinceSpeechStart < 2500) return;
+      } else {
+        if (chunks.length < 6 || chunks.length === lastMonitorChunkCountRef.current) return;
+        lastMonitorChunkCountRef.current = chunks.length;
+      }
+
+      const snapshotBlob = new Blob([header, ...chunks], { type: recorderMime });
+      if (snapshotBlob.size < 2500 || snapshotBlob.size > 6_000_000) return;
+
+      const expectedItemNow =
+        activeLesson.items[liveItemIdxRef.current] ?? activeItemRef.current ?? startItem;
+      const followingNow = buildOtherItemsPayload(expectedItemNow);
 
       liveCheckInFlightRef.current = true;
-      lastMonitorChunkCountRef.current = chunkCount;
+      speechDetectedAtRef.current = 0;
       try {
         const base64 = await new Promise<string>((resolve) => {
           const reader = new FileReader();
@@ -1695,22 +1908,29 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
             mimeType: snapshotBlob.type || recorderMime,
             lessonTitle: lessonTitleInit,
             ruleFocus: activeLesson.ruleFocus,
-            expectedArabic: activeItem.arabic,
-            expectedPhonetic: activeItem.phonetic,
+            expectedArabic: expectedItemNow.arabic,
+            expectedPhonetic: expectedItemNow.phonetic,
             expectedSpelling:
-              playbackRef.current.readingMode === 'spelling' ? activeItem.spellingArabic : undefined,
+              playbackRef.current.readingMode === 'spelling'
+                ? expectedItemNow.spellingArabic
+                : undefined,
             readingMode: playbackRef.current.readingMode,
-            followingItems,
+            followingItems: followingNow,
             isInProgress: true,
             lang: langRef.current,
           }),
         });
 
         if (!listeningActiveRef.current) return;
-        // Never interrupt on quiet breathing or before speech starts
+        // Never complain or stop when quiet/noise-only
         if (!res.transcribedArabic || !res.transcribedArabic.trim()) return;
+
+        const curIdxNow = Math.max(
+          0,
+          activeLesson.items.findIndex((i) => i.id === expectedItemNow.id)
+        );
         const seqLive = detectNooraniyaSequentialProgress(
-          startItemIdx,
+          curIdxNow,
           activeLesson.items,
           res.transcribedArabic
         );
@@ -1720,7 +1940,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           const skippedIdx =
             seqLive?.skipped && seqLive.skippedItemIndex !== null
               ? seqLive.skippedItemIndex
-              : startItemIdx;
+              : curIdxNow;
           const skippedItemObj = activeLesson.items[skippedIdx];
           triggerImmediateStop({
             kind: 'skipped',
@@ -1734,40 +1954,51 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           });
           return;
         }
+
         if (res.ruleViolated) {
-          const curItemObj = activeLesson.items[liveItemIdxRef.current];
           if (res.violatedRules?.length) {
             setMistakeNotes((prev) => [...res.violatedRules!, ...prev].slice(0, 6));
           }
-          // Only stop mid-stream on clear repeated mistakes; single subtle tips display quietly
-          if ((res.mistakeCountEstimate ?? 1) >= 2 && chunkCount >= 11) {
-            triggerImmediateStop({
-              kind: 'rule',
-              rules: res.violatedRules,
-              detailOverride: res.feedback,
-              expectedItemOverride: liveItemIdxRef.current > startItemIdx ? curItemObj : undefined,
-            });
-          } else if (res.feedback) {
-            setAiCoachFeedback(res.feedback);
-          }
+          triggerImmediateStop({
+            kind: 'rule',
+            rules: res.violatedRules,
+            detailOverride: res.feedback,
+            expectedItemOverride: expectedItemNow,
+          });
+          return;
+        }
+
+        if (res.hasMistake) {
+          setMistakeNotes((prev) => [res.feedback || expectedItemNow.arabic, ...prev].slice(0, 6));
+          triggerImmediateStop({
+            kind: 'word',
+            detailOverride: res.feedback,
+            expectedItemOverride: expectedItemNow,
+          });
+          return;
+        }
+
+        if (res.matched) {
+          handleMatchedItemProgress(expectedItemNow, res.transcribedArabic);
         }
       } catch {
-        // silent background check error; manual verify still available
+        // Keep active listening seamlessly on transient errors
       } finally {
         liveCheckInFlightRef.current = false;
       }
-    }, 4000);
+    }, 360);
 
-    // Real-time sequential 1 -> 2 -> 3 tracker & instant skipped-box guard
+    // Real-time sequential 1 -> 2 -> 3 tracker & resilient auto-restart SpeechRecognition
     const SpeechCtor = getSpeechRecCtor();
-    if (SpeechCtor) {
+    const launchSpeechRec = () => {
+      if (!SpeechCtor || !listeningActiveRef.current) return;
       try {
         const rec = new SpeechCtor();
         rec.lang = 'ar-SA';
         rec.continuous = true;
         rec.interimResults = true;
         rec.onresult = (ev) => {
-          if (!listeningActiveRef.current || !activeItem) return;
+          if (!listeningActiveRef.current) return;
           let fullDisplay = '';
           let finalOnly = '';
           for (let i = 0; i < ev.results.length; i++) {
@@ -1779,7 +2010,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           }
           setSpokenTranscript(fullDisplay.trim());
 
-          // Only advance boxes or trigger skip interventions on finalized ASR results so noisy interim syllables don't scramble progress
           const cleanFinal = finalOnly.trim();
           if (!cleanFinal) return;
 
@@ -1812,75 +2042,36 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
             const finishedItem = activeLesson.items[seq.currentItemIndex - 1];
             const nextItem = activeLesson.items[seq.currentItemIndex];
             liveItemIdxRef.current = seq.currentItemIndex;
-            if (nextItem) {
-              setSelectedItemId(nextItem.id);
-              if (finishedItem && lastCompletedNooraniyaIdRef.current !== finishedItem.id) {
-                lastCompletedNooraniyaIdRef.current = finishedItem.id;
-                mistakeRetryCountRef.current = 0;
-                setMistakeCount(0);
-                setOver3Blocked(false);
-                setStopAlert(null);
-                setCelebrationBurstId((b) => b + 1);
-                const activeL = langRef.current;
-                const successMsg =
-                  activeL === 'ar'
-                    ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
-                    : activeL === 'en'
-                      ? 'You completed your practice well! Please move on and practice the next one.'
-                      : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
-                setAiCoachFeedback(successMsg);
-                toast.success(successMsg);
-
-                // Pause briefly to play celebratory guidance, then auto-resume listening on next box
-                const shouldResume = autoPracticeRef.current;
-                listeningActiveRef.current = false;
-                clearLiveMonitor();
-                setIsListening(false);
-                try {
-                  rec.stop();
-                } catch {
-                  // ignore
-                }
-                if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
-                  try {
-                    mediaRecRef.current.stream?.getTracks().forEach((tr) => tr.stop());
-                    mediaRecRef.current.stop();
-                  } catch {
-                    // ignore
-                  }
-                }
-                void playCompletedNextClip(activeL, successMsg, () => {
-                  if (shouldResume && autoPracticeRef.current) {
-                    autoResumeTimerRef.current = window.setTimeout(() => {
-                      autoResumeTimerRef.current = null;
-                      if (autoPracticeRef.current && !listeningActiveRef.current) {
-                        void startListeningRef.current();
-                      }
-                    }, 220);
-                  }
-                });
-              }
+            if (nextItem && finishedItem) {
+              handleMatchedItemProgress(finishedItem, cleanFinal);
             }
           }
         };
-        rec.onerror = () => {
-          // Audio MediaRecorder remains active
+        rec.onerror = (ev) => {
+          if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+            return;
+          }
+          // Ignore 'no-speech' / 'aborted' / 'audio-capture' / 'network'; keep active tracker running
         };
         rec.onend = () => {
-          if (listeningActiveRef.current) {
-            try {
-              rec.start();
-            } catch {
-              // ignore restart race
-            }
+          if (!listeningActiveRef.current) return;
+          if (speechRecRestartTimerRef.current !== null) {
+            window.clearTimeout(speechRecRestartTimerRef.current);
           }
+          speechRecRestartTimerRef.current = window.setTimeout(() => {
+            speechRecRestartTimerRef.current = null;
+            if (listeningActiveRef.current) {
+              launchSpeechRec();
+            }
+          }, 180);
         };
         rec.start();
         speechRecRef.current = rec;
       } catch {
-        // fallback to AI MediaRecorder only
+        // MediaRecorder + VAD Gemini monitor keeps tracking actively
       }
-    }
+    };
+    launchSpeechRec();
   }, [
     activeItem,
     activeLesson.items,
@@ -1890,8 +2081,8 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     activeLesson.title_en,
     buildOtherItemsPayload,
     clearLiveMonitor,
+    handleMatchedItemProgress,
     lang,
-    playCompletedNextClip,
     stopAudio,
     stopCoachSpeech,
     toast,
@@ -1975,7 +2166,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-11 shrink-0 rounded-xl bg-white p-1 object-contain shadow-soft ring-2 ring-gold/60"
+                className="size-14 sm:size-16 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-2 ring-gold/65"
               />
               <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0">
                 {L.title}
@@ -2274,14 +2465,26 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                               )}
                             />
                           )}
-                          {isSelected && isPlaying && (
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'inline-flex size-6 items-center justify-center rounded-lg border transition-colors',
+                              isSelected && isPlaying
+                                ? paperTheme === 'night'
+                                  ? 'border-amber-400/70 bg-amber-400/20 text-[#F0CE68]'
+                                  : 'border-primary/40 bg-primary/15 text-primary'
+                                : paperTheme === 'night'
+                                  ? 'border-slate-700 bg-slate-800/80 text-slate-300 group-hover:border-amber-400/50 group-hover:text-[#F0CE68]'
+                                  : 'border-current/15 bg-white/80 text-muted-foreground group-hover:border-primary/40 group-hover:text-primary'
+                            )}
+                          >
                             <Volume2
                               className={cn(
-                                'size-3.5 animate-pulse',
-                                paperTheme === 'night' ? 'text-[#F0CE68]' : 'text-primary'
+                                'size-3.5',
+                                isSelected && isPlaying && 'animate-pulse'
                               )}
                             />
-                          )}
+                          </span>
                         </span>
                       </div>
 
@@ -2801,13 +3004,26 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
               </div>
 
               {isListening && (
-                <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                  <Mic className="size-3.5 shrink-0 text-emerald-700" />
-                  {lang === 'ar'
-                    ? 'معك بكل لطف — يتابع نطقك ويشجعك...'
-                    : lang === 'en'
-                      ? 'Listening warmly & guiding you smoothly...'
-                      : 'በፍቅር እያዳመጠ ነው — በነፃነት ይቅሩ፣ ሲያስፈልግ በለስላሳ ቃል ይረዳዎታል...'}
+                <div className="space-y-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <span className="size-2.5 shrink-0 animate-pulse rounded-full bg-emerald-600" />
+                      {lang === 'ar'
+                        ? 'المدرب نشط الآن — يتابع نطقك باستمرار'
+                        : lang === 'en'
+                          ? 'AI Coach Active — Listening continuously'
+                          : 'AI አጋዥ ንቁ ነው — በቀጥታ እየተከታተለዎት ነው'}
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
+                      {micLevel > 8 ? 'LIVE' : 'READY'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-200/80">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-100"
+                      style={{ width: `${Math.max(8, micLevel)}%` }}
+                    />
+                  </div>
                 </div>
               )}
 

@@ -624,7 +624,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-11 shrink-0 rounded-xl bg-white object-contain p-1 shadow-soft ring-2 ring-gold/60"
+                className="size-14 sm:size-16 shrink-0 rounded-2xl bg-white object-contain p-0.5 shadow-soft ring-2 ring-gold/65"
               />
               <span className="shrink-0 whitespace-nowrap font-display text-lg font-semibold tracking-tight">
                 {L.title}

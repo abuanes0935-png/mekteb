@@ -1440,6 +1440,9 @@ export interface RecitationCheckResult {
   feedback: string;
 }
 
+const SILENCE_FEEDBACK_RE =
+  /didn'?t\s*hear|could\s*not\s*hear|couldn'?t\s*hear|no\s*(speech|voice|audio|sound)|not\s*audible|inaudible|silent|silence|አልተሰማ|ድምጽ.*የለም|ድምፅ.*የለም|ድምጽዎ.*አይሰማም|لم\s*أسمع|لا\s*يوجد\s*صوت|الصوت\s*غير\s*مسموع/i;
+
 export async function verifyQuranRecitationAudio(opts: {
   audioBase64: string;
   mimeType: string;
@@ -1499,7 +1502,7 @@ export async function verifyQuranRecitationAudio(opts: {
                 `\n\nEvaluate the student's audio recitation with WARMTH, PATIENCE, AND FLEXIBILITY (do NOT be overly strict or nitpicky):\n` +
                 `1) Encouraging Learner Tolerance: Accept natural non-native accents, gentle breathing pauses, varied reading speeds, minor mic noise, self-corrections (if they fix a slip on the next breath, treat it as matched=true!), and approximate Tajweed beat durations (~1.5–2+ beats for Madd Tabi'i, ~3–6 beats for longer Madd). Only mark a problem when there is a CLEAR mistake (skipping an Ayah/phrase, a clearly wrong/omitted word, or clearly skipping a major Tajweed rule like omitting a long Madd or clear Ghunnah/Qalqalah).\n` +
                 `2) Sequential Ayah Continuity: Track from Ayah #${opts.ayahNumber ?? 1} forward. Flag ayahSkipped=true ONLY if they genuinely skipped an expected Ayah or jumped past a middle phrase to a later phrase.\n` +
-                `3) Silence / Mid-Breath Guard: ${opts.isInProgress ? 'If the student has barely started, is taking a breath, or the clip has mostly quiet background noise, set matched=false, hasMistake=false, tajweedViolated=false, ayahSkipped=false, and feedback="".' : 'If silent/inaudible overall, warmly invite them in feedback to read a little closer to the mic when ready.'}`,
+                `3) CRITICAL SILENCE / QUIET GUARD: NEVER say "I didn't hear your voice", "no audio", "ድምጽ አልተሰማኝም", or "لم أسمع صوتك", and NEVER set hasMistake=true when the student is silent, pausing to breathe, or only faint ambient noise is present. If no clear Arabic speech is present yet, simply set matched=false, hasMistake=false, tajweedViolated=false, ayahSkipped=false, transcribedArabic="", and feedback="".`,
             },
           ],
         },
@@ -1507,7 +1510,7 @@ export async function verifyQuranRecitationAudio(opts: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           systemInstruction:
             `You are a deeply kind, gentle, stress-free Quran Tajweed mentor who makes beginners feel relaxed, respected, and confident. ` +
-            `NEVER be overly strict, harsh, or intimidating. NEVER say "Stop!", "STOP!", "Wrong!", "Failed!", "አቁም!", "توقف!", or "ይበርቱ". ` +
+            `NEVER be overly strict, harsh, or intimidating. NEVER say "Stop!", "STOP!", "Wrong!", "Failed!", "አቁም!", "توقف!", "ድምጽ አልተሰማኝም", "I didn't hear", or "لم أسمع". ` +
             `HOW-TO-FIX COACHING RULE (ESSENTIAL): Whenever hasMistake=true, tajweedViolated=true, or ayahSkipped=true, your feedback MUST be 1–2 short, super-warm, conversational sentences (under 230 characters) in ${langLabel} that: ` +
             `(a) first comfort them gently (e.g. in Amharic "ምንም አይደል፣ ጥሩ ሙከራ ነው!", in Arabic "لا بأس، محاولة جميلة!", in English "No worries, lovely effort!"), AND ` +
             `(b) clearly explain HOW to fix it in practical simple steps (e.g. stretch the 'aa' sound like counting two or four fingers, gently let the nasal buzz flow through the nose for Ghunnah, give a soft light bounce on Qalqalah, place the tongue gently against the upper teeth/throat, or name the missed Ayah/word cleanly), AND ` +
@@ -1515,7 +1518,7 @@ export async function verifyQuranRecitationAudio(opts: {
             `When the student recites well (matched=true), praise them simply like "በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።" (or matching simple AR/EN). ` +
             `STRICT LANGUAGE RULE: Write ALL text in violatedTajweedRules and feedback ONLY in ${langLabel}. ` +
             `CRITICAL PARTIAL-AYAH GUARD: ${opts.isInProgress ? 'The student is currently mid-recitation live. Never punish an incomplete ending or mid-breath pause as a mistake while they are still reading Ayah #' + (opts.ayahNumber ?? 1) + ' in order!' : 'Check overall completion gently.'} ` +
-            `Return strict JSON with: matched, hasMistake, tajweedViolated, violatedTajweedRules, ayahSkipped, skippedAyahNumbers, jumpedToAyahNumber, transcribedArabic, mistakeCountEstimate, mistakeWords, and feedback (1-2 short, warm, actionable how-to-fix sentences in ${langLabel}).`,
+            `Return strict JSON with: matched, hasMistake, tajweedViolated, violatedTajweedRules, ayahSkipped, skippedAyahNumbers, jumpedToAyahNumber, transcribedArabic, mistakeCountEstimate, mistakeWords, and feedback (1-2 short, warm, actionable how-to-fix sentences in ${langLabel}, or empty string "" if silent).`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1557,7 +1560,7 @@ export async function verifyQuranRecitationAudio(opts: {
           },
         },
           }),
-          24_000
+          opts.isInProgress ? 10_500 : 18_000
         );
         if (response.text?.trim()) break;
       } catch (err) {
@@ -1568,6 +1571,25 @@ export async function verifyQuranRecitationAudio(opts: {
     if (!response) throw lastVerifyErr ?? new Error('AI_BUSY');
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as Partial<RecitationCheckResult>;
+    const transcribedArabic = String(parsed.transcribedArabic ?? '').trim();
+    const feedback = String(parsed.feedback ?? '').trim();
+
+    if (!transcribedArabic || SILENCE_FEEDBACK_RE.test(feedback)) {
+      return {
+        matched: false,
+        hasMistake: false,
+        tajweedViolated: false,
+        violatedTajweedRules: [],
+        ayahSkipped: false,
+        skippedAyahNumbers: [],
+        jumpedToAyahNumber: null,
+        transcribedArabic: '',
+        mistakeCountEstimate: 0,
+        mistakeWords: [],
+        feedback: '',
+      };
+    }
+
     const violatedTajweedRules = Array.isArray(parsed.violatedTajweedRules)
       ? parsed.violatedTajweedRules.map(String).filter(Boolean).slice(0, 6)
       : [];
@@ -1596,10 +1618,10 @@ export async function verifyQuranRecitationAudio(opts: {
           ? [opts.ayahNumber]
           : skippedAyahNumbers,
       jumpedToAyahNumber,
-      transcribedArabic: String(parsed.transcribedArabic ?? '').trim(),
+      transcribedArabic,
       mistakeCountEstimate: Math.max(0, Math.min(10, Math.floor(Number(parsed.mistakeCountEstimate) || (hasMistake ? 1 : 0)))),
       mistakeWords: Array.isArray(parsed.mistakeWords) ? parsed.mistakeWords.map(String).slice(0, 6) : [],
-      feedback: String(parsed.feedback ?? '').trim(),
+      feedback,
     };
   } catch (err) {
     mapAiError(err);
@@ -2152,7 +2174,7 @@ export async function verifyNooraniyaRecitationAudio(opts: {
                 `\n\nEvaluate the student's audio with WARMTH, PATIENCE, AND FLEXIBILITY (do NOT be overly strict or stress the learner):\n` +
                 `1) Beginner-Friendly Tolerance: Accept natural Ethiopian/international accents, slight pauses, varied pace, self-corrections mid-breath, and either direct pronunciation OR authentic Nooraniya Tahajji spelling. Only flag a mistake on a CLEAR error (wrong letter/vowel, clearly skipped box, or clearly missing a major rule like heavy-vs-light/Madd/Shaddah/Qalqalah).\n` +
                 `2) Sequential Skip Check: Continuing cleanly in order ("${opts.expectedArabic}" -> Next Item #1 -> Next Item #2) is VALID (matched=true, itemSkipped=false). Only flag itemSkipped=true if they clearly jumped past "${opts.expectedArabic}" or an earlier box.\n` +
-                `3) Silence / In-Progress Guard: ${opts.isInProgress ? 'If the student has not spoken yet or only breathed quietly in this live clip, set matched=false, hasMistake=false, ruleViolated=false, itemSkipped=false, and feedback="".' : 'If silent overall, gently invite them to speak a bit closer when ready.'}`,
+                `3) CRITICAL SILENCE / QUIET GUARD: NEVER say "I didn't hear your voice", "no audio", "ድምጽ አልተሰማኝም", or "لم أسمع صوتك", and NEVER set hasMistake=true when the student is silent, pausing to breathe, or ambient noise only. If no clear Arabic speech is present yet, simply return matched=false, hasMistake=false, ruleViolated=false, itemSkipped=false, transcribedArabic="", and feedback="".`,
             },
           ],
         },
@@ -2160,7 +2182,7 @@ export async function verifyNooraniyaRecitationAudio(opts: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           systemInstruction:
             `You are a very warm, gentle, patient Al-Qaida Al-Nooraniya teacher whose encouraging words make beginners relax and enjoy learning. ` +
-            `NEVER be harsh, demanding, or overly strict. NEVER write "Stop!", "STOP!", "Wrong!", "Failed!", "አቁም!", "توقف!", or "ይበርቱ". ` +
+            `NEVER be harsh, demanding, or overly strict. NEVER write "Stop!", "STOP!", "Wrong!", "Failed!", "አቁም!", "توقف!", "ድምጽ አልተሰማኝም", "I didn't hear", or "لم أسمع". ` +
             `HOW-TO-FIX COACHING RULE (ESSENTIAL): Whenever hasMistake=true, ruleViolated=true, or itemSkipped=true, your feedback MUST be 1–2 short, soothing, practical sentences (under 230 characters) in ${langLabel} that: ` +
             `(a) comfort them gently ("ምንም አይደል፣ ጥሩ ሙከራ ነው!" / "لا بأس، محاولة جميلة!" / "No worries, good try!"), AND ` +
             `(b) clearly explain HOW to shape their mouth, tongue, lips, or vowel length to pronounce "${opts.expectedArabic}" cleanly (for example: open mouth gently for Fathah 'a', drop jaw slightly like a smile for Kasrah 'i', round lips forward for Dammah 'u', raise back of tongue for heavy letters خ ص ض غ ط ق ظ, stretch Madd smoothly for 2/4 beats, pause briefly on Sukoon, or double-hold Shaddah softly), AND ` +
@@ -2169,7 +2191,7 @@ export async function verifyNooraniyaRecitationAudio(opts: {
             `TAHAJJI SPELLING ACCEPTANCE: Accept accurate Tahajji spelling and direct pronunciation equally! ` +
             `STRICT LANGUAGE RULE: Write ALL text in violatedRules and feedback ONLY in ${langLabel}. ` +
             `CRITICAL SEQUENTIAL SKIP RULE: Reading ONLY "${opts.expectedArabic}" accurately OR continuing cleanly in order without skipping is valid (itemSkipped=false, matched=true). Set itemSkipped=true ONLY if they jumped past "${opts.expectedArabic}" or an intermediate item into a later item. ` +
-            `Return strict JSON matching the schema with warm, practical how-to-fix feedback.`,
+            `Return strict JSON matching the schema with warm, practical how-to-fix feedback (or "" if silent).`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2201,7 +2223,7 @@ export async function verifyNooraniyaRecitationAudio(opts: {
           },
         },
           }),
-          24_000
+          opts.isInProgress ? 10_500 : 18_000
         );
         if (response.text?.trim()) break;
       } catch (err) {
@@ -2212,6 +2234,23 @@ export async function verifyNooraniyaRecitationAudio(opts: {
     if (!response) throw lastNoorErr ?? new Error('AI_BUSY');
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as Partial<NooraniyaCheckResult>;
+    const transcribedArabic = String(parsed.transcribedArabic ?? '').trim();
+    const feedback = String(parsed.feedback ?? '').trim();
+
+    if (!transcribedArabic || SILENCE_FEEDBACK_RE.test(feedback)) {
+      return {
+        matched: false,
+        hasMistake: false,
+        ruleViolated: false,
+        violatedRules: [],
+        itemSkipped: false,
+        jumpedToItemArabic: null,
+        transcribedArabic: '',
+        mistakeCountEstimate: 0,
+        feedback: '',
+      };
+    }
+
     const violatedRules = Array.isArray(parsed.violatedRules)
       ? parsed.violatedRules.map(String).filter(Boolean).slice(0, 6)
       : [];
@@ -2229,12 +2268,12 @@ export async function verifyNooraniyaRecitationAudio(opts: {
       violatedRules,
       itemSkipped,
       jumpedToItemArabic,
-      transcribedArabic: String(parsed.transcribedArabic ?? '').trim(),
+      transcribedArabic,
       mistakeCountEstimate: Math.max(
         0,
         Math.min(10, Math.floor(Number(parsed.mistakeCountEstimate) || (hasMistake ? 1 : 0)))
       ),
-      feedback: String(parsed.feedback ?? '').trim(),
+      feedback,
     };
   } catch (err) {
     mapAiError(err);

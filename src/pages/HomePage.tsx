@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calendar,
   Clock,
+  Download,
   ExternalLink,
   FileText,
   GraduationCap,
@@ -45,6 +46,7 @@ import { apiFetch, useToast } from '../lib/api.tsx';
 import {
   CENTER_LOGO_URL,
   HERO_SHOWCASE_IMAGE,
+  WHATSAPP_CARD_IMAGE,
   extractVideoEmbedInfo,
   resolveCenterImage,
 } from '../lib/centerAssets.ts';
@@ -287,14 +289,14 @@ export function HomePage() {
     <div id="top" className="min-h-screen bg-background text-foreground">
       {/* Sticky Pearl-White & Gold Navigation Bar */}
       <div className="sticky top-0 z-40 border-b border-[#C89B26]/25 bg-white/95 backdrop-blur-md shadow-xs">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
           {/* Zone 1: Brand wordmark */}
           <Link to="/" className="flex shrink-0 items-center gap-3 whitespace-nowrap">
             <img
               src={CENTER_LOGO_URL}
               alt={centerTitle}
               referrerPolicy="no-referrer"
-              className="size-11 sm:size-12 shrink-0 rounded-xl bg-white p-1 object-contain shadow-soft ring-2 ring-[#C89B26]/55"
+              className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-2 ring-[#C89B26]/65"
             />
             <div className="leading-tight">
               <span className="block font-display text-base font-semibold tracking-tight text-[#0F1D36] sm:text-lg whitespace-nowrap">
@@ -461,25 +463,57 @@ export function HomePage() {
             </div>
           </div>
 
-          <div className="relative overflow-hidden rounded-2xl border border-[#F0CE68]/50 bg-[#1B2E54] shadow-lift">
-            <img
-              src={HERO_SHOWCASE_IMAGE}
-              alt={centerTitle}
-              className="aspect-[16/10] w-full object-cover"
-            />
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0F1D36]/92 via-[#0F1D36]/30 to-transparent" />
-            <div className="pointer-events-none absolute inset-x-4 bottom-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-white drop-shadow-xs">
-                {lang === 'ar'
-                  ? 'حلقات حضورية وعن بُعد · 1-ل-1'
-                  : lang === 'en'
-                    ? 'In-Person & Live Online · 1-on-1 & Circles'
-                    : 'በአካል እና በኦንላይን · 1-ለ-1 እና የቡድን ትምህርት'}
-              </span>
-              <span className="font-mono font-semibold text-[#F6D77B] tabular-nums drop-shadow-xs">
-                45+ Live
-              </span>
+          <div className="grid items-stretch gap-3.5 sm:grid-cols-[1.15fr_0.85fr]">
+            <div className="relative overflow-hidden rounded-2xl border border-[#F0CE68]/50 bg-[#1B2E54] shadow-lift">
+              <img
+                src={HERO_SHOWCASE_IMAGE}
+                alt={centerTitle}
+                referrerPolicy="no-referrer"
+                className="aspect-[16/10] h-full w-full object-cover"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0F1D36]/92 via-[#0F1D36]/30 to-transparent" />
+              <div className="pointer-events-none absolute top-3.5 right-3.5 rounded-2xl bg-white/95 p-1 shadow-lift ring-2 ring-[#F0CE68]/80 backdrop-blur-xs">
+                <img
+                  src={CENTER_LOGO_URL}
+                  alt={centerTitle}
+                  referrerPolicy="no-referrer"
+                  className="size-16 object-contain sm:size-20"
+                />
+              </div>
+              <div className="pointer-events-none absolute inset-x-4 bottom-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-white drop-shadow-xs">
+                  {lang === 'ar'
+                    ? 'حلقات حضورية وعن بُعد · 1-ل-1'
+                    : lang === 'en'
+                      ? 'In-Person & Live Online · 1-on-1 & Circles'
+                      : 'በአካል እና በኦንላይን · 1-ለ-1 እና የቡድን ትምህርት'}
+                </span>
+                <span className="font-mono font-semibold text-[#F6D77B] tabular-nums drop-shadow-xs">
+                  45+ Live
+                </span>
+              </div>
             </div>
+
+            <a
+              href={contactWhatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`${centerTitle} WhatsApp`}
+              className="group relative overflow-hidden rounded-2xl border border-[#25D366]/55 bg-[#0F1D36] shadow-lift transition-transform hover:-translate-y-0.5"
+            >
+              <img
+                src={WHATSAPP_CARD_IMAGE}
+                alt={`${centerTitle} · Al-Falah Official Logo Card`}
+                referrerPolicy="no-referrer"
+                className="aspect-[3/4] h-full w-full object-cover object-[50%_18%] transition-transform duration-300 group-hover:scale-[1.02]"
+              />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#091224]/95 via-[#091224]/55 to-transparent px-3.5 pb-3 pt-8">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4ADE80]">
+                  <WhatsAppBrandIcon className="size-4" />
+                  {contactWhatsappDisplay}
+                </span>
+              </div>
+            </a>
           </div>
         </div>
       </header>
@@ -1508,6 +1542,55 @@ export function HomePage() {
               </p>
             </a>
           </div>
+
+          <div className="grid items-center gap-6 overflow-hidden rounded-2xl border border-[#25D366]/35 bg-[#0F1D36] p-6 text-white shadow-lift md:grid-cols-[0.72fr_1.28fr]">
+            <div className="mx-auto w-full max-w-[260px] overflow-hidden rounded-2xl border border-white/15 bg-black/30 shadow-soft">
+              <img
+                src={WHATSAPP_CARD_IMAGE}
+                alt={`${centerTitle} · WhatsApp`}
+                referrerPolicy="no-referrer"
+                className="aspect-[3/4] w-full object-cover object-[50%_18%]"
+              />
+            </div>
+            <div className="space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[#4ADE80]">
+                {t('contactWhatsappLabel')} · {centerTitle}
+              </p>
+              <h3 className="font-display text-2xl font-semibold text-white">
+                {lang === 'ar'
+                  ? 'أبو أنس · مركز الفلاح للقرآن الكريم'
+                  : lang === 'en'
+                    ? 'Abu Anas · Al-Falah Quran Center'
+                    : 'አቡ አነስ · አል-ፈላህ የቁርዓን ማዕከል'}
+              </h3>
+              <p className="text-sm leading-relaxed text-[#DCE5F5]">
+                {lang === 'ar'
+                  ? 'تواصل معنا مباشرة عبر واتساب للاستفسار عن الحلقات، الجداول، أو التسجيل.'
+                  : lang === 'en'
+                    ? 'Reach us directly on WhatsApp for class schedules, registration, and inquiries, or download our official WhatsApp card.'
+                    : 'ለትምህርት ምዝገባ፣ ለሰዓት መረጃ ወይም ለማንኛውም ጥያቄ በቀጥታ በዋትስአፕ ያግኙን ወይም የማዕከሉን ሎጎ ካርድ ያውርዱ።'}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <a
+                  href={contactWhatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#25D366] px-4 text-xs font-semibold text-[#0A1F12] shadow-soft transition-opacity hover:opacity-95"
+                >
+                  <ExternalLink className="size-3.5" />
+                  {t('contactWhatsappNow')} ({contactWhatsappDisplay})
+                </a>
+                <a
+                  href={WHATSAPP_CARD_IMAGE}
+                  download="alfalah-whatsapp-logo-card.jpg"
+                  className="inline-flex h-10 items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-4 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+                >
+                  <Download className="size-3.5" />
+                  {lang === 'ar' ? 'تحميل البطاقة' : lang === 'en' ? 'Download Card' : 'ካርዱን አውርድ'}
+                </a>
+              </div>
+            </div>
+          </div>
         </section>
       </main>
 
@@ -1520,7 +1603,7 @@ export function HomePage() {
                 src={CENTER_LOGO_URL}
                 alt={centerTitle}
                 referrerPolicy="no-referrer"
-                className="size-12 shrink-0 rounded-xl bg-white p-1 object-contain shadow-soft ring-1 ring-[#F0CE68]/45"
+                className="size-16 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-1 ring-[#F0CE68]/55"
               />
               <div className="space-y-1.5">
                 <p className="font-display text-base font-semibold text-white">{centerTitle}</p>

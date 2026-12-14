@@ -1265,7 +1265,7 @@ const DICT: Record<string, [string, string]> = {
   regularClassShort: ['Regular Plan', 'መደበኛ ክላስ'],
   regularClassDesc: [
     'Start your monthly Quran or Kitab program right away.',
-    'መደበኛ ወርሃዊ የቁርአን ወይም የኪታብ ትምህርትዎን ይጀምሩ።',
+    'መደበኛ ወርሃዊ የቁርዓን ወይም የኪታብ ትምህርትዎን ይጀምሩ።',
   ],
   feeAmountEtbLabel: ['Fee Amount (ETB)', 'የብር መጠን (ETB)'],
   estimatedTotalEtb: ['Estimated Tuition', 'የሚከፈለው የብር መጠን'],

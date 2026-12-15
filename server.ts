@@ -9299,15 +9299,26 @@ async function startServer() {
     maxPayload: 2 * 1024 * 1024,
   });
 
+  const wssRecitationLive = new WebSocketServer({
+    noServer: true,
+    maxPayload: 512 * 1024,
+  });
+
   httpServer.on('upgrade', (req, socket, head) => {
     try {
       const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-      if (reqUrl.pathname !== '/ws/live') {
+      if (reqUrl.pathname === '/ws/live') {
+        wssLive.handleUpgrade(req, socket, head, (ws) => {
+          wssLive.emit('connection', ws, req);
+        });
         return;
       }
-      wssLive.handleUpgrade(req, socket, head, (ws) => {
-        wssLive.emit('connection', ws, req);
-      });
+      if (reqUrl.pathname === '/ws/recitation-live') {
+        wssRecitationLive.handleUpgrade(req, socket, head, (ws) => {
+          wssRecitationLive.emit('connection', ws, req);
+        });
+        return;
+      }
     } catch {
       socket.destroy();
     }
@@ -9696,6 +9707,120 @@ async function startServer() {
         }
       }
     });
+  });
+
+  wssRecitationLive.on('connection', (ws) => {
+    if (!hasGeminiApiKey()) {
+      ws.close(1011, 'Gemini key unavailable');
+      return;
+    }
+    let closed = false;
+    let sessionHandle: LiveTranscriptionHandle | null = null;
+    const pendingChunks: string[] = [];
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (!closed) {
+          try {
+            ws.close(1000, 'Idle');
+          } catch {
+            // ignore
+          }
+        }
+      }, 90_000);
+    };
+    resetIdleTimer();
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      pendingChunks.length = 0;
+      if (sessionHandle) {
+        try {
+          sessionHandle.close();
+        } catch {
+          // ignore
+        }
+        sessionHandle = null;
+      }
+    };
+
+    void startLiveTranscriptionSession({
+      languageCode: 'ar',
+      onInterim: (text) => {
+        if (closed || ws.readyState !== WebSocket.OPEN) return;
+        const clean = text.replace(/\s+/g, ' ').trim();
+        if (clean) {
+          sendWsJson(ws, { type: 'interim', text: clean });
+        }
+      },
+      onFinal: (text) => {
+        if (closed || ws.readyState !== WebSocket.OPEN) return;
+        const clean = text.replace(/\s+/g, ' ').trim();
+        if (clean) {
+          sendWsJson(ws, { type: 'final', text: clean });
+        }
+      },
+      onError: () => {
+        if (closed) return;
+        cleanup();
+        try {
+          ws.close(1011, 'Live ASR error');
+        } catch {
+          // ignore
+        }
+      },
+      onClose: () => {
+        cleanup();
+      },
+    })
+      .then((handle) => {
+        if (closed || ws.readyState !== WebSocket.OPEN) {
+          handle.close();
+          return;
+        }
+        sessionHandle = handle;
+        sendWsJson(ws, { type: 'ready' });
+        for (const chunk of pendingChunks) {
+          handle.sendAudio(chunk);
+        }
+        pendingChunks.length = 0;
+      })
+      .catch(() => {
+        cleanup();
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.close(1011, 'Init failed');
+        } catch {
+          // ignore
+        }
+      });
+
+    ws.on('message', (raw) => {
+      if (closed) return;
+      resetIdleTimer();
+      try {
+        const text = typeof raw === 'string' ? raw : raw.toString('utf8');
+        const msg = JSON.parse(text) as { audio?: string };
+        const audio = typeof msg.audio === 'string' ? msg.audio : '';
+        if (!audio || audio.length > 200_000) return;
+        if (sessionHandle) {
+          sessionHandle.sendAudio(audio);
+        } else if (pendingChunks.length < 24) {
+          pendingChunks.push(audio);
+        }
+      } catch {
+        // ignore malformed packet
+      }
+    });
+
+    ws.on('close', cleanup);
+    ws.on('error', cleanup);
   });
 
   // Always serve a self-destroying Service Worker (in both dev and production) so any

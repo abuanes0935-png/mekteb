@@ -899,74 +899,74 @@ export function buildHowToFixGuidance(opts: {
 
   if (opts.skipped) {
     if (lang === 'ar') {
-      return 'لا بأس أبداً! لنعد بهدوء إلى الموضع المحدد ونقرأه بالترتيب دون استعجال.';
+      return 'اقرأ من هذا الموضع بالترتيب دون تجاوز.';
     }
     if (lang === 'en') {
-      return 'No worries at all! Let us return calmly to this spot and read it step by step in order.';
+      return 'Read from this spot in order without skipping.';
     }
-    return 'ምንም አይደል! ሳንቸኩል ቀስ ብለን ወደዚች ቦታ ተመልሰን በቅደም ተከተል እንቅራት።';
+    return 'ሳያልፉ ከዚህ ጀምረው በቅደም ተከተል ያንብቡ።';
   }
 
   if (raw.includes('madd') || raw.includes('መድ') || raw.includes('مد')) {
     if (raw.includes('6') || raw.includes('lazim') || raw.includes('ላዚም') || raw.includes('لازم')) {
       return lang === 'ar'
-        ? 'لتحسين المد اللازم: افتح الصوت وامدده بهدوء مقدار ست حركات متساوية دون شد، ثم أعد المحاولة برفق.'
+        ? 'امدّ المد اللازم ست حركات وأعد القراءة.'
         : lang === 'en'
-          ? 'To smooth the long Madd: stretch the vowel gently for about six steady finger-counts without tension, then try again calmly.'
-          : 'መድ ላዚምን ለማስተካከል ድምፅዎን ሳያስጨንቁ ለስድስት ጣት ቆጠራ ያህል እኩል ሳብ አድርገው ያንብቡት።';
+          ? 'Hold the long Madd for 6 counts and read again.'
+          : 'መድ ላዚሙን ለስድስት ሐረካ ሳብ አድርገው ያንብቡ።';
     }
     return lang === 'ar'
-      ? 'لإتقان المد: اسحب حرف المد بلطف مقدار حركتين أو أربع حركات بهدوء، ثم جرّب مرة أخرى.'
+      ? 'امدّ حرف المد حركتين إلى أربع حركات.'
       : lang === 'en'
-        ? 'To adjust the Madd: gently stretch the vowel smoothly for two to four finger-counts, then try again comfortably.'
-        : 'መድን ለማስተካከል የመድ ፊደሉን በለስላሳ እንደ ሁለት ወይም አራት ጣት ቆጠራ ረዘም አድርገው ይሳቡትና ቀስ ብለው ይሞክሩ።';
+        ? 'Stretch the Madd vowel for 2 to 4 counts.'
+        : 'የመድ ፊደሉን ለሁለት ወይም አራት ሐረካ ሳብ አድርገው ያንብቡ።';
   }
 
   if (raw.includes('ghunnah') || raw.includes('ጉናህ') || raw.includes('غنة') || raw.includes('ikhfa') || raw.includes('ኢኽፋ') || raw.includes('إخفاء') || raw.includes('idgham') || raw.includes('ኢድጋም') || raw.includes('إدغام')) {
     return lang === 'ar'
-      ? 'لضبط الغنة: دع الصوت يخرج بنعومة من الخيشوم (الأنف) مقدار حركتين دون ضغط، وأعد القراءة بهدوء.'
+      ? 'أظهر الغنة من الخيشوم حركتين.'
       : lang === 'en'
-        ? 'To smooth the Ghunnah: let a gentle nasal hum ring softly through your nose for two beats, then try again calmly.'
-        : 'ጉናህን ለማስተካከል ድምፁን ሳያስጨንቁ በአፍንጫዎ በኩል ለሁለት ቆጠራ ያህል ለስላሳ አድርገው ያስተጋቡት።';
+        ? 'Hold the nasal Ghunnah sound for 2 beats.'
+        : 'ጉናህውን በአፍንጫ ለሁለት ሐረካ አስተጋብተው ያንብቡ።';
   }
 
   if (raw.includes('qalqal') || raw.includes('ቀልቀላ') || raw.includes('قلقل')) {
     return lang === 'ar'
-      ? 'لضبط القلقلة: عند السكون على الحرف أعطه ارتداداً خفيفاً ولطيفاً دون فتحه بحركة كاملة، ثم أعد المحاولة.'
+      ? 'أقلقل الحرف الساكن بنبرة خفيفة دون حركة.'
       : lang === 'en'
-        ? 'To adjust Qalqalah: pause softly on the letter and give it a light, clean echo bounce without adding a full vowel.'
-        : 'ቀልቀላን ለማስተካከል ፊደሉ ላይ ቆም ሲሉ ሙሉ ሐረካ ሳይጨምሩ ትንሽ ለስላሳ የምትነጥር ድምፅ ይስጡትና ቀስ ብለው ይሞክሩ።';
+        ? 'Give the silent letter a crisp Qalqalah bounce.'
+        : 'ቀልቀላውን ሳይዘሩ ትንሽ ነጠር አድርገው ያንብቡ።';
   }
 
   if (raw.includes('heavy') || raw.includes('light') || raw.includes('ወፍራም') || raw.includes('ቀጭን') || raw.includes('تفخيم') || raw.includes('ترقيق')) {
     return lang === 'ar'
-      ? 'لضبط التفخيم والترقيق: ارفع أقصى اللسان بلطف للحروف المفخمة وأرحه للحروف المرققة، ثم أعد النطق بهدوء.'
+      ? 'اضبط تفخيم الحرف وترقيقه وأعد النطق.'
       : lang === 'en'
-        ? 'To balance heavy and light letters: softly lift the back of your tongue for heavy letters and keep it relaxed for light ones.'
-        : 'ወፍራምና ቀጭን ፊደላትን ለማስተካከል ለወፍራም ፊደላት የምላስዎን ጀርባ ትንሽ ከፍ ያድርጉ፣ ለቀጭኖቹ ደግሞ አፍዎን ለስላሳ አድርገው ይጥሩት።';
+        ? 'Adjust the heavy or light letter quality and read again.'
+        : 'የፊደሉን ወፍራምነት ወይም ቅጥነት አስተካክለው ያንብቡ።';
   }
 
   if (raw.includes('shaddah') || raw.includes('ሸዳ') || raw.includes('شد')) {
     return lang === 'ar'
-      ? 'لإتقان الشدة: اثبت قليلاً على الحرف المشدد وكأنه حرفان ملتصقان ثم انطلق للحركة برفق.'
+      ? 'شدّد الحرف المشدد بوضوح ثم انطق حركته.'
       : lang === 'en'
-        ? 'To smooth Shaddah: hold the doubled letter lightly for half a beat as two joined sounds before moving to the vowel.'
-        : 'ሸዳን ለማስተካከል የተጠበቀውን ፊደል ለአፍታ ያህል ጠበቅ አድርገው ይያዙትና ወደ ቀጣዩ ድምፅ ይለፉ።';
+        ? 'Hold the doubled Shaddah letter clearly, then sound its vowel.'
+        : 'የተጠበቀውን ሸዳ ፊደል ጠበቅ አድርገው ያንብቡ።';
   }
 
   if (opts.targetText) {
     return lang === 'ar'
-      ? `لا بأس، محاولة جميلة! ركز على مخارج «${opts.targetText}» ببطء ووضوح ثم أعد النطق بهدوء.`
+      ? `أعد قراءة «${opts.targetText}» بضبط الحروف والحركات.`
       : lang === 'en'
-        ? `No worries, nice effort! Relax your breath and shape «${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} clearly one sound at a time.`
-        : `ምንም አይደል፣ ጥሩ ሙከራ ነው! ትንፋሽዎን አረጋግተው «${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} ላይ ያሉትን ድምፆች በግልጽ እያወጡ ቀስ ብለው ይሞክሩ።`;
+        ? `Read «${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} again clearly.`
+        : `«${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} ላይ ፊደሉንና ሐረካውን አስተካክለው ያንብቡ።`;
   }
 
   return lang === 'ar'
-    ? 'لا بأس أبداً! خذ نفساً هادئاً وانطق الحروف بوضوح وتمهّل ثم أعد المحاولة.'
+    ? 'أعد القراءة بضبط الحروف والحركات.'
     : lang === 'en'
-      ? 'No worries at all! Take a calm breath, shape each sound clearly at your own pace, and try again.'
-      : 'ምንም አይደል! ረጋ ብለው ትንፋሽ ወስደው እያንዳንዱን ድምፅ በግልጽ እያወጡ ቀስ ብለው እንደገና ይሞክሩ።';
+      ? 'Read again with exact letters and vowels.'
+      : 'ፊደሉንና ሐረካውን አስተካክለው እንደገና ያንብቡ።';
 }
 
 /**

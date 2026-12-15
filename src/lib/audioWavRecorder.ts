@@ -85,7 +85,8 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 export function attachPcmWavCapture(
   ctx: AudioContext,
-  source: MediaStreamAudioSourceNode
+  source: MediaStreamAudioSourceNode,
+  opts?: { onPcmChunk?: (pcmBase64: string) => void }
 ): PcmWavCapture | null {
   if (typeof ctx.createScriptProcessor !== 'function') {
     return null;
@@ -112,6 +113,18 @@ export function attachPcmWavCapture(
     while (totalSamples > MAX_BUFFER_SAMPLES && chunks.length > 1) {
       const removed = chunks.shift();
       if (removed) totalSamples -= removed.length;
+    }
+    if (opts?.onPcmChunk) {
+      try {
+        const rawBytes = new Uint8Array(
+          downsampled.buffer,
+          downsampled.byteOffset,
+          downsampled.byteLength
+        );
+        opts.onPcmChunk(uint8ToBase64(rawBytes));
+      } catch {
+        // ignore streaming encode error
+      }
     }
   };
 

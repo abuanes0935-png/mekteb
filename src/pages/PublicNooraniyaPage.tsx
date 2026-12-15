@@ -460,6 +460,8 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
   const dynamicCoachTtsCacheRef = useRef<Map<string, string>>(new Map());
   const autoPracticeRef = useRef(false);
   const autoResumeTimerRef = useRef<number | null>(null);
+  const recitationWsRef = useRef<WebSocket | null>(null);
+  const wsTranscriptRef = useRef('');
   const startListeningRef = useRef<() => Promise<void>>(async () => {});
   const lastSkipSigRef = useRef('');
   const liveItemIdxRef = useRef(0);
@@ -493,6 +495,20 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       }
       vadAnalyserRef.current = null;
     }
+    if (recitationWsRef.current) {
+      try {
+        if (
+          recitationWsRef.current.readyState === WebSocket.OPEN ||
+          recitationWsRef.current.readyState === WebSocket.CONNECTING
+        ) {
+          recitationWsRef.current.close();
+        }
+      } catch {
+        // ignore
+      }
+      recitationWsRef.current = null;
+    }
+    wsTranscriptRef.current = '';
     liveCheckInFlightRef.current = false;
     lastMonitorChunkCountRef.current = 0;
     speechDetectedAtRef.current = 0;
@@ -1011,10 +1027,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     const browserCache = await openNooraniyaBrowserCache();
     await Promise.all(
       kinds.map(async (kind) => {
-        const key = `${targetLang}:${kind}:v5`;
+        const key = `${targetLang}:${kind}:v6`;
         if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) return;
         coachPresetWarmingRef.current.add(key);
-        const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=5`;
+        const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=6`;
         try {
           if (browserCache) {
             const hit = await browserCache.match(clipUrl);
@@ -1076,7 +1092,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         onFinished?.();
       };
       timer = window.setTimeout(doneSafely, 12_000);
-      void playSingleItemOnce(target, 0.95, doneSafely);
+      void playSingleItemOnce(target, 1.0, doneSafely);
     },
     [activeItem, playSingleItemOnce, stopAudio]
   );
@@ -1116,12 +1132,12 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         coachSafetyTimerRef.current = window.setTimeout(doneSafely, ms);
       };
 
-      const key = `${targetLang}:${kind}:v5`;
+      const key = `${targetLang}:${kind}:v6`;
       let clipSrc = coachPresetCacheRef.current.get(key) ?? '';
       if (!clipSrc) {
         try {
           const resp = await fetch(
-            `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=5`
+            `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=6`
           );
           if (resp.ok) {
             const blob = await resp.blob();
@@ -1377,10 +1393,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         setOver3Blocked(false);
         const retryTitle =
           activeLang === 'ar'
-            ? `لنُحسّنها معاً بهدوء (${attempt}/3)`
+            ? `تصحيح النطق (${attempt}/3)`
             : activeLang === 'en'
-              ? `Let us adjust gently together (${attempt}/3)`
-              : `ቀስ ብለን እናስተካክለው (${attempt}/3)`;
+              ? `Correction (${attempt}/3)`
+              : `ትክክል አይደለም — ደግመው ይሞክሩ (${attempt}/3)`;
 
         setStopAlert({
           kind: 'retry',
@@ -1401,21 +1417,35 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
               ? 'nooraniya_rule'
               : 'retry_please';
 
+        const scheduleResumeAfterCorrection = () => {
+          if (!shouldResumeAfter || !autoPracticeRef.current) return;
+          if (autoResumeTimerRef.current !== null) {
+            window.clearTimeout(autoResumeTimerRef.current);
+          }
+          autoResumeTimerRef.current = window.setTimeout(() => {
+            autoResumeTimerRef.current = null;
+            if (autoPracticeRef.current && !listeningActiveRef.current) {
+              void startListeningRef.current();
+            }
+          }, 240);
+        };
+
         window.setTimeout(() => {
           stopCoachSpeech();
-          void playCoachGuidanceVoice(howToFixGuidance, activeLang, () => {
-            if (!shouldResumeAfter || !autoPracticeRef.current) return;
-            if (autoResumeTimerRef.current !== null) {
-              window.clearTimeout(autoResumeTimerRef.current);
-            }
-            autoResumeTimerRef.current = window.setTimeout(() => {
-              autoResumeTimerRef.current = null;
-              if (autoPracticeRef.current && !listeningActiveRef.current) {
-                void startListeningRef.current();
+          void playCoachGuidanceVoice(
+            howToFixGuidance,
+            activeLang,
+            () => {
+              if (!shouldResumeAfter || !autoPracticeRef.current) return;
+              if (targetItem) {
+                playSlowModelCorrection(targetItem, scheduleResumeAfterCorrection);
+              } else {
+                scheduleResumeAfterCorrection();
               }
-            }, 450);
-          }, fallbackKind);
-        }, 120);
+            },
+            fallbackKind
+          );
+        }, 90);
         return;
       }
 
@@ -1462,10 +1492,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
               autoResumeTimerRef.current = null;
               if (!autoPracticeRef.current || listeningActiveRef.current) return;
               void startListeningRef.current();
-            }, 420);
+            }, 300);
           },
         });
-      }, 140);
+      }, 120);
     },
     [
       activeItem,
@@ -1473,6 +1503,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       clearLiveMonitor,
       playCoachGuidanceVoice,
       playGuidedTeacherWithPracticePrompt,
+      playSlowModelCorrection,
       stopCoachSpeech,
     ]
   );
@@ -1553,17 +1584,17 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       const activeLang = langRef.current;
       const successMsg =
         activeLang === 'ar'
-          ? 'أحسنت، أتممت القراءة! الآن اقرأ التالي.'
+          ? 'صحيح، اقرأ التالي.'
           : activeLang === 'en'
-            ? 'Well done, you finished! Now read the next one.'
-            : 'በትክክል አንብበዋል! አሁን ቀጣዩን ያንብቡ።';
+            ? 'Correct, read the next one.'
+            : 'ትክክል ነው፣ ቀጣዩን ያንብቡ።';
       setAiCoachFeedback(successMsg);
       toast.success(successMsg);
       void playCompletedNextClip(activeLang, successMsg, () => {
         if (nextItem) {
           playSlowModelCorrection(nextItem, () => {
             if (shouldResume && autoPracticeRef.current) {
-              scheduleActiveResume(220);
+              scheduleActiveResume(150);
             } else {
               autoPracticeRef.current = false;
             }
@@ -1582,7 +1613,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         autoPracticeRef.current = false;
       }
       const wavSnapshot = verifyWithAi
-        ? pcmCaptureRef.current?.exportWavBase64({ maxSeconds: 22, minSeconds: 0.35, minRms: 0.0012 }) ?? null
+        ? pcmCaptureRef.current?.exportWavBase64({ maxSeconds: 22, minSeconds: 0.35, minRms: 0.0008 }) ?? null
         : null;
 
       listeningActiveRef.current = false;
@@ -1839,6 +1870,69 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       // ignore if MediaRecorder unsupported; PCM WAV capture handles audio
     }
 
+    const startItemIdx = Math.max(0, activeLesson.items.findIndex((it) => it.id === startItem.id));
+    liveItemIdxRef.current = startItemIdx;
+    const activeLangInit = langRef.current;
+    const lessonTitleInit =
+      activeLangInit === 'ar'
+        ? activeLesson.title_ar
+        : activeLangInit === 'en'
+          ? activeLesson.title_en
+          : activeLesson.title_am;
+
+    // Open real-time Gemini Live transcription WebSocket for instant voice sync
+    try {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${wsProto}//${window.location.host}/ws/recitation-live`);
+      wsTranscriptRef.current = '';
+      ws.onmessage = (evt) => {
+        if (!listeningActiveRef.current) return;
+        try {
+          const msg = JSON.parse(String(evt.data)) as { type?: string; text?: string };
+          const seg = msg.text?.trim();
+          if (!seg) return;
+          if (msg.type === 'final') {
+            wsTranscriptRef.current = `${wsTranscriptRef.current} ${seg}`.trim();
+          }
+          const combined =
+            msg.type === 'final'
+              ? wsTranscriptRef.current
+              : `${wsTranscriptRef.current} ${seg}`.trim();
+          if (!combined) return;
+          setSpokenTranscript(combined);
+          if (msg.type === 'final') {
+            const curItem = activeItemRef.current ?? startItem;
+            const curIdxNow = Math.max(
+              0,
+              activeLesson.items.findIndex((i) => i.id === curItem.id)
+            );
+            const seq = detectNooraniyaSequentialProgress(curIdxNow, activeLesson.items, combined);
+            if (seq.skipped && seq.skippedItemIndex !== null && seq.jumpedToItemIndex !== null) {
+              const skippedItemObj = activeLesson.items[seq.skippedItemIndex];
+              const jumpedItemObj = activeLesson.items[seq.jumpedToItemIndex];
+              const sig = `${skippedItemObj?.id ?? ''}:${jumpedItemObj?.id ?? ''}`;
+              if (jumpedItemObj && sig !== lastSkipSigRef.current) {
+                lastSkipSigRef.current = sig;
+                triggerImmediateStop({
+                  kind: 'skipped',
+                  jumpedToArabic: jumpedItemObj.arabic,
+                  expectedItemOverride: skippedItemObj,
+                });
+              }
+            }
+          }
+        } catch {
+          // ignore malformed WS event
+        }
+      };
+      ws.onerror = () => {
+        // REST audio monitor & Web Speech API continue seamlessly
+      };
+      recitationWsRef.current = ws;
+    } catch {
+      recitationWsRef.current = null;
+    }
+
     // Real-time Web Audio Voice Activity Detection (VAD) + clean 16kHz PCM WAV ring-buffer capture
     try {
       const AudioCtx =
@@ -1847,14 +1941,21 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       if (AudioCtx) {
         const vadCtx = new AudioCtx();
         if (vadCtx.state === 'suspended') {
-          void vadCtx.resume().catch(() => {});
+          await vadCtx.resume().catch(() => {});
         }
         const source = vadCtx.createMediaStreamSource(stream);
         const analyser = vadCtx.createAnalyser();
         analyser.fftSize = 512;
         source.connect(analyser);
         vadAnalyserRef.current = { ctx: vadCtx, source };
-        pcmCaptureRef.current = attachPcmWavCapture(vadCtx, source);
+        pcmCaptureRef.current = attachPcmWavCapture(vadCtx, source, {
+          onPcmChunk: (pcmBase64) => {
+            const ws = recitationWsRef.current;
+            if (ws && ws.readyState === WebSocket.OPEN && listeningActiveRef.current) {
+              ws.send(JSON.stringify({ audio: pcmBase64 }));
+            }
+          },
+        });
         const samples = new Uint8Array(analyser.fftSize);
         vadTimerRef.current = window.setInterval(() => {
           if (!listeningActiveRef.current) return;
@@ -1867,14 +1968,14 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           const rms = Math.sqrt(sumSq / samples.length);
           const levelPct = Math.min(100, Math.round(rms * 520));
           setMicLevel(levelPct);
-          if (rms > 0.006) {
+          if (rms > 0.0045) {
             const now = Date.now();
             lastSoundAtRef.current = now;
             if (speechDetectedAtRef.current === 0) {
               speechDetectedAtRef.current = now;
             }
           }
-        }, 110);
+        }, 80);
       }
     } catch {
       // ignore VAD unavailable; fallback checks will still run
@@ -1883,16 +1984,6 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     listeningActiveRef.current = true;
     autoPracticeRef.current = true;
     setIsListening(true);
-
-    const startItemIdx = Math.max(0, activeLesson.items.findIndex((it) => it.id === startItem.id));
-    liveItemIdxRef.current = startItemIdx;
-    const activeLangInit = langRef.current;
-    const lessonTitleInit =
-      activeLangInit === 'ar'
-        ? activeLesson.title_ar
-        : activeLangInit === 'en'
-          ? activeLesson.title_en
-          : activeLesson.title_am;
 
     // Fast VAD-triggered rolling Gemini coach: sends clean 16kHz PCM WAV (never truncated WebM slices)
     monitorTimerRef.current = window.setInterval(async () => {
@@ -1914,11 +2005,11 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         }
         const sinceSpeechStart = now - speechDetectedAtRef.current;
         const sinceLastSound = now - lastSoundAtRef.current;
-        if (sinceSpeechStart < 750) return;
-        if (sinceLastSound < 750 && sinceSpeechStart < 3000) return;
-        if (pcm && currentTotalSamples <= lastCheckedSamplesRef.current + 3200) return;
+        if (sinceSpeechStart < 400) return;
+        if (sinceLastSound < 350 && sinceSpeechStart < 1200) return;
+        if (pcm && currentTotalSamples <= lastCheckedSamplesRef.current + 2400) return;
       } else {
-        if (chunks.length < 6 || chunks.length === lastMonitorChunkCountRef.current) return;
+        if (chunks.length < 4 || chunks.length === lastMonitorChunkCountRef.current) return;
         lastMonitorChunkCountRef.current = chunks.length;
       }
 
@@ -1926,14 +2017,14 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       let mimeType = recorderMime;
 
       if (pcm) {
-        const wav = pcm.exportWavBase64({ maxSeconds: 18, minSeconds: 0.45, minRms: 0.0012 });
+        const wav = pcm.exportWavBase64({ maxSeconds: 22, minSeconds: 0.35, minRms: 0.0008 });
         if (!wav) return;
         base64 = wav.audioBase64;
         mimeType = wav.mimeType;
       } else {
         if (!header || chunks.length < 2) return;
         const snapshotBlob = new Blob([header, ...chunks], { type: recorderMime });
-        if (snapshotBlob.size < 2500 || snapshotBlob.size > 6_000_000) return;
+        if (snapshotBlob.size < 2000 || snapshotBlob.size > 6_000_000) return;
         mimeType = snapshotBlob.type || recorderMime;
         base64 = await new Promise<string>((resolve) => {
           const reader = new FileReader();
@@ -2063,7 +2154,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
       } finally {
         liveCheckInFlightRef.current = false;
       }
-    }, 360);
+    }, 200);
 
     // Real-time sequential 1 -> 2 -> 3 tracker & resilient auto-restart SpeechRecognition
     const SpeechCtor = getSpeechRecCtor();
@@ -2122,7 +2213,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
             if (listeningActiveRef.current) {
               launchSpeechRec();
             }
-          }, 180);
+          }, 100);
         };
         rec.start();
         speechRecRef.current = rec;

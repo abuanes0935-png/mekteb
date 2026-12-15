@@ -2,13 +2,12 @@ import heroClassroomImg from '../assets/images/hero_alfalah_showcase_17970561212
 import liveStudioImg from '../assets/images/stream_hero_banner_1797056121119.jpg';
 import libraryKitabImg from '../assets/images/center_library_kitab_1795945922927.jpg';
 import hifzCircleImg from '../assets/images/center_hifz_circle_1795945923383.jpg';
-import whatsappLogoCardImg from '../assets/images/alfalah_glass_logo_card_1797262286210.jpg';
 import type { CenterPresetImageKey } from '../shared/types.ts';
 
 export const CENTER_LOGO_URL = '/assets/aistudio/alfalah-logo.png';
 export const HERO_SHOWCASE_IMAGE = heroClassroomImg;
 export const STREAM_HERO_BANNER_IMAGE = liveStudioImg;
-export const WHATSAPP_CARD_IMAGE = whatsappLogoCardImg;
+export const WHATSAPP_CARD_IMAGE = '/assets/aistudio/alfalah-logo.png';
 
 export const CENTER_PRESET_IMAGES: Record<CenterPresetImageKey, string> = {
   hero_classroom: heroClassroomImg,

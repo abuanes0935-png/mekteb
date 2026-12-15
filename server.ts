@@ -4,7 +4,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   analyzeStudentNotes,
@@ -9284,7 +9283,15 @@ async function startServer() {
   }, 30_000);
   schedulerTimer.unref();
 
-  const port = Number(process.env.PORT || 3000);
+  const portEqArg = process.argv.find((arg) => arg.startsWith('--port='));
+  const portFlagIdx = process.argv.indexOf('--port');
+  const cliPortRaw = portEqArg
+    ? portEqArg.slice('--port='.length)
+    : portFlagIdx >= 0
+      ? process.argv[portFlagIdx + 1]
+      : '';
+  const cliPort = Number(cliPortRaw);
+  const port = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
   const httpServer = http.createServer(app);
 
   const wssLive = new WebSocketServer({
@@ -9956,14 +9963,27 @@ self.addEventListener('activate', (event) => {
       res.sendFile(indexHtmlPath);
     });
   } else {
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        port,
-        ws: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-      },
-      appType: 'spa',
+    type ViteDevServer = Awaited<ReturnType<(typeof import('vite'))['createServer']>>;
+    let viteServer: ViteDevServer | null = null;
+    let viteInitError: unknown = null;
+
+    const viteReadyPromise: Promise<ViteDevServer> = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const v = await createViteServer({
+        server: {
+          middlewareMode: true,
+          port,
+          ws: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        },
+        appType: 'spa',
+      });
+      viteServer = v;
+      return v;
+    })().catch((err) => {
+      viteInitError = err;
+      throw err;
     });
+
     if (process.env.DISABLE_HMR === 'true') {
       app.get('/@vite/client', (_req, res) => {
         res.type('application/javascript').send(`
@@ -10009,13 +10029,27 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
 `);
       });
     }
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      if (req.originalUrl.startsWith('/api/') || req.originalUrl.startsWith('/ws/')) {
+        next();
+        return;
+      }
+      try {
+        const vite = viteServer ?? (await viteReadyPromise);
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(viteInitError ?? err);
+      }
+    });
+
     app.use('*', async (req, res, next) => {
       if (req.originalUrl.startsWith('/api')) {
         next();
         return;
       }
       try {
+        const vite = viteServer ?? (await viteReadyPromise);
         const htmlPath = path.resolve(process.cwd(), 'index.html');
         const template = fs.readFileSync(htmlPath, 'utf-8');
         const html = injectFirebaseRuntimeOverride(await vite.transformIndexHtml(req.originalUrl, template));
@@ -10029,7 +10063,7 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
           })
           .end(html);
       } catch (e) {
-        next(e);
+        next(viteInitError ?? e);
       }
     });
   }

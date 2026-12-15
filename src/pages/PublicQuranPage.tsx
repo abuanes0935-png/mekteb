@@ -31,6 +31,11 @@ import { PWAInstallButton } from '../components/PWAControls.tsx';
 import { triggerVoiceStudyCall } from '../components/QuranStudyScheduler.tsx';
 import { Button, Input, LanguageSwitch, Select, cn } from '../components/ui.tsx';
 import { apiFetch, getStoredToken, useToast } from '../lib/api.tsx';
+import {
+  attachPcmWavCapture,
+  pickSupportedAudioMimeType,
+  type PcmWavCapture,
+} from '../lib/audioWavRecorder.ts';
 import { CENTER_LOGO_URL } from '../lib/centerAssets.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import {
@@ -366,8 +371,11 @@ export function PublicQuranPage({
   const monitorTimerRef = useRef<number | null>(null);
   const vadTimerRef = useRef<number | null>(null);
   const vadAnalyserRef = useRef<{ ctx: AudioContext; source: MediaStreamAudioSourceNode } | null>(null);
+  const pcmCaptureRef = useRef<PcmWavCapture | null>(null);
   const speechDetectedAtRef = useRef(0);
   const lastSoundAtRef = useRef(0);
+  const lastCheckedSoundAtRef = useRef(0);
+  const lastCheckedSamplesRef = useRef(0);
   const speechRecRestartTimerRef = useRef<number | null>(null);
   const coachSafetyTimerRef = useRef<number | null>(null);
   const liveCheckInFlightRef = useRef(false);
@@ -730,6 +738,10 @@ export function PublicQuranPage({
       window.clearTimeout(speechRecRestartTimerRef.current);
       speechRecRestartTimerRef.current = null;
     }
+    if (pcmCaptureRef.current) {
+      pcmCaptureRef.current.dispose();
+      pcmCaptureRef.current = null;
+    }
     if (vadAnalyserRef.current) {
       try {
         vadAnalyserRef.current.source.disconnect();
@@ -743,6 +755,8 @@ export function PublicQuranPage({
     lastMonitorChunkCountRef.current = 0;
     speechDetectedAtRef.current = 0;
     lastSoundAtRef.current = 0;
+    lastCheckedSoundAtRef.current = 0;
+    lastCheckedSamplesRef.current = 0;
     setMicLevel(0);
   }, []);
 
@@ -811,27 +825,35 @@ export function PublicQuranPage({
 
   const unlockCoachAudio = useCallback(() => {
     if (typeof window === 'undefined') return;
-    const audio = coachAudioRef.current ?? new Audio();
-    coachAudioRef.current = audio;
-    if (audio.src && !audio.paused) return;
-    try {
-      audio.muted = false;
-      audio.volume = 1;
-      const silent = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-      if (!audio.src || audio.paused) {
-        audio.src = silent;
-        audio.play()
-          .then(() => {
-            if (audio.src === silent) {
-              audio.pause();
-              audio.currentTime = 0;
-            }
-          })
-          .catch(() => {});
+    const silent = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+    const unlockEl = (el: HTMLAudioElement | null, assign: (a: HTMLAudioElement) => void) => {
+      const audio = el ?? new Audio();
+      assign(audio);
+      if (audio.src && !audio.paused) return;
+      try {
+        audio.muted = false;
+        audio.volume = 1;
+        if (!audio.src || audio.paused) {
+          audio.src = silent;
+          audio.play()
+            .then(() => {
+              if (audio.src === silent) {
+                audio.pause();
+                audio.currentTime = 0;
+              }
+            })
+            .catch(() => {});
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
+    };
+    unlockEl(coachAudioRef.current, (a) => {
+      coachAudioRef.current = a;
+    });
+    unlockEl(audioRef.current, (a) => {
+      audioRef.current = a;
+    });
   }, []);
 
   const openQuranAudioBrowserCache = useCallback(async (): Promise<Cache | null> => {
@@ -858,10 +880,10 @@ export function PublicQuranPage({
       const browserCache = await openQuranAudioBrowserCache();
       await Promise.all(
         kinds.map(async (kind) => {
-          const key = `${targetLang}:${kind}:v4`;
+          const key = `${targetLang}:${kind}:v5`;
           if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) return;
           coachPresetWarmingRef.current.add(key);
-          const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=4`;
+          const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=5`;
           try {
             if (browserCache) {
               const hit = await browserCache.match(clipUrl);
@@ -935,12 +957,12 @@ export function PublicQuranPage({
         coachSafetyTimerRef.current = window.setTimeout(doneSafely, ms);
       };
 
-      const key = `${targetLang}:${kind}:v4`;
+      const key = `${targetLang}:${kind}:v5`;
       let clipSrc = coachPresetCacheRef.current.get(key) ?? '';
       if (!clipSrc) {
         try {
           const resp = await fetch(
-            `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=4`
+            `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=5`
           );
           if (resp.ok) {
             const blob = await resp.blob();
@@ -974,12 +996,16 @@ export function PublicQuranPage({
       }
 
       try {
-        const res = await apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
+        const ttsPromise = apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
           method: 'POST',
           body: JSON.stringify({ text: fallbackText, lang: targetLang, voice: 'Charon' }),
         });
+        const res = await Promise.race([
+          ttsPromise,
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6000)),
+        ]);
         if (coachSpeechSeqRef.current !== mySeq) return;
-        if (res.audioBase64) {
+        if (res?.audioBase64) {
           armSafety(7500);
           const audio = coachAudioRef.current ?? new Audio();
           coachAudioRef.current = audio;
@@ -1033,12 +1059,16 @@ export function PublicQuranPage({
 
       if (!src) {
         try {
-          const res = await apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
+          const ttsPromise = apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
             method: 'POST',
             body: JSON.stringify({ text: clean.slice(0, 400), lang: targetLang, voice: 'Charon' }),
           });
+          const res = await Promise.race([
+            ttsPromise,
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6000)),
+          ]);
           if (coachSpeechSeqRef.current !== mySeq) return;
-          if (res.audioBase64) {
+          if (res?.audioBase64) {
             src = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
             if (dynamicCoachTtsCacheRef.current.size > 60) {
               const oldest = dynamicCoachTtsCacheRef.current.keys().next().value;
@@ -1662,21 +1692,29 @@ export function PublicQuranPage({
       const activeL = langRef.current;
       const successMsg =
         activeL === 'ar'
-          ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
+          ? 'أحسنت، أتممت القراءة! الآن اقرأ التالي.'
           : activeL === 'en'
-            ? 'You completed your practice well! Please move on and practice the next one.'
-            : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
+            ? 'Well done, you finished! Now read the next one.'
+            : 'በትክክል አንብበዋል! አሁን ቀጣዩን ያንብቡ።';
       setAiCoachFeedback(successMsg);
       toast.success(successMsg);
       void playCompletedNextClip(activeL, successMsg, () => {
-        if ((nextAyahOnPage || phrasePracticeActive) && shouldResume && autoPracticeRef.current) {
-          scheduleActiveResume(200);
+        if (nextAyahOnPage && !phrasePracticeActive) {
+          playActiveQariCorrection(nextAyahOnPage.number, () => {
+            if (shouldResume && autoPracticeRef.current) {
+              scheduleActiveResume(220);
+            } else {
+              autoPracticeRef.current = false;
+            }
+          });
+        } else if (phrasePracticeActive && shouldResume && autoPracticeRef.current) {
+          scheduleActiveResume(220);
         } else {
           autoPracticeRef.current = false;
         }
       });
     },
-    [clearLiveMonitor, pageData?.ayahs, playCompletedNextClip, scheduleActiveResume, selectedPhraseDrill, toast]
+    [clearLiveMonitor, pageData?.ayahs, playActiveQariCorrection, playCompletedNextClip, scheduleActiveResume, selectedPhraseDrill, toast]
   );
 
   // Stop Mic & send audio to Gemini for full AI Tajweed + Skip + Word verification
@@ -1685,6 +1723,10 @@ export function PublicQuranPage({
       if (!verifyWithAi) {
         autoPracticeRef.current = false;
       }
+      const wavSnapshot = verifyWithAi
+        ? pcmCaptureRef.current?.exportWavBase64({ maxSeconds: 24, minSeconds: 0.35, minRms: 0.0012 }) ?? null
+        : null;
+
       listeningActiveRef.current = false;
       clearLiveMonitor();
       setIsListening(false);
@@ -1695,33 +1737,58 @@ export function PublicQuranPage({
       }
 
       const mr = mediaRecRef.current;
-      if (!mr || mr.state === 'inactive') {
-        if (verifyWithAi && autoPracticeRef.current) {
-          scheduleActiveResume(220);
-        }
-        return;
+      let fallbackBlob = new Blob();
+      if (mr && mr.state !== 'inactive') {
+        fallbackBlob = await new Promise((resolve) => {
+          mr.onstop = () => {
+            const allChunks = headerChunkRef.current
+              ? [headerChunkRef.current, ...audioChunksRef.current]
+              : audioChunksRef.current;
+            const joined = new Blob(allChunks, { type: mr.mimeType || 'audio/webm' });
+            mr.stream?.getTracks().forEach((tr) => tr.stop());
+            resolve(joined);
+          };
+          try {
+            if (mr.state === 'recording') {
+              try {
+                mr.requestData();
+              } catch {
+                // ignore
+              }
+            }
+            mr.stop();
+          } catch {
+            resolve(new Blob());
+          }
+        });
+      } else {
+        mr?.stream?.getTracks().forEach((tr) => tr.stop());
       }
-
-      const blob: Blob = await new Promise((resolve) => {
-        mr.onstop = () => {
-          const allChunks = headerChunkRef.current
-            ? [headerChunkRef.current, ...audioChunksRef.current]
-            : audioChunksRef.current;
-          const joined = new Blob(allChunks, { type: mr.mimeType || 'audio/webm' });
-          mr.stream?.getTracks().forEach((tr) => tr.stop());
-          resolve(joined);
-        };
-        try {
-          mr.stop();
-        } catch {
-          resolve(new Blob());
-        }
-      });
 
       const currentAyah = activeAyahRef.current ?? activeAyah;
       if (!verifyWithAi || !currentAyah) return;
 
-      if (blob.size < 900) {
+      let base64 = wavSnapshot?.audioBase64 ?? '';
+      let mimeType = wavSnapshot?.mimeType ?? (fallbackBlob.type || 'audio/webm');
+
+      if (!base64) {
+        if (fallbackBlob.size < 1600) {
+          if (autoPracticeRef.current) {
+            scheduleActiveResume(180);
+          }
+          return;
+        }
+        base64 = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const raw = typeof reader.result === 'string' ? reader.result : '';
+            resolve(raw.includes(',') ? raw.split(',')[1] : '');
+          };
+          reader.readAsDataURL(fallbackBlob);
+        });
+      }
+
+      if (!base64) {
         if (autoPracticeRef.current) {
           scheduleActiveResume(180);
         }
@@ -1730,18 +1797,6 @@ export function PublicQuranPage({
 
       setAiChecking(true);
       try {
-        const base64 = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const raw = typeof reader.result === 'string' ? reader.result : '';
-            resolve(raw.includes(',') ? raw.split(',')[1] : '');
-          };
-          reader.readAsDataURL(blob);
-        });
-        if (!base64) {
-          if (autoPracticeRef.current) scheduleActiveResume(200);
-          return;
-        }
         const activeLang = langRef.current;
         const phrasePracticeTarget =
           selectedPhraseDrill &&
@@ -1765,7 +1820,7 @@ export function PublicQuranPage({
           method: 'POST',
           body: JSON.stringify({
             audioBase64: base64,
-            mimeType: blob.type || 'audio/webm',
+            mimeType,
             expectedArabic: phrasePracticeTarget || currentAyah.textClean,
             expectedTajweed: phrasePracticeTarget ? undefined : currentAyah.textTajweed,
             ayahNumber: currentAyah.numberInSurah,
@@ -1934,34 +1989,39 @@ export function PublicQuranPage({
     headerChunkRef.current = null;
     speechDetectedAtRef.current = 0;
     lastSoundAtRef.current = 0;
-    let recorderMime = 'audio/webm';
+    lastCheckedSoundAtRef.current = 0;
+    lastCheckedSamplesRef.current = 0;
+    const preferredMime = pickSupportedAudioMimeType();
+    let recorderMime = preferredMime || 'audio/webm';
     try {
       let mr: MediaRecorder;
       try {
-        mr = new MediaRecorder(stream, { audioBitsPerSecond: 32_000 });
+        mr = new MediaRecorder(
+          stream,
+          preferredMime
+            ? { mimeType: preferredMime, audioBitsPerSecond: 32_000 }
+            : { audioBitsPerSecond: 32_000 }
+        );
       } catch {
         mr = new MediaRecorder(stream);
       }
-      recorderMime = mr.mimeType || 'audio/webm';
+      recorderMime = mr.mimeType || preferredMime || 'audio/webm';
       mr.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           if (!headerChunkRef.current) {
             headerChunkRef.current = ev.data;
-          } else {
+          } else if (audioChunksRef.current.length < 150) {
             audioChunksRef.current.push(ev.data);
-            if (audioChunksRef.current.length > 16) {
-              audioChunksRef.current = audioChunksRef.current.slice(-16);
-            }
           }
         }
       };
       mr.start(300);
       mediaRecRef.current = mr;
     } catch {
-      stream.getTracks().forEach((tr) => tr.stop());
+      // ignore if MediaRecorder unsupported; PCM WAV capture handles audio
     }
 
-    // Real-time Web Audio Voice Activity Detection (VAD) for zero-stall feedback & live mic bar
+    // Real-time Web Audio Voice Activity Detection (VAD) + clean 16kHz PCM WAV ring-buffer capture
     try {
       const AudioCtx =
         window.AudioContext ||
@@ -1976,6 +2036,7 @@ export function PublicQuranPage({
         analyser.fftSize = 512;
         source.connect(analyser);
         vadAnalyserRef.current = { ctx: vadCtx, source };
+        pcmCaptureRef.current = attachPcmWavCapture(vadCtx, source);
         const samples = new Uint8Array(analyser.fftSize);
         vadTimerRef.current = window.setInterval(() => {
           if (!listeningActiveRef.current) return;
@@ -1988,7 +2049,7 @@ export function PublicQuranPage({
           const rms = Math.sqrt(sumSq / samples.length);
           const levelPct = Math.min(100, Math.round(rms * 520));
           setMicLevel(levelPct);
-          if (rms > 0.013) {
+          if (rms > 0.006) {
             const now = Date.now();
             lastSoundAtRef.current = now;
             if (speechDetectedAtRef.current === 0) {
@@ -2015,39 +2076,48 @@ export function PublicQuranPage({
         : null;
     const followingAyahs = activePhrasePractice ? [] : buildFollowingAyahsPayload();
 
-    // Fast VAD-triggered rolling Gemini guard: checks right after natural pauses without stopping on silence
+    // Fast VAD-triggered rolling Gemini guard: sends clean 16kHz PCM WAV (never truncated WebM slices)
     monitorTimerRef.current = window.setInterval(async () => {
       if (!listeningActiveRef.current || liveCheckInFlightRef.current) return;
+
+      const pcm = pcmCaptureRef.current;
       const chunks = audioChunksRef.current;
       const header = headerChunkRef.current;
-      if (!header || chunks.length < 2) return;
+      const hasPcm = Boolean(pcm && pcm.hasSamples());
+      if (!hasPcm && (!header || chunks.length < 2)) return;
 
       const now = Date.now();
       const vadRunning = vadAnalyserRef.current !== null;
+      const currentTotalSamples = pcm ? pcm.getTotalSamplesRecorded() : 0;
       if (vadRunning) {
-        if (speechDetectedAtRef.current === 0) return;
+        if (lastSoundAtRef.current <= lastCheckedSoundAtRef.current) return;
+        if (speechDetectedAtRef.current === 0) {
+          speechDetectedAtRef.current = lastSoundAtRef.current;
+        }
         const sinceSpeechStart = now - speechDetectedAtRef.current;
         const sinceLastSound = now - lastSoundAtRef.current;
         if (sinceSpeechStart < 750) return;
-        if (sinceLastSound < 540 && sinceSpeechStart < 2500) return;
+        if (sinceLastSound < 750 && sinceSpeechStart < 3000) return;
+        if (pcm && currentTotalSamples <= lastCheckedSamplesRef.current + 3200) return;
       } else {
         if (chunks.length < 6 || chunks.length === lastMonitorChunkCountRef.current) return;
         lastMonitorChunkCountRef.current = chunks.length;
       }
 
-      const snapshotBlob = new Blob([header, ...chunks], { type: recorderMime });
-      if (snapshotBlob.size < 2500 || snapshotBlob.size > 6_000_000) return;
+      let base64 = '';
+      let mimeType = recorderMime;
 
-      const expectedAyahNow =
-        (!activePhrasePractice && pageData?.ayahs?.[liveUiIdxRef.current]) ||
-        activeAyahRef.current ||
-        startAyah;
-      const curIdxNow = pageData?.ayahs.findIndex((a) => a.number === expectedAyahNow.number) ?? activeIdx;
-
-      liveCheckInFlightRef.current = true;
-      speechDetectedAtRef.current = 0;
-      try {
-        const base64 = await new Promise<string>((resolve) => {
+      if (pcm) {
+        const wav = pcm.exportWavBase64({ maxSeconds: 20, minSeconds: 0.45, minRms: 0.0012 });
+        if (!wav) return;
+        base64 = wav.audioBase64;
+        mimeType = wav.mimeType;
+      } else {
+        if (!header || chunks.length < 2) return;
+        const snapshotBlob = new Blob([header, ...chunks], { type: recorderMime });
+        if (snapshotBlob.size < 2500 || snapshotBlob.size > 6_000_000) return;
+        mimeType = snapshotBlob.type || recorderMime;
+        base64 = await new Promise<string>((resolve) => {
           const reader = new FileReader();
           reader.onloadend = () => {
             const raw = typeof reader.result === 'string' ? reader.result : '';
@@ -2055,8 +2125,20 @@ export function PublicQuranPage({
           };
           reader.readAsDataURL(snapshotBlob);
         });
-        if (!base64 || !listeningActiveRef.current) return;
+      }
 
+      if (!base64 || !listeningActiveRef.current) return;
+
+      const expectedAyahNow =
+        (!activePhrasePractice && pageData?.ayahs?.[liveUiIdxRef.current]) ||
+        activeAyahRef.current ||
+        startAyah;
+      const curIdxNow = pageData?.ayahs.findIndex((a) => a.number === expectedAyahNow.number) ?? activeIdx;
+
+      const checkSoundMark = lastSoundAtRef.current;
+      const checkSampleMark = currentTotalSamples;
+      liveCheckInFlightRef.current = true;
+      try {
         const res = await apiFetch<{
           matched: boolean;
           hasMistake: boolean;
@@ -2073,7 +2155,7 @@ export function PublicQuranPage({
           method: 'POST',
           body: JSON.stringify({
             audioBase64: base64,
-            mimeType: snapshotBlob.type || recorderMime,
+            mimeType,
             expectedArabic: activePhrasePractice || expectedAyahNow.textClean,
             expectedTajweed: activePhrasePractice ? undefined : expectedAyahNow.textTajweed,
             ayahNumber: expectedAyahNow.numberInSurah,
@@ -2088,6 +2170,10 @@ export function PublicQuranPage({
         });
 
         if (!listeningActiveRef.current) return;
+        lastCheckedSoundAtRef.current = Math.max(lastCheckedSoundAtRef.current, checkSoundMark);
+        lastCheckedSamplesRef.current = Math.max(lastCheckedSamplesRef.current, checkSampleMark);
+        speechDetectedAtRef.current = lastSoundAtRef.current > checkSoundMark ? Date.now() : 0;
+
         // Never interrupt or complain on quiet pauses
         if (!res.transcribedArabic || !res.transcribedArabic.trim()) return;
 
@@ -2154,7 +2240,7 @@ export function PublicQuranPage({
           });
           return;
         }
-        if (res.hasMistake && (res.mistakeCountEstimate ?? 1) >= 1 && res.feedback) {
+        if (res.hasMistake) {
           if (res.mistakeWords?.length) {
             setMistakeNotes((prev) => [...res.mistakeWords!, ...prev].slice(0, 6));
           }
@@ -2166,14 +2252,16 @@ export function PublicQuranPage({
           });
           return;
         }
-        if (res.matched || evalRes.completedAyah) {
+        const expectedWordsCount = (activePhrasePractice || expectedAyahNow.textClean)
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean).length;
+        const completedAyahOnClient =
+          expectedWordsCount <= 1 || evalRes.completedAyah || clientSkip.currentAyahIndex > curIdxNow;
+        if (res.matched && !res.hasMistake && !res.tajweedViolated && !res.ayahSkipped && completedAyahOnClient) {
           const nextAyahOnPage =
             !activePhrasePractice && pageData?.ayahs && curIdxNow >= 0
-              ? pageData.ayahs[
-                  clientSkip.currentAyahIndex > curIdxNow
-                    ? clientSkip.currentAyahIndex
-                    : curIdxNow + 1
-                ]
+              ? pageData.ayahs[curIdxNow + 1]
               : undefined;
           handleMatchedAyahProgress(expectedAyahNow, nextAyahOnPage);
         }
@@ -2220,7 +2308,7 @@ export function PublicQuranPage({
           }
 
           let currentSegment = cleanFinal;
-          let currentUiAyah = activeAyahRef.current ?? startAyah;
+          const currentUiAyah = activeAyahRef.current ?? startAyah;
           const baseIdx = pageData?.ayahs.findIndex((a) => a.number === currentUiAyah.number) ?? activeIdx;
           if (!activePhrasePractice && pageData?.ayahs && baseIdx >= 0) {
             const skipCheck = detectSkippedAyahInSpeech(baseIdx, pageData.ayahs, cleanFinal);
@@ -2237,34 +2325,7 @@ export function PublicQuranPage({
               });
               return;
             }
-
-            const targetUiIdx = Math.max(baseIdx, skipCheck.currentAyahIndex);
-            const targetAyahObj = pageData.ayahs[targetUiIdx];
-            if (targetAyahObj) {
-              currentUiAyah = targetAyahObj;
-            }
-            if (targetUiIdx > liveUiIdxRef.current && targetAyahObj) {
-              const justFinishedAyah = pageData.ayahs[targetUiIdx - 1];
-              liveUiIdxRef.current = targetUiIdx;
-              lastSpokenErrSigRef.current = '';
-              mistakeRetryCountRef.current = 0;
-              setMistakeCount(0);
-              setUncorrectedStreak(0);
-              setSelectedAyahNumber(targetAyahObj.number);
-              if (justFinishedAyah && lastCompletedToastAyahRef.current !== justFinishedAyah.number) {
-                lastCompletedToastAyahRef.current = justFinishedAyah.number;
-                setCelebrationBurstId((b) => b + 1);
-                const activeL = langRef.current;
-                const nextMsg =
-                  activeL === 'ar'
-                    ? 'ما شاء الله، أتممت تدريبك بنجاح! انتقل الآن وتدرّب على التالي.'
-                    : activeL === 'en'
-                      ? 'You completed your practice well! Please move on and practice the next one.'
-                      : 'በሚገባ ልምምድዎን ጨርሰዋል! ወደ ቀጣዩ ይሸጋገሩ፣ ቀጣዩን ይለማመዱ።';
-                toast.success(nextMsg);
-              }
-            }
-            if (skipCheck.currentAyahStartWordOffset > 0) {
+            if (skipCheck.currentAyahStartWordOffset > 0 && skipCheck.currentAyahIndex === baseIdx) {
               const spokenTokens = normalizeArabicQuran(cleanFinal).split(/\s+/).filter(Boolean);
               currentSegment = spokenTokens.slice(skipCheck.currentAyahStartWordOffset).join(' ');
             }
@@ -2275,18 +2336,6 @@ export function PublicQuranPage({
             currentSegment
           );
           setMatchedWordIndices(evaluation.matchedIndices);
-
-          if (
-            evaluation.completedAyah &&
-            lastCompletedToastAyahRef.current !== currentUiAyah.number
-          ) {
-            const curIdxOnPage = pageData?.ayahs.findIndex((a) => a.number === currentUiAyah.number) ?? -1;
-            const nextAyahObj =
-              !activePhrasePractice && curIdxOnPage >= 0
-                ? pageData?.ayahs[curIdxOnPage + 1]
-                : undefined;
-            handleMatchedAyahProgress(currentUiAyah, nextAyahObj);
-          }
         };
         rec.onerror = (ev) => {
           if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
@@ -2492,7 +2541,7 @@ export function PublicQuranPage({
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-14 sm:size-16 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-2 ring-gold/65"
+                className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
               />
               <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0">
                 {L.title}

@@ -296,7 +296,7 @@ export function HomePage() {
               src={CENTER_LOGO_URL}
               alt={centerTitle}
               referrerPolicy="no-referrer"
-              className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-2 ring-[#C89B26]/65"
+              className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-[#C89B26]/85"
             />
             <div className="leading-tight">
               <span className="block font-display text-base font-semibold tracking-tight text-[#0F1D36] sm:text-lg whitespace-nowrap">
@@ -472,12 +472,12 @@ export function HomePage() {
                 className="aspect-[16/10] h-full w-full object-cover"
               />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0F1D36]/92 via-[#0F1D36]/30 to-transparent" />
-              <div className="pointer-events-none absolute top-3.5 right-3.5 rounded-2xl bg-white/95 p-1 shadow-lift ring-2 ring-[#F0CE68]/80 backdrop-blur-xs">
+              <div className="pointer-events-none absolute top-3.5 right-3.5 overflow-hidden rounded-2xl bg-white p-1.5 shadow-lift ring-2 ring-[#F0CE68]">
                 <img
                   src={CENTER_LOGO_URL}
                   alt={centerTitle}
                   referrerPolicy="no-referrer"
-                  className="size-16 object-contain sm:size-20"
+                  className="size-20 object-contain sm:size-24"
                 />
               </div>
               <div className="pointer-events-none absolute inset-x-4 bottom-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -499,15 +499,15 @@ export function HomePage() {
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`${centerTitle} WhatsApp`}
-              className="group relative overflow-hidden rounded-2xl border border-[#25D366]/55 bg-[#0F1D36] shadow-lift transition-transform hover:-translate-y-0.5"
+              className="group relative overflow-hidden rounded-2xl border border-[#25D366]/55 bg-white shadow-lift transition-transform hover:-translate-y-0.5"
             >
               <img
                 src={WHATSAPP_CARD_IMAGE}
-                alt={`${centerTitle} · Al-Falah Official Logo Card`}
+                alt={`${centerTitle} · Official Logo`}
                 referrerPolicy="no-referrer"
-                className="aspect-[3/4] h-full w-full object-cover object-[50%_18%] transition-transform duration-300 group-hover:scale-[1.02]"
+                className="aspect-[3/4] h-full w-full bg-white p-5 pb-12 object-contain transition-transform duration-300 group-hover:scale-[1.02]"
               />
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#091224]/95 via-[#091224]/55 to-transparent px-3.5 pb-3 pt-8">
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#091224]/95 via-[#091224]/75 to-transparent px-3.5 pb-3 pt-6">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4ADE80]">
                   <WhatsAppBrandIcon className="size-4" />
                   {contactWhatsappDisplay}
@@ -1544,12 +1544,12 @@ export function HomePage() {
           </div>
 
           <div className="grid items-center gap-6 overflow-hidden rounded-2xl border border-[#25D366]/35 bg-[#0F1D36] p-6 text-white shadow-lift md:grid-cols-[0.72fr_1.28fr]">
-            <div className="mx-auto w-full max-w-[260px] overflow-hidden rounded-2xl border border-white/15 bg-black/30 shadow-soft">
+            <div className="mx-auto w-full max-w-[260px] overflow-hidden rounded-2xl border border-white/15 bg-white shadow-soft">
               <img
                 src={WHATSAPP_CARD_IMAGE}
-                alt={`${centerTitle} · WhatsApp`}
+                alt={`${centerTitle} · Official Logo`}
                 referrerPolicy="no-referrer"
-                className="aspect-[3/4] w-full object-cover object-[50%_18%]"
+                className="aspect-square w-full bg-white p-4 object-contain"
               />
             </div>
             <div className="space-y-3">
@@ -1582,7 +1582,7 @@ export function HomePage() {
                 </a>
                 <a
                   href={WHATSAPP_CARD_IMAGE}
-                  download="alfalah-whatsapp-logo-card.jpg"
+                  download="alfalah-logo.png"
                   className="inline-flex h-10 items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-4 text-xs font-semibold text-white transition-colors hover:bg-white/20"
                 >
                   <Download className="size-3.5" />
@@ -1603,7 +1603,7 @@ export function HomePage() {
                 src={CENTER_LOGO_URL}
                 alt={centerTitle}
                 referrerPolicy="no-referrer"
-                className="size-16 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-soft ring-1 ring-[#F0CE68]/55"
+                className="size-20 shrink-0 rounded-2xl bg-white p-1.5 object-contain shadow-md ring-2 ring-[#F0CE68]/80"
               />
               <div className="space-y-1.5">
                 <p className="font-display text-base font-semibold text-white">{centerTitle}</p>

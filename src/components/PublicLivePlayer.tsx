@@ -1438,7 +1438,7 @@ export function PublicLivePlayer({
                   src={CENTER_LOGO_URL}
                   alt={t('appName')}
                   referrerPolicy="no-referrer"
-                  className="mb-4 size-24 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-[#D4AF37]/60"
+                  className="mb-4 size-24 sm:size-28 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-[#D4AF37]/80"
                 />
                 <span className="inline-flex items-center gap-2 rounded-lg bg-emerald-600/95 px-3 py-1 text-xs font-bold text-white">
                   <Volume2 className="size-3.5" />
@@ -1541,7 +1541,7 @@ export function PublicLivePlayer({
             src={CENTER_LOGO_URL}
             alt={t('appName')}
             referrerPolicy="no-referrer"
-            className="mb-4 size-20 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-[#D4AF37]/60"
+            className="mb-4 size-24 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-[#D4AF37]/80"
           />
           <span className="inline-flex items-center gap-2 rounded-lg border border-white/25 bg-white/15 px-3 py-1 text-xs font-bold tracking-wider text-white backdrop-blur-xs">
             <Radio className={`size-3.5 ${hostActive ? 'animate-pulse text-rose-300' : 'text-[#F0CE68]'}`} />

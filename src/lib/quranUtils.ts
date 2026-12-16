@@ -959,7 +959,7 @@ export function buildHowToFixGuidance(opts: {
       ? `أعد قراءة «${opts.targetText}» بضبط الحروف والحركات.`
       : lang === 'en'
         ? `Read «${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} again clearly.`
-        : `«${opts.targetText}»${opts.phoneticHint ? ` (${opts.phoneticHint})` : ''} ላይ ፊደሉንና ሐረካውን አስተካክለው ያንብቡ።`;
+        : `«${opts.targetText}» ላይ ፊደሉንና ሐረካውን አስተካክለው ያንብቡ።`;
   }
 
   return lang === 'ar'

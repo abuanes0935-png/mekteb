@@ -7,6 +7,7 @@ import path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   analyzeStudentNotes,
+  askCenterAssistant,
   askSafinatAssistant,
   generateNooraniyaTileSpeech,
   generateQuranCoachSpeech,
@@ -56,6 +57,17 @@ import {
   setOnPushNotificationHook,
   type PushSubscriptionRecord,
 } from './server/store.ts';
+import {
+  deleteSavedClassroom,
+  deleteSavedContact,
+  deleteSavedMeetSpace,
+  getOrCreateSqlUser,
+  insertSavedMeetSpace,
+  listSavedWorkspaceData,
+  upsertSavedClassroom,
+  upsertSavedContact,
+} from './src/db/workspaceStore.ts';
+import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -7742,6 +7754,69 @@ async function startServer() {
     }
   });
 
+  app.post('/api/public/center-assistant', async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`cbot:${ipKey}`)) {
+      res.status(429).json({
+        error: 'Too many requests. Please wait a moment and try again.',
+        code: 'AI_BUSY',
+      });
+      return;
+    }
+    const { question, language, history } = (req.body ?? {}) as {
+      question?: unknown;
+      language?: unknown;
+      history?: Array<{ role?: unknown; text?: unknown }>;
+    };
+    const cleanQ = typeof question === 'string' ? question.trim() : '';
+    if (!cleanQ) {
+      res.status(400).json({ error: 'Question is required' });
+      return;
+    }
+    const cleanLang =
+      language === 'am' || language === 'en' || language === 'ar' || language === 'auto'
+        ? language
+        : 'auto';
+    const cleanHistory = Array.isArray(history)
+      ? history
+          .filter(
+            (h) =>
+              h &&
+              (h.role === 'user' || h.role === 'assistant') &&
+              typeof h.text === 'string' &&
+              h.text.trim()
+          )
+          .slice(-6)
+          .map((h) => ({
+            role: h.role as 'user' | 'assistant',
+            text: String(h.text).trim().slice(0, 400),
+          }))
+      : [];
+
+    const db = loadDb();
+    const coursesSummary = (db.courses ?? [])
+      .filter((c) => c.is_active)
+      .slice(0, 10)
+      .map((c) => `${c.title} (${c.level}, ${c.monthly_fee_etb ?? 1500} ETB/mo)`)
+      .join('; ');
+
+    try {
+      const result = await askCenterAssistant({
+        question: cleanQ,
+        language: cleanLang,
+        history: cleanHistory,
+        centerProfile: db.centerProfile,
+        coursesSummary,
+        isLiveNow: Boolean(db.liveStream?.is_live),
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg, code: msg === 'AI_BUSY' ? 'AI_BUSY' : 'AI_ERROR' });
+    }
+  });
+
   function safeAiHttpStatus(rawStatus?: number): number {
     const s = typeof rawStatus === 'number' ? rawStatus : 500;
     // Upstream Nginx rewrites 502/503/504 -> 200 /warmup.html and 403 -> /forbidden.html
@@ -8112,7 +8187,7 @@ async function startServer() {
       return;
     }
     const body = (req.body ?? {}) as { text?: string; lang?: string; voice?: string };
-    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 420) : '';
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 750) : '';
     if (!text) {
       res.status(400).json({ error: 'text is required' });
       return;
@@ -10018,6 +10093,181 @@ self.addEventListener('activate', (event) => {
       sectionsMd,
     ].join('\n');
     res.type('text/plain; charset=utf-8').send(fullMd);
+  });
+
+  // Cloud SQL (PostgreSQL + Drizzle) authenticated Workspace persistence routes
+  app.get('/api/workspace/sql/saved', requireFirebaseAuth, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const displayName = typeof req.user!.name === 'string' ? req.user!.name : '';
+      await getOrCreateSqlUser(uid, email, displayName);
+      const data = await listSavedWorkspaceData(uid);
+      res.json(data);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to load saved Cloud SQL records';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/workspace/sql/classrooms', requireFirebaseAuth, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const displayName = typeof req.user!.name === 'string' ? req.user!.name : '';
+      const body = (req.body ?? {}) as {
+        courseId?: unknown;
+        name?: unknown;
+        section?: unknown;
+        room?: unknown;
+        enrollmentCode?: unknown;
+        alternateLink?: unknown;
+        courseState?: unknown;
+      };
+      const courseId = typeof body.courseId === 'string' ? body.courseId.trim() : '';
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!courseId || !name) {
+        res.status(400).json({ error: 'courseId and name are required' });
+        return;
+      }
+      const saved = await upsertSavedClassroom(uid, email, displayName, {
+        courseId,
+        name,
+        section: typeof body.section === 'string' ? body.section : '',
+        room: typeof body.room === 'string' ? body.room : '',
+        enrollmentCode: typeof body.enrollmentCode === 'string' ? body.enrollmentCode : '',
+        alternateLink: typeof body.alternateLink === 'string' ? body.alternateLink : '',
+        courseState: typeof body.courseState === 'string' ? body.courseState : 'ACTIVE',
+      });
+      res.json({ classroom: saved });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to save classroom';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/workspace/sql/classrooms/:id', requireFirebaseAuth, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid classroom record id' });
+        return;
+      }
+      const ok = await deleteSavedClassroom(req.user!.uid, id);
+      if (!ok) {
+        res.status(404).json({ error: 'Saved classroom not found' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to delete saved classroom';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/workspace/sql/meet-spaces', requireFirebaseAuth, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const displayName = typeof req.user!.name === 'string' ? req.user!.name : '';
+      const body = (req.body ?? {}) as {
+        spaceName?: unknown;
+        meetingCode?: unknown;
+        meetingUri?: unknown;
+        title?: unknown;
+        accessType?: unknown;
+      };
+      const spaceName = typeof body.spaceName === 'string' ? body.spaceName.trim() : '';
+      const meetingUri = typeof body.meetingUri === 'string' ? body.meetingUri.trim() : '';
+      const title = typeof body.title === 'string' ? body.title.trim() : 'Google Meet Room';
+      if (!spaceName || !meetingUri) {
+        res.status(400).json({ error: 'spaceName and meetingUri are required' });
+        return;
+      }
+      const saved = await insertSavedMeetSpace(uid, email, displayName, {
+        spaceName,
+        meetingCode: typeof body.meetingCode === 'string' ? body.meetingCode : '',
+        meetingUri,
+        title,
+        accessType: typeof body.accessType === 'string' ? body.accessType : 'TRUSTED',
+      });
+      res.json({ meetSpace: saved });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to save Meet space';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/workspace/sql/meet-spaces/:id', requireFirebaseAuth, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid Meet space record id' });
+        return;
+      }
+      const ok = await deleteSavedMeetSpace(req.user!.uid, id);
+      if (!ok) {
+        res.status(404).json({ error: 'Saved Meet space not found' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to delete saved Meet space';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/workspace/sql/contacts', requireFirebaseAuth, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const displayName = typeof req.user!.name === 'string' ? req.user!.name : '';
+      const body = (req.body ?? {}) as {
+        resourceName?: unknown;
+        displayName?: unknown;
+        email?: unknown;
+        phone?: unknown;
+        organization?: unknown;
+        notes?: unknown;
+      };
+      const resourceName = typeof body.resourceName === 'string' ? body.resourceName.trim() : '';
+      const contactName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+      if (!resourceName || !contactName) {
+        res.status(400).json({ error: 'resourceName and displayName are required' });
+        return;
+      }
+      const saved = await upsertSavedContact(uid, email, displayName, {
+        resourceName,
+        displayName: contactName,
+        email: typeof body.email === 'string' ? body.email : '',
+        phone: typeof body.phone === 'string' ? body.phone : '',
+        organization: typeof body.organization === 'string' ? body.organization : '',
+        notes: typeof body.notes === 'string' ? body.notes : '',
+      });
+      res.json({ contact: saved });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to save contact';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/workspace/sql/contacts/:id', requireFirebaseAuth, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid contact record id' });
+        return;
+      }
+      const ok = await deleteSavedContact(req.user!.uid, id);
+      if (!ok) {
+        res.status(404).json({ error: 'Saved contact not found' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to delete saved contact';
+      res.status(500).json({ error: msg });
+    }
   });
 
   // Vite dev middleware or static dist

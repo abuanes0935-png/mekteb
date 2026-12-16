@@ -315,6 +315,7 @@ export function PublicNooraniyaPage({ embedded = false }: { embedded?: boolean }
   const [colorEnabled, setColorEnabled] = useState(true);
   const [showPhonetics, setShowPhonetics] = useState(true);
   const [fontSizePx, setFontSizePx] = useState(36);
+  const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
 
 type NooraniyaVoice = 'Charon' | 'Fenrir' | 'Zephyr';
 
@@ -2306,19 +2307,19 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
   };
 
   return (
-    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground')}>
+    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground pb-24 md:pb-8')}>
       <CelebrationOverlay burstId={celebrationBurstId} lang={lang} />
       {!embedded && (
         <header className="bg-hero text-white border-b border-gold/25">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4">
-            <Link to="/" className="flex shrink-0 items-center gap-3 whitespace-nowrap">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3.5 py-2.5 sm:px-5 sm:py-4">
+            <Link to="/" className="flex min-w-0 shrink items-center gap-2.5 sm:gap-3">
               <img
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
+                className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
               />
-              <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0">
+              <span className="truncate font-display text-base sm:text-lg font-semibold tracking-tight">
                 {L.title}
               </span>
             </Link>
@@ -2343,7 +2344,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
               <LanguageSwitch tone="dark" />
               <Link
                 to={hasSession ? '/app/student/nooraniya' : '/'}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white whitespace-nowrap shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="hidden sm:inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white whitespace-nowrap shadow-soft transition-colors hover:bg-[#0369A1]"
               >
                 <ArrowLeft className="size-3.5 rtl:rotate-180" />
                 {L.backHome}
@@ -2351,7 +2352,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
             </div>
           </div>
 
-          <div className="mx-auto max-w-7xl px-5 pb-7 pt-2">
+          <div className="mx-auto hidden max-w-7xl px-5 pb-7 pt-2 sm:block">
             <h1 className="font-display text-2xl font-semibold sm:text-3xl [text-wrap:balance]">
               {L.title}
             </h1>
@@ -2458,7 +2459,29 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                 </Button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full items-center justify-between gap-2 sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileOptionsOpen((v) => !v)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-semibold text-foreground"
+                >
+                  <Palette className="size-3.5 text-primary" />
+                  <span>
+                    {mobileOptionsOpen
+                      ? lang === 'en'
+                        ? 'Hide Options'
+                        : 'ቅንብር ደብቅ'
+                      : lang === 'en'
+                        ? 'Colors & Sound Guide'
+                        : 'ከለር · አነባበብ · መጠን'}
+                  </span>
+                </button>
+                <span className="font-mono text-xs font-semibold text-primary tabular-nums">
+                  {L.lessonLabel} {activeLesson.number}/17
+                </span>
+              </div>
+
+              <div className={cn('flex-wrap items-center gap-2', mobileOptionsOpen ? 'flex w-full pt-1 sm:w-auto sm:pt-0' : 'hidden sm:flex')}>
                 {/* Paper Themes */}
                 <div className="flex items-center rounded-lg border border-border bg-background p-0.5">
                   <button
@@ -2535,6 +2558,92 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Mobile 1-Tap Quick Action Strip above Nooraniya tiles */}
+            <div className="space-y-2.5 rounded-2xl border border-primary/25 bg-card p-3 shadow-soft lg:hidden">
+              {activeItem && (
+                <div className="flex items-center justify-between gap-3 px-1">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-primary">
+                      {L.lessonLabel} {activeLesson.number} · {activeItem.phonetic}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {lang === 'ar' ? activeItem.note_ar : lang === 'en' ? activeItem.note_en : activeItem.note_am}
+                    </p>
+                  </div>
+                  <span dir="rtl" className="shrink-0 font-arabic text-2xl font-bold text-primary">
+                    {activeItem.arabic}
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  variant={isPlaying ? 'danger' : 'outline'}
+                  className="min-h-[46px] w-full text-xs font-semibold"
+                  disabled={!activeItem}
+                  onClick={() => {
+                    if (isPlaying) {
+                      stopAudio();
+                    } else if (activeItem) {
+                      stopAudio();
+                      unlockAudioElement(audioRef.current);
+                      void playSingleItemOnce(activeItem, playbackSpeed);
+                    }
+                  }}
+                >
+                  {isPlaying ? <Square className="size-4 fill-current" /> : <Volume2 className="size-4 text-primary" />}
+                  {isPlaying ? `${L.stopLabel} (${currentRepeatDone}/${repeatTarget})` : L.listenOne}
+                </Button>
+
+                {!isListening ? (
+                  <Button
+                    type="button"
+                    className="min-h-[46px] w-full text-xs font-semibold"
+                    disabled={!activeItem || aiChecking}
+                    onClick={() => void startListening()}
+                  >
+                    {aiChecking ? <Loader2 className="size-4 animate-spin" /> : <Mic className="size-4" />}
+                    {L.startMic}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    className="min-h-[46px] w-full text-xs font-semibold"
+                    onClick={() => void stopListeningAndVerify(true)}
+                  >
+                    <MicOff className="size-4" />
+                    {L.stopVerify}
+                  </Button>
+                )}
+              </div>
+
+              {isListening && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900">
+                  <span className="truncate">
+                    {lang === 'ar'
+                      ? 'المدرب نشط الآن… اقرأ الآن'
+                      : lang === 'en'
+                        ? 'AI Coach Active… Read aloud'
+                        : 'AI አጋዥ ንቁ ነው — አሁን ይቅሩ'}
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-emerald-700 tabular-nums">
+                    {micLevel > 8 ? 'LIVE' : 'READY'}
+                  </span>
+                </div>
+              )}
+
+              {(stopAlert || aiCoachFeedback) && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50/85 px-3 py-2 text-xs text-foreground">
+                  <p className="font-semibold text-[#0369A1]">
+                    {stopAlert?.title || (lang === 'en' ? 'Coach Note' : 'የአጋዥ መልእክት')}
+                  </p>
+                  <p className="mt-0.5 leading-relaxed">{stopAlert?.detail || aiCoachFeedback}</p>
+                </div>
+              )}
             </div>
 
             {/* Colored Nooraniya Board */}

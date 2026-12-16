@@ -183,8 +183,10 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
   const [celebrationBurstId, setCelebrationBurstId] = useState(0);
   const periodCelebratedRef = useRef<Record<string, boolean>>({});
 
-  // Reminder configuration state
-  const [reminderOpen, setReminderOpen] = useState(true);
+  // Reminder configuration state (collapsed by default on mobile so Adhkar cards lead)
+  const [reminderOpen, setReminderOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const [reminder, setReminder] = useState<LocalAdhkarReminderSettings>(() =>
     readLocalAdhkarReminder()
   );
@@ -613,20 +615,20 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
   const progressPct = items.length > 0 ? Math.round((completedItemsCount / items.length) * 100) : 0;
 
   return (
-    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground')}>
+    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground pb-24 md:pb-8')}>
       <CelebrationOverlay burstId={celebrationBurstId} lang={lang} />
 
       {!embedded && (
         <header className="border-b border-gold/25 bg-hero text-white">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4">
-            <Link to="/" className="flex shrink-0 items-center gap-3 whitespace-nowrap">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3.5 py-2.5 sm:px-5 sm:py-4">
+            <Link to="/" className="flex min-w-0 shrink items-center gap-2.5 sm:gap-3">
               <img
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
+                className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
               />
-              <span className="shrink-0 whitespace-nowrap font-display text-lg font-semibold tracking-tight">
+              <span className="truncate font-display text-base sm:text-lg font-semibold tracking-tight">
                 {L.title}
               </span>
             </Link>
@@ -651,7 +653,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
               <LanguageSwitch tone="dark" />
               <Link
                 to={hasSession ? '/app/student/adhkar' : '/'}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="hidden sm:inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
               >
                 <ArrowLeft className="size-3.5 rtl:rotate-180" />
                 {L.backHome}
@@ -659,7 +661,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
             </div>
           </div>
 
-          <div className="mx-auto max-w-7xl px-5 pb-7 pt-2">
+          <div className="mx-auto hidden max-w-7xl px-5 pb-7 pt-2 sm:block">
             <h1 className="font-display text-2xl font-semibold sm:text-3xl [text-wrap:balance]">
               {L.title}
             </h1>

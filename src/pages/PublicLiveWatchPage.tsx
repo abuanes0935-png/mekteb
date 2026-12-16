@@ -122,18 +122,18 @@ export function PublicLiveWatchPage() {
   const liveViewers = typeof liveSnapshot?.viewerCount === 'number' ? liveSnapshot.viewerCount : 0;
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="min-h-screen bg-background text-foreground pb-24 md:pb-8">
       {/* Top Pearl-White Header matching main platform */}
       <div className="sticky top-0 z-40 border-b border-[#C89B26]/25 bg-white/95 backdrop-blur-md shadow-xs">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <Link to="/" className="flex shrink-0 items-center gap-3 whitespace-nowrap">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3.5 py-2 sm:px-6 sm:py-3.5">
+          <Link to="/" className="flex shrink-0 items-center gap-2.5 sm:gap-3 whitespace-nowrap">
             <img
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-[#C89B26]/85"
+              className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-[#C89B26]/85"
             />
-            <span className="font-display text-lg font-semibold text-[#13223D] whitespace-nowrap">
+            <span className="font-display text-base sm:text-lg font-semibold text-[#13223D] whitespace-nowrap">
               {t('appName')}
             </span>
           </Link>
@@ -176,9 +176,9 @@ export function PublicLiveWatchPage() {
               onClick={() => setMobileNavOpen((prev) => !prev)}
               aria-label="Menu"
               aria-expanded={mobileNavOpen}
-              className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary text-[#13223D] lg:hidden"
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary text-[#13223D] lg:hidden"
             >
-              {mobileNavOpen ? <X className="size-4" /> : <Menu className="size-4" />}
+              {mobileNavOpen ? <X className="size-5" /> : <Menu className="size-5" />}
             </button>
           </div>
         </div>

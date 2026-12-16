@@ -296,6 +296,8 @@ export function PublicQuranPage({
     lang === 'en' ? 'en' : lang === 'ar' ? 'off' : 'am'
   );
   const [fontSizePx, setFontSizePx] = useState(30);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileScheduleOpen, setMobileScheduleOpen] = useState(false);
 
   // Selected Ayah & Qari & >=7x Repeat Audio Engine
   const [selectedAyahNumber, setSelectedAyahNumber] = useState<number>(1);
@@ -2633,19 +2635,19 @@ export function PublicQuranPage({
   const hasSession = Boolean(getStoredToken());
 
   return (
-    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground')}>
+    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground pb-24 md:pb-8')}>
       <CelebrationOverlay burstId={celebrationBurstId} lang={lang} />
       {!embedded && (
         <header className="bg-hero text-white border-b border-gold/25">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4">
-            <Link to="/" className="flex shrink-0 items-center gap-3 whitespace-nowrap">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3.5 py-2.5 sm:px-5 sm:py-4">
+            <Link to="/" className="flex min-w-0 shrink items-center gap-2.5 sm:gap-3">
               <img
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
+                className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
               />
-              <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0">
+              <span className="truncate font-display text-base sm:text-lg font-semibold tracking-tight">
                 {L.title}
               </span>
             </Link>
@@ -2673,7 +2675,7 @@ export function PublicQuranPage({
               <LanguageSwitch tone="dark" />
               <Link
                 to={hasSession ? '/app/student/quran' : '/'}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white whitespace-nowrap shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="hidden sm:inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white whitespace-nowrap shadow-soft transition-colors hover:bg-[#0369A1]"
               >
                 <ArrowLeft className="size-3.5 rtl:rotate-180" />
                 {L.backHome}
@@ -2681,7 +2683,7 @@ export function PublicQuranPage({
             </div>
           </div>
 
-          <div className="mx-auto max-w-7xl px-5 pb-7 pt-2">
+          <div className="mx-auto hidden max-w-7xl px-5 pb-7 pt-2 sm:block">
             <h1 className="font-display text-2xl font-semibold sm:text-3xl [text-wrap:balance]">
               {L.title}
             </h1>
@@ -2809,12 +2811,34 @@ export function PublicQuranPage({
                 </form>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileToolsOpen((v) => !v)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-semibold text-foreground"
+                >
+                  <Palette className="size-3.5 text-primary" />
+                  <span>
+                    {mobileToolsOpen
+                      ? lang === 'en'
+                        ? 'Hide Display Settings'
+                        : 'ቅንብር ደብቅ'
+                      : lang === 'en'
+                        ? 'Display & Translation'
+                        : 'ቀለም · ትርጉም · መጠን'}
+                  </span>
+                </button>
+                <span className="font-mono text-xs font-semibold text-primary tabular-nums">
+                  {L.pageLabel} {currentPageNum}/604
+                </span>
+              </div>
+
+              <div className={cn('flex-wrap items-center gap-1.5', mobileToolsOpen ? 'flex w-full pt-1 sm:w-auto sm:pt-0' : 'hidden sm:flex')}>
                 <button
                   type="button"
                   onClick={() => setColorTajweed((v) => !v)}
                   className={cn(
-                    'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors',
+                    'inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors',
                     colorTajweed
                       ? 'border-primary/40 bg-primary/10 text-primary'
                       : 'border-border text-muted-foreground hover:text-foreground'
@@ -2828,7 +2852,7 @@ export function PublicQuranPage({
                   value={translationMode}
                   onChange={(e) => setTranslationMode(e.target.value as 'am' | 'en' | 'off')}
                   aria-label="Translation"
-                  className="h-8 w-28 text-xs"
+                  className="h-9 w-28 text-xs"
                 >
                   <option value="am">አማርኛ ትርጉም</option>
                   <option value="en">English</option>
@@ -2875,19 +2899,91 @@ export function PublicQuranPage({
                   <button
                     type="button"
                     onClick={() => setFontSizePx((f) => Math.max(22, f - 2))}
-                    className="size-7 rounded-md border border-border hover:bg-muted"
+                    className="size-8 rounded-md border border-border hover:bg-muted"
                   >
                     A-
                   </button>
                   <button
                     type="button"
                     onClick={() => setFontSizePx((f) => Math.min(44, f + 2))}
-                    className="size-7 rounded-md border border-border hover:bg-muted"
+                    className="size-8 rounded-md border border-border hover:bg-muted"
                   >
                     A+
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Mobile 1-Tap Quick Actions (Audio & AI Mic Coach above Mushaf) */}
+            <div className="space-y-2.5 rounded-2xl border border-primary/25 bg-card p-3 shadow-soft lg:hidden">
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  className="min-h-[46px] w-full text-xs font-semibold"
+                  variant={isPlaying ? 'danger' : 'outline'}
+                  disabled={!activeAyah}
+                  onClick={() => {
+                    if (isPlaying) {
+                      stopAudio();
+                    } else if (activeAyah) {
+                      playGlobalAyah(activeAyah.number, 1);
+                    }
+                  }}
+                >
+                  {isPlaying ? <Square className="size-4" /> : <Play className="size-4 text-primary" />}
+                  {isPlaying
+                    ? `${lang === 'en' ? 'Stop' : 'አቁም'} (${currentRepeatDone}/${Math.max(7, repeatTarget)})`
+                    : lang === 'en'
+                      ? `Listen ${Math.max(7, repeatTarget)}x`
+                      : `${Math.max(7, repeatTarget)}x አዳምጥ`}
+                </Button>
+
+                {!isListening ? (
+                  <Button
+                    type="button"
+                    className="min-h-[46px] w-full text-xs font-semibold"
+                    disabled={!activeAyah || aiChecking}
+                    onClick={() => void startListening()}
+                  >
+                    {aiChecking ? <Loader2 className="size-4 animate-spin" /> : <Mic className="size-4" />}
+                    {L.startMic}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    className="min-h-[46px] w-full text-xs font-semibold"
+                    onClick={() => void stopListeningAndVerify(true)}
+                  >
+                    <MicOff className="size-4" />
+                    {L.stopAndVerify}
+                  </Button>
+                )}
+              </div>
+
+              {isListening && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900">
+                  <span className="truncate">
+                    {lang === 'ar'
+                      ? 'المدرب نشط الآن… اقرأ الآن'
+                      : lang === 'en'
+                        ? 'AI Coach Active… Recite now'
+                        : 'AI አጋዥ ንቁ ነው — አሁን ይቅሩ'}
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-emerald-700 tabular-nums">
+                    {micLevel > 8 ? 'LIVE' : 'READY'}
+                  </span>
+                </div>
+              )}
+
+              {(stopAlert || aiCoachFeedback) && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50/85 px-3 py-2 text-xs text-foreground">
+                  <p className="font-semibold text-[#0369A1]">
+                    {stopAlert?.title || (lang === 'en' ? 'Coach Note' : 'የአጋዥ መልእክት')}
+                  </p>
+                  <p className="mt-0.5 leading-relaxed">{stopAlert?.detail || aiCoachFeedback}</p>
+                </div>
+              )}
             </div>
 
             {/* Colored Mushaf Page Sheet */}
@@ -3808,13 +3904,23 @@ export function PublicQuranPage({
                     {L.scheduleSub}
                   </p>
                 </div>
-                {(notifPerm === 'default' || notifPerm === 'denied') && (
-                  <Button type="button" size="sm" variant="outline" onClick={() => void requestDesktopNotifs()}>
-                    {lang === 'am' ? 'ማሳወቂያ አብራ' : 'Enable Alerts'}
-                  </Button>
-                )}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setMobileScheduleOpen((v) => !v)}
+                    className="inline-flex min-h-[38px] items-center rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground lg:hidden"
+                  >
+                    {mobileScheduleOpen ? (lang === 'en' ? 'Hide' : 'ዝጋ') : (lang === 'en' ? 'Open' : 'ክፈት')}
+                  </button>
+                  {(notifPerm === 'default' || notifPerm === 'denied') && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => void requestDesktopNotifs()}>
+                      {lang === 'am' ? 'ማሳወቂያ አብራ' : 'Enable Alerts'}
+                    </Button>
+                  )}
+                </div>
               </div>
 
+              <div className={cn('space-y-4', mobileScheduleOpen ? 'block' : 'hidden lg:block')}>
               <form onSubmit={handleSaveSchedule} className="space-y-2.5 rounded-xl border border-border bg-muted/30 p-3">
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Input
@@ -3893,6 +3999,7 @@ export function PublicQuranPage({
                       : 'ገና የተመዘገበ የለም፤ ከላይ ስምዎን እና 3 ሰዓቶችን ያስገቡ!'}
                   </p>
                 )}
+              </div>
               </div>
             </div>
           </aside>

@@ -15,9 +15,11 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-type RuntimeFirebaseOverride = Partial<typeof firebaseConfig>;
+type RuntimeFirebaseOverride = Partial<typeof firebaseConfig> & {
+  firestoreDatabaseId?: string;
+};
 
-function resolveEffectiveFirebaseConfig() {
+function resolveEffectiveFirebaseConfig(): typeof firebaseConfig & { firestoreDatabaseId?: string } {
   const runtimeOverride: RuntimeFirebaseOverride =
     typeof window !== 'undefined' &&
     (window as Window & { __ALFEWZ_FIREBASE_CONFIG__?: RuntimeFirebaseOverride }).__ALFEWZ_FIREBASE_CONFIG__
@@ -52,7 +54,10 @@ function resolveEffectiveFirebaseConfig() {
 const effectiveFirebaseConfig = resolveEffectiveFirebaseConfig();
 export const EFFECTIVE_FIREBASE_PROJECT_ID = effectiveFirebaseConfig.projectId || '';
 const app = initializeApp(effectiveFirebaseConfig);
-export const db = getFirestore(app, effectiveFirebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(
+  app,
+  effectiveFirebaseConfig.firestoreDatabaseId || 'ai-studio-staffoperationsg-e2f8d130-aa23-4053-bece-1bd96496ac16'
+);
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -194,11 +199,65 @@ export function consumeGoogleRedirectPending(): string | null {
   return pending;
 }
 
+export const WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/classroom.addons.student',
+  'https://www.googleapis.com/auth/classroom.addons.teacher',
+  'https://www.googleapis.com/auth/classroom.announcements',
+  'https://www.googleapis.com/auth/classroom.announcements.readonly',
+  'https://www.googleapis.com/auth/classroom.courses',
+  'https://www.googleapis.com/auth/classroom.courses.readonly',
+  'https://www.googleapis.com/auth/classroom.coursework.me',
+  'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+  'https://www.googleapis.com/auth/classroom.coursework.students',
+  'https://www.googleapis.com/auth/classroom.coursework.students.readonly',
+  'https://www.googleapis.com/auth/classroom.courseworkmaterials',
+  'https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly',
+  'https://www.googleapis.com/auth/classroom.guardianlinks.me.readonly',
+  'https://www.googleapis.com/auth/classroom.guardianlinks.students',
+  'https://www.googleapis.com/auth/classroom.guardianlinks.students.readonly',
+  'https://www.googleapis.com/auth/classroom.profile.emails',
+  'https://www.googleapis.com/auth/classroom.profile.photos',
+  'https://www.googleapis.com/auth/classroom.push-notifications',
+  'https://www.googleapis.com/auth/classroom.rosters',
+  'https://www.googleapis.com/auth/classroom.rosters.readonly',
+  'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly',
+  'https://www.googleapis.com/auth/classroom.student-submissions.students.readonly',
+  'https://www.googleapis.com/auth/classroom.topics',
+  'https://www.googleapis.com/auth/classroom.topics.readonly',
+  'https://www.googleapis.com/auth/meetings.space.created',
+  'https://www.googleapis.com/auth/meetings.space.readonly',
+  'https://www.googleapis.com/auth/meetings.space.settings',
+  'https://www.googleapis.com/auth/contacts',
+  'https://www.googleapis.com/auth/contacts.other.readonly',
+  'https://www.googleapis.com/auth/contacts.readonly',
+  'https://www.googleapis.com/auth/directory.readonly',
+  'https://www.googleapis.com/auth/user.addresses.read',
+  'https://www.googleapis.com/auth/user.birthday.read',
+  'https://www.googleapis.com/auth/user.emails.read',
+  'https://www.googleapis.com/auth/user.gender.read',
+  'https://www.googleapis.com/auth/user.organization.read',
+  'https://www.googleapis.com/auth/user.phonenumbers.read',
+] as const;
+
+let cachedWorkspaceAccessToken: string | null = null;
+
+export function getWorkspaceAccessToken(): string | null {
+  return cachedWorkspaceAccessToken;
+}
+
+export function clearWorkspaceAccessToken(): void {
+  cachedWorkspaceAccessToken = null;
+}
+
 export async function signInWithGoogle(redirectRole?: string): Promise<User> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
     const cred = await signInWithPopup(auth, provider);
+    const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+    if (oauthCred?.accessToken) {
+      cachedWorkspaceAccessToken = oauthCred.accessToken;
+    }
     clearGoogleRedirectPending();
     return cred.user;
   } catch (err) {
@@ -231,12 +290,54 @@ export async function signInWithGoogle(redirectRole?: string): Promise<User> {
   }
 }
 
+export async function signInWithGoogleWorkspace(): Promise<{
+  user: User;
+  accessToken: string;
+}> {
+  const provider = new GoogleAuthProvider();
+  for (const scope of WORKSPACE_SCOPES) {
+    provider.addScope(scope);
+  }
+  provider.setCustomParameters({
+    prompt: 'consent select_account',
+    include_granted_scopes: 'true',
+  });
+  const result = await signInWithPopup(auth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Failed to obtain Google Workspace access token from sign-in.');
+  }
+  cachedWorkspaceAccessToken = credential.accessToken;
+  return { user: result.user, accessToken: credential.accessToken };
+}
+
+export async function sqlAuthFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('User must be signed in with Google.');
+  }
+  const idToken = await user.getIdToken();
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${idToken}`);
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(input, { ...init, headers });
+}
+
 export async function consumeGoogleRedirectResultDetailed(): Promise<{
   user: User | null;
   error: string | null;
 }> {
   try {
     const cred = await getRedirectResult(auth);
+    if (cred) {
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      if (oauthCred?.accessToken) {
+        cachedWorkspaceAccessToken = oauthCred.accessToken;
+      }
+    }
     return { user: cred?.user ?? null, error: null };
   } catch (err) {
     const code =
@@ -255,6 +356,7 @@ export async function consumeGoogleRedirectResult(): Promise<User | null> {
 
 export async function signOutFirebase(): Promise<void> {
   clearGoogleRedirectPending();
+  clearWorkspaceAccessToken();
   await signOut(auth);
 }
 

@@ -422,12 +422,21 @@ export function MeetingsPage() {
         title={t('meetings')}
         sub={activeRole === 'student' ? t('meetingsSubStudent') : t('meetingsSubStaff')}
         actions={
-          canManage ? (
-            <Button onClick={openNewSlot}>
-              <Plus className="size-4" />
-              {activeRole === 'ustaz' ? t('fillMyAvailableHours') : t('addOpenSlot')}
-            </Button>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to={`/app/${activeRole}/workspace`}
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#0284C7]/35 bg-card px-4 text-sm font-medium text-[#0F1D36] hover:border-[#0284C7]/70 hover:bg-[#E0F2FE]/65 hover:text-[#0369A1]"
+            >
+              <ExternalLink className="size-4" />
+              <span>{t('workspaceHub')}</span>
+            </Link>
+            {canManage && (
+              <Button onClick={openNewSlot}>
+                <Plus className="size-4" />
+                {activeRole === 'ustaz' ? t('fillMyAvailableHours') : t('addOpenSlot')}
+              </Button>
+            )}
+          </div>
         }
       />
 

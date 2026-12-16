@@ -88,6 +88,7 @@ const NAV_CONFIG: Record<NavTab, { segment: string; icon: LucideIcon; label: str
   quranStudy: { segment: 'quran', icon: BookOpen, label: 'quranStudy' },
   nooraniyaStudy: { segment: 'nooraniya', icon: Palette, label: 'nooraniyaStudy' },
   adhkarStudy: { segment: 'adhkar', icon: Sun, label: 'adhkarStudy' },
+  workspaceHub: { segment: 'workspace', icon: Globe, label: 'workspaceHub' },
 };
 
 interface DueMeetingInfo extends StudentMeetingAssignment {

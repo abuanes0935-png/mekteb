@@ -25,10 +25,13 @@ import {
 import {
   OperationType,
   auth,
+  clearWorkspaceAccessToken,
   consumeGoogleRedirectResultDetailed,
   db,
+  getWorkspaceAccessToken,
   handleFirestoreError,
   signInWithGoogle,
+  signInWithGoogleWorkspace,
   signOutFirebase,
   verifyFirestoreConnection,
 } from './firebase.ts';
@@ -281,6 +284,9 @@ interface FirebaseCtx {
   clearGoogleRedirectError: () => void;
   retryCloudSync: () => Promise<void>;
   connectGoogle: (redirectRole?: Role) => Promise<User>;
+  connectWorkspaceGoogle: () => Promise<{ user: User; accessToken: string }>;
+  workspaceAccessToken: string | null;
+  clearWorkspaceToken: () => void;
   disconnectGoogle: () => Promise<void>;
   ensureUserDocs: (user: User, role?: Role, portalUserId?: string) => Promise<void>;
   syncStudyProgressToCloud: (progress: StudentSrsProgress) => Promise<void>;
@@ -333,6 +339,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [googleRedirectError, setGoogleRedirectError] = useState<string | null>(null);
+  const [workspaceAccessToken, setWorkspaceAccessToken] = useState<string | null>(() =>
+    getWorkspaceAccessToken()
+  );
 
   const clearGoogleRedirectError = useCallback(() => {
     setGoogleRedirectError(null);
@@ -462,6 +471,13 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         setCloudConnectionState('idle');
         setLastSyncError(null);
       }
+      if (!user) {
+        clearWorkspaceAccessToken();
+        setWorkspaceAccessToken(null);
+      } else {
+        const memToken = getWorkspaceAccessToken();
+        if (memToken) setWorkspaceAccessToken(memToken);
+      }
     });
     return () => {
       window.clearTimeout(readyTimer);
@@ -566,14 +582,30 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   const connectGoogle = useCallback(async (redirectRole?: Role) => {
     const user = await signInWithGoogle(redirectRole);
+    const tok = getWorkspaceAccessToken();
+    if (tok) setWorkspaceAccessToken(tok);
     setLastSyncedAt(new Date().toISOString());
     return user;
+  }, []);
+
+  const connectWorkspaceGoogle = useCallback(async () => {
+    const res = await signInWithGoogleWorkspace();
+    setFirebaseUser(res.user);
+    setWorkspaceAccessToken(res.accessToken);
+    setLastSyncedAt(new Date().toISOString());
+    return res;
+  }, []);
+
+  const clearWorkspaceToken = useCallback(() => {
+    clearWorkspaceAccessToken();
+    setWorkspaceAccessToken(null);
   }, []);
 
   const disconnectGoogle = useCallback(async () => {
     pendingWritesRef.current.clear();
     setPendingSyncCount(0);
     await signOutFirebase();
+    setWorkspaceAccessToken(null);
     setLastSyncedAt(null);
     updateConnectionState('idle', null);
   }, [updateConnectionState]);
@@ -1100,6 +1132,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       clearGoogleRedirectError,
       retryCloudSync,
       connectGoogle,
+      connectWorkspaceGoogle,
+      workspaceAccessToken,
+      clearWorkspaceToken,
       disconnectGoogle,
       ensureUserDocs,
       syncStudyProgressToCloud,
@@ -1128,6 +1163,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       clearGoogleRedirectError,
       retryCloudSync,
       connectGoogle,
+      connectWorkspaceGoogle,
+      workspaceAccessToken,
+      clearWorkspaceToken,
       disconnectGoogle,
       ensureUserDocs,
       syncStudyProgressToCloud,

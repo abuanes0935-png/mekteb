@@ -286,17 +286,17 @@ export function HomePage() {
   });
 
   return (
-    <div id="top" className="min-h-screen bg-background text-foreground">
+    <div id="top" className="min-h-screen bg-background text-foreground pb-20 md:pb-0">
       {/* Sticky Pearl-White & Gold Navigation Bar */}
       <div className="sticky top-0 z-40 border-b border-[#C89B26]/25 bg-white/95 backdrop-blur-md shadow-xs">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3.5 py-2 sm:px-6 sm:py-2.5">
           {/* Zone 1: Brand wordmark */}
-          <Link to="/" className="flex shrink-0 items-center gap-3 whitespace-nowrap">
+          <Link to="/" className="flex shrink-0 items-center gap-2.5 sm:gap-3 whitespace-nowrap">
             <img
               src={CENTER_LOGO_URL}
               alt={centerTitle}
               referrerPolicy="no-referrer"
-              className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-[#C89B26]/85"
+              className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-[#C89B26]/85"
             />
             <div className="leading-tight">
               <span className="block font-display text-base font-semibold tracking-tight text-[#0F1D36] sm:text-lg whitespace-nowrap">
@@ -349,9 +349,9 @@ export function HomePage() {
               onClick={() => setMobileNavOpen((prev) => !prev)}
               aria-label="Menu"
               aria-expanded={mobileNavOpen}
-              className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary text-[#13223D] lg:hidden"
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary text-[#13223D] lg:hidden"
             >
-              {mobileNavOpen ? <X className="size-4" /> : <Menu className="size-4" />}
+              {mobileNavOpen ? <X className="size-5" /> : <Menu className="size-5" />}
             </button>
           </div>
         </div>
@@ -402,7 +402,7 @@ export function HomePage() {
       {/* Royal Sapphire & Gold Hero Section */}
       <header className="relative overflow-hidden border-b border-[#D4AF37]/30 bg-hero text-white">
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[#F0CE68]/70 to-transparent" />
-        <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 pb-20 pt-10 sm:px-6 lg:grid-cols-[1.12fr_0.88fr] lg:pb-24 lg:pt-14">
+        <div className="mx-auto grid max-w-7xl items-center gap-7 px-4 pb-14 pt-6 sm:gap-10 sm:px-6 sm:pt-10 lg:grid-cols-[1.12fr_0.88fr] lg:pb-24 lg:pt-14">
           <div>
             <div className="flex items-center gap-3">
               <span className="h-px w-8 bg-[#F6D77B]" aria-hidden />
@@ -410,52 +410,52 @@ export function HomePage() {
                 {centerTagline}
               </p>
             </div>
-            <h1 className="mt-3 max-w-2xl font-display text-4xl font-semibold leading-[1.14] text-white md:text-5xl [text-wrap:balance]">
+            <h1 className="mt-2.5 max-w-2xl font-display text-3xl font-semibold leading-[1.14] text-white sm:text-4xl md:text-5xl [text-wrap:balance]">
               {centerTitle}
             </h1>
-            <p className="mt-4 max-w-xl text-base leading-relaxed text-[#EAF0FA]">
+            <p className="mt-3 max-w-xl text-sm leading-relaxed text-[#EAF0FA] sm:mt-4 sm:text-base">
               {centerAbout}
             </p>
-            <div className="mt-7 flex flex-wrap items-center gap-3">
+            <div className="mt-6 grid grid-cols-2 gap-2.5 sm:mt-7 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
               <a
                 href="#register"
                 onClick={() => setRegTab('register')}
-                className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-[#0284C7] px-5 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="col-span-2 inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#0284C7] px-5 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1] sm:col-span-1"
               >
                 {t('heroRegisterNow')}
                 <ArrowRight className="size-4 rtl:rotate-180" />
               </a>
               <Link
                 to="/quran"
-                className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1] sm:px-4 sm:text-sm"
               >
                 <Headphones className="size-4 text-white" />
                 {t('navQuran')}
               </Link>
               <Link
                 to="/nooraniya"
-                className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1] sm:px-4 sm:text-sm"
               >
                 <Sparkles className="size-4 text-white" />
                 {t('navNooraniya')}
               </Link>
               <Link
                 to="/adhkar"
-                className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1] sm:px-4 sm:text-sm"
               >
                 <Sun className="size-4 text-white" />
                 {t('navAdhkar')}
               </Link>
               <Link
                 to="/kitab"
-                className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1] sm:px-4 sm:text-sm"
               >
                 <BookOpen className="size-4 text-white" />
                 {t('navKitab')}
               </Link>
               <Link
                 to="/live"
-                className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="col-span-2 inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1] sm:col-span-1"
               >
                 <Radio className="size-4 text-white" />
                 {t('heroWatchLive')}
@@ -1811,16 +1811,6 @@ export function HomePage() {
           </div>
         )}
       </Modal>
-
-      {/* Floating Quick AI Helper Button */}
-      <button
-        type="button"
-        onClick={() => setAiDrawerOpen(true)}
-        className="fixed bottom-5 end-5 z-40 inline-flex items-center gap-2 rounded-2xl border border-[#38BDF8]/45 bg-[#0284C7] px-4 py-3 text-xs font-semibold text-white shadow-lift transition-all hover:scale-[1.02] hover:bg-[#0369A1]"
-      >
-        <Sparkles className="size-4 text-white" />
-        <span>{t('aiHelperOpenFloating')}</span>
-      </button>
 
       {/* AI Helper Drawer Modal */}
       <Modal

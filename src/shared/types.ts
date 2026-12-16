@@ -38,7 +38,8 @@ export type NavTab =
   | 'studyCertificate'
   | 'quranStudy'
   | 'nooraniyaStudy'
-  | 'adhkarStudy';
+  | 'adhkarStudy'
+  | 'workspaceHub';
 
 export interface AccountRecord {
   id: string;

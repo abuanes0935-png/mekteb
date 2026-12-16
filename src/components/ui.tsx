@@ -64,7 +64,7 @@ export function LanguageSwitch({
           onClick={() => setLang(code)}
           aria-pressed={lang === code}
           className={cn(
-            'whitespace-nowrap shrink-0 rounded-lg px-2.5 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            'whitespace-nowrap shrink-0 rounded-lg px-2 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-2.5 sm:py-1.5 sm:text-xs',
             lang === code
               ? tone === 'dark'
                 ? 'bg-gold-gradient text-[#13223D] shadow-sm'
@@ -248,7 +248,7 @@ export function Input({
     <input
       {...props}
       className={cn(
-        'flex h-10 w-full rounded-xl border border-input bg-white px-3 py-1.5 text-sm text-foreground shadow-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'flex min-h-[44px] w-full rounded-xl border border-input bg-white px-3 py-2 text-base text-foreground shadow-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 sm:h-10 sm:py-1.5 sm:text-sm',
         className
       )}
     />
@@ -263,7 +263,7 @@ export function Select({
     <select
       {...props}
       className={cn(
-        'flex h-10 w-full rounded-xl border border-input bg-white px-3 py-1.5 text-sm text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'flex min-h-[44px] w-full rounded-xl border border-input bg-white px-3 py-2 text-base text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 sm:h-10 sm:py-1.5 sm:text-sm',
         className
       )}
     />
@@ -303,8 +303,8 @@ export function Button({
     danger: 'bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-sm',
   };
   const sizes = {
-    sm: 'h-9 px-3 text-xs',
-    md: 'h-10 px-4 text-sm',
+    sm: 'min-h-[40px] px-3 text-xs sm:h-9',
+    md: 'min-h-[44px] px-4 text-sm sm:h-10',
   };
   return (
     <button
@@ -470,23 +470,23 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
       <div className="absolute inset-0 bg-[#13223D]/45 backdrop-blur-sm" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         className={cn(
-          'relative z-10 max-h-[90vh] w-full overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-lift',
+          'relative z-10 max-h-[90dvh] w-full overflow-y-auto rounded-2xl border border-border bg-card p-4 shadow-lift sm:p-6',
           maxWidth
         )}
       >
-        <div className="mb-4 flex items-center justify-between gap-4">
-          <h2 className="font-display text-xl font-semibold text-foreground">{title}</h2>
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="font-display text-lg font-semibold text-foreground sm:text-xl">{title}</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <X className="size-4" />
           </button>

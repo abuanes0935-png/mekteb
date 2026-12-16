@@ -1,7 +1,9 @@
 import React, { Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { AdhkarReminderScheduler } from './components/AdhkarReminderScheduler.tsx';
+import { CenterVoiceAssistantBot } from './components/CenterVoiceAssistantBot.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { MobileBottomNav } from './components/MobileBottomNav.tsx';
 import { OfflineIndicator } from './components/PWAControls.tsx';
 import { QuranStudyScheduler } from './components/QuranStudyScheduler.tsx';
 import { Card, EmptyState } from './components/ui.tsx';
@@ -50,6 +52,7 @@ const StudyQuizPage = React.lazy(() => import('./pages/StudyQuizPage.tsx').then(
 const SubmissionsPage = React.lazy(() => import('./pages/SubmissionsPage.tsx').then((m) => ({ default: m.SubmissionsPage })));
 const UsersPage = React.lazy(() => import('./pages/UsersPage.tsx').then((m) => ({ default: m.UsersPage })));
 const WebsiteCmsPage = React.lazy(() => import('./pages/WebsiteCmsPage.tsx').then((m) => ({ default: m.WebsiteCmsPage })));
+const WorkspaceHubPage = React.lazy(() => import('./pages/WorkspaceHubPage.tsx').then((m) => ({ default: m.WorkspaceHubPage })));
 
 function RouteFallback() {
   return (
@@ -251,6 +254,14 @@ export default function App() {
                       }
                     />
                     <Route
+                      path="workspace"
+                      element={
+                        <Guard tab="workspaceHub">
+                          <WorkspaceHubPage />
+                        </Guard>
+                      }
+                    />
+                    <Route
                       path="study"
                       element={
                         <Guard tab="studyHome">
@@ -334,6 +345,8 @@ export default function App() {
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </Suspense>
+              <MobileBottomNav />
+              <CenterVoiceAssistantBot />
             </BrowserRouter>
           </FirebaseProvider>
         </ToastProvider>

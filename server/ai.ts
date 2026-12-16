@@ -1051,6 +1051,297 @@ export async function askSafinatAssistant(opts: {
   return promise;
 }
 
+export interface CenterAssistantResponse {
+  answer: string;
+  spokenSummary: string;
+  route?: string;
+  actionLabel?: string;
+  followUps?: string[];
+}
+
+const centerAssistantCache = new Map<string, { value: CenterAssistantResponse; expiresAt: number }>();
+
+export async function askCenterAssistant(opts: {
+  question: string;
+  language?: 'auto' | 'am' | 'en' | 'ar';
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  centerProfile?: {
+    name_en?: string;
+    name_am?: string;
+    phone?: string;
+    whatsapp?: string;
+    imo?: string;
+    email?: string;
+    address_en?: string;
+    address_am?: string;
+    telegram_url?: string;
+    tiktok_url?: string;
+  };
+  coursesSummary?: string;
+  isLiveNow?: boolean;
+}): Promise<CenterAssistantResponse> {
+  lastUserAiActivityAt = Date.now();
+  const ai = getAiClient();
+  const cleanQ = opts.question.trim().slice(0, 800);
+  const recentHistory = Array.isArray(opts.history)
+    ? opts.history
+        .slice(-4)
+        .filter((h) => h && typeof h.text === 'string' && h.text.trim())
+        .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.text.trim().slice(0, 280)}`)
+        .join('\n')
+    : '';
+
+  const cacheKey =
+    recentHistory.length === 0
+      ? `center_v1|${opts.language || 'auto'}|${cleanQ.toLowerCase().replace(/\s+/g, ' ')}`
+      : null;
+
+  if (cacheKey) {
+    const cached = centerAssistantCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    if (cached) centerAssistantCache.delete(cacheKey);
+  }
+
+  const p = opts.centerProfile ?? {};
+  const phone = p.phone || '0971307180';
+  const whatsapp = p.whatsapp || '0971307180';
+  const imo = p.imo || '0971307180';
+  const email = p.email || 'info@alfalahcenter.et';
+  const telegram = p.telegram_url || 'https://t.me/alfelahacadamy';
+  const tiktok = p.tiktok_url || 'https://www.tiktok.com/@alfelahacadamy';
+
+  const centerFacts = [
+    `Center Name: ${p.name_am || 'አል-ፈላህ የቁርዓን እና የኢስላማዊ እውቀት ማዕከል'} / ${p.name_en || 'Al-Falah Center'} / Al-Falah Studio (አል-ፈላህ ስቱዲዮ).`,
+    `Learning Modes: Both in-person in Addis Ababa (${p.address_am || 'አዲስ አበባ'}) and live 1-on-1 or group classes online from anywhere in the world.`,
+    `Core Student Promise: Students choose their preferred schedule AND preferred qualified Ustaz; if schedule changes or teaching style does not fit, they can freely switch their time or Ustaz anytime.`,
+    `Weekly Friday Live Studio Broadcast (/live): Every Friday night at 3:30 LT (ዘወትር ጁምዓ ምሽት 3:30) featuring Tajweed lessons, live Q&A, competitions, and proficiency exams. Currently Live Now: ${opts.isLiveNow ? 'Yes, broadcast is ON right now' : 'Scheduled'}.`,
+    `App Study Tools (All open & easy on mobile):`,
+    `- ቃኢዳቱ ኑራንያ (/nooraniya): All 17 lessons color-coded by rules, single/repeated teacher voice (1x or 3x-20x), direct or spelling mode, live AI pronunciation coach.`,
+    `- ቁርዓን ለሁሉም (/quran): All 604 Tajweed color-coded Mushaf pages, 10 famous Qaris (>=7x repeat), word-by-word practice, live AI recitation & Tajweed coach, bookmarks, and 3x daily voice study reminders.`,
+    `- ሰፊነቱን-ነጃት ኪታብ (/kitab): All 10 chapters of Safinat al-Naja with Arabic Matn, Amharic phonetics & translation, 78-page full PDF, 10 synced audio lessons by Ustaz Ahmed Umer, practice quiz, and Kitab AI helper.`,
+    `- የዕለት አዝካር (/adhkar): Authentic Morning & Evening Adhkar with Tashkeel, Amharic/English transliteration & meaning, interactive tasbih counters, voice audio playback, and morning/evening reminders.`,
+    `Registration & Fees (/#register): Free Trial Class (0 ETB / ነፃ የሙከራ ክላስ) available before enrolling. Monthly plans typically 1,200 - 1,500 ETB/month. Students can track their registration code & status anytime online.`,
+    opts.coursesSummary ? `Active Courses: ${opts.coursesSummary}` : '',
+    `Contacts: Phone/SMS: ${phone}, WhatsApp: ${whatsapp}, IMO: ${imo}, Email: ${email}, Telegram: ${telegram}, TikTok: ${tiktok}.`,
+    `Developer Info (Website & Automation Builder): Built by a website, web-application, and automation developer (alfelah.ai.studio). Services offered: Modern websites & educational/management portals, ready templates & systems, Telegram bots & website voice/chat assistant bots.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const langRule =
+    opts.language === 'ar'
+      ? 'Respond in clear Arabic (العربية).'
+      : opts.language === 'en'
+        ? 'Respond in clear English.'
+        : 'Respond primarily in natural, clear Amharic (አማርኛ) unless the user clearly writes in Arabic or English. Use clean Ethiopian Ge’ez script only for Amharic.';
+
+  const promptText = [
+    recentHistory ? `Recent conversation:\n${recentHistory}` : '',
+    `User question: ${cleanQ}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  try {
+    const response = await generateWithFallback(
+      ai,
+      [
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000, delayBeforeMs: 150 },
+      ],
+      () => ({
+        contents: promptText,
+        config: {
+          systemInstruction:
+            `You are the warm, helpful voice-enabled assistant bot ("የቁርአን ማዕከል ረዳት") for Al-Falah Quran Center & Studio.\n` +
+            `${langRule}\n` +
+            `Answer accurately, concisely, and clearly using ONLY the verified center and developer knowledge below (plus general Islamic etiquette like "አሰላሙ ዓለይኩም" where helpful). If suggesting an in-app page, choose the most relevant route from: "/", "/quran", "/nooraniya", "/kitab", "/adhkar", "/live", "/#register".\n` +
+            `Also produce spokenSummary: a clean, short plain-text sentence version (under 300 characters, no markdown, no bullets, no emojis) ready to be spoken aloud by Ethiopian voice TTS.\n\n` +
+            centerFacts,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: { type: Type.STRING },
+              spokenSummary: { type: Type.STRING },
+              route: { type: Type.STRING },
+              actionLabel: { type: Type.STRING },
+              followUps: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['answer', 'spokenSummary'],
+          },
+        },
+      })
+    );
+
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as Partial<CenterAssistantResponse>;
+    const cleanText = (s: unknown) =>
+      String(s || '')
+        .replace(/[\u0900-\u0DFF]+/g, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+
+    const allowedRoutes = new Set(['/', '/quran', '/nooraniya', '/kitab', '/adhkar', '/live', '/#register']);
+    const candidateRoute = typeof parsed.route === 'string' && allowedRoutes.has(parsed.route.trim()) ? parsed.route.trim() : undefined;
+
+    const out: CenterAssistantResponse = {
+      answer: cleanText(parsed.answer),
+      spokenSummary: cleanText(parsed.spokenSummary || parsed.answer).slice(0, 340),
+      route: candidateRoute,
+      actionLabel: candidateRoute ? cleanText(parsed.actionLabel).slice(0, 48) || undefined : undefined,
+      followUps: Array.isArray(parsed.followUps)
+        ? parsed.followUps.map(cleanText).filter(Boolean).slice(0, 3)
+        : [],
+    };
+
+    if (cacheKey && out.answer) {
+      if (centerAssistantCache.size >= 100) {
+        const oldest = centerAssistantCache.keys().next().value;
+        if (oldest) centerAssistantCache.delete(oldest);
+      }
+      centerAssistantCache.set(cacheKey, { value: out, expiresAt: Date.now() + 15 * 60_000 });
+    }
+    return out;
+  } catch (err) {
+    if (isTransientAiError(err)) {
+      return buildTransientCenterAssistantFallback({
+        question: cleanQ,
+        language: opts.language,
+        phone,
+        whatsapp,
+        email,
+        telegram,
+        coursesSummary: opts.coursesSummary,
+        isLiveNow: Boolean(opts.isLiveNow),
+      });
+    }
+    mapAiError(err);
+  }
+}
+
+function buildTransientCenterAssistantFallback(opts: {
+  question: string;
+  language?: 'auto' | 'am' | 'en' | 'ar';
+  phone: string;
+  whatsapp: string;
+  email: string;
+  telegram: string;
+  coursesSummary?: string;
+  isLiveNow: boolean;
+}): CenterAssistantResponse {
+  const q = opts.question.toLowerCase();
+  const isEn = opts.language === 'en';
+  const isAr = opts.language === 'ar';
+
+  if (q.includes('ገንቢ') || q.includes('ሰራው') || q.includes('የሰራ') || q.includes('developer') || q.includes('bot') || q.includes('ቦት')) {
+    if (isEn) {
+      const answer = 'This website and platform was built by a web, web-app, and automation developer (alfelah.ai.studio), specializing in educational portals, Telegram bots, and voice/chat assistants.';
+      return { answer, spokenSummary: answer, followUps: ['About the center', 'Registration'] };
+    }
+    const answer =
+      'ይህ ድረ-ገጽና ሲስተም የተገነባው በድረ-ገጽ፣ በዌብ አፕሊኬሽን እና በአውቶሜሽን ልማት ገንቢ (alfelah.ai.studio) ነው። የምንሰጣቸው አገልግሎቶች ዘመናዊ የትምህርት ፖርታሎች፣ ዝግጁ ሲስተሞች፣ የቴሌግራም ቦቶች እና የድምጽ ረዳት ቦቶች ናቸው።';
+    return {
+      answer,
+      spokenSummary:
+        'ይህ ድረ-ገጽ የተገነባው በድረ-ገጽ እና በአውቶሜሽን ልማት ገንቢ አልፈላህ ኤአይ ስቱዲዮ ነው። ዘመናዊ ፖርታሎች፣ የቴሌግራም ቦቶች እና የድምጽ ረዳቶችን እንገነባለን።',
+      followUps: ['ስለ ማዕከሉ', 'ምዝገባ', 'ኑራንያ'],
+    };
+  }
+
+  if (q.includes('ምዝገባ') || q.includes('መመዝገብ') || q.includes('ክፍያ') || q.includes('ነጻ') || q.includes('ነፃ') || q.includes('ሙከራ') || q.includes('enroll') || q.includes('fee')) {
+    if (isEn) {
+      const answer = `We offer a Free Trial Class (0 ETB) before enrolling, and monthly plans typically range from 1,200 to 1,500 ETB/month with flexible time and Ustaz choice. Contact: ${opts.phone} or WhatsApp ${opts.whatsapp}.`;
+      return { answer, spokenSummary: answer, route: '/#register', actionLabel: 'Open Registration', followUps: ['Courses', 'Friday Live'] };
+    }
+    const answer =
+      `በአል-ፈላህ ማዕከል ከመመዝገብዎ በፊት ነፃ የሙከራ ክላስ (0 ብር) ማግኘት ይችላሉ። መደበኛ ወርሃዊ ክፍያ ከ1,200 እስከ 1,500 ብር ሲሆን በመረጡት ሰዓትና ኡስታዝ መማር ይችላሉ። ለፈጣን እገዛ: ${opts.phone} (WhatsApp: ${opts.whatsapp})።`;
+    return {
+      answer,
+      spokenSummary:
+        `በአል-ፈላህ ማዕከል ነፃ የሙከራ ክላስ አለ። መደበኛ ወርሃዊ ክፍያ ከአንድ ሺህ ሁለት መቶ እስከ አንድ ሺህ አምስት መቶ ብር ነው። በ ${opts.phone} መደወል ወይም በድረ-ገጹ መመዝገብ ይችላሉ።`,
+      route: '/#register',
+      actionLabel: 'ወደ ምዝገባ ገጽ ሂድ',
+      followUps: ['ስለ ማዕከሉ', 'ቁርዓን ለሁሉም', 'ኑራንያ'],
+    };
+  }
+
+  if (q.includes('ኑራንያ') || q.includes('nooraniya') || q.includes('نوران')) {
+    const answer =
+      'ቃኢዳቱ ኑራንያ ክፍል ሁሉንም 17 ትምህርቶች በተጅዊድ ቀለም ተለይተው፣ በኡስታዝ ድምጽ (1x ወይም በድግግሞሽ) እና በቀጥታ የAI የድምጽ አራሚ እንዲለማመዱ ያስችላል።';
+    return {
+      answer,
+      spokenSummary: answer,
+      route: '/nooraniya',
+      actionLabel: 'ኑራንያ ክፈት',
+      followUps: ['ቁርዓን ለሁሉም', 'ምዝገባ'],
+    };
+  }
+
+  if (q.includes('ቁርዓን') || q.includes('ቁርአን') || q.includes('ሙስሐፍ') || q.includes('quran') || q.includes('قرآن')) {
+    const answer =
+      'በ«ቁርዓን ለሁሉም» ክፍል 604 ገጽ የቀለም ሙስሐፍ፣ 10 ታዋቂ ቃሪዎች (≥7x ድግግሞሽ)፣ ቃል በቃል ልምምድ፣ የAI ቂርአት አራሚ እና በቀን 3 ጊዜ የጥናት ማስታወሻ ያገኛሉ።';
+    return {
+      answer,
+      spokenSummary: answer,
+      route: '/quran',
+      actionLabel: 'ቁርዓን ክፈት',
+      followUps: ['ኑራንያ', 'ኪታብ'],
+    };
+  }
+
+  if (q.includes('ኪታብ') || q.includes('ሰፊነ') || q.includes('kitab') || q.includes('safina')) {
+    const answer =
+      'በሰፊነቱን-ነጃት ኪታብ ክፍል የኪታቡ 10 ምዕራፎች በአረብኛ፣ በአማርኛ ትርጉም፣ ባለ 78 ገጽ PDF፣ በኡስታዝ አህመድ ኡመር 10 የድምጽ ደርሶች እና የAI ጥያቄ መለማመጃ ይገኛሉ።';
+    return {
+      answer,
+      spokenSummary: answer,
+      route: '/kitab',
+      actionLabel: 'ኪታብ ክፈት',
+      followUps: ['አዝካር', 'ምዝገባ'],
+    };
+  }
+
+  if (q.includes('አዝካር') || q.includes('adhkar') || q.includes('أذكار')) {
+    const answer =
+      'በዕለት አዝካር ክፍል የጠዋትና የማታ አዝካሮች ከተሽኪል፣ የአማርኛ ትርጉም፣ የድምጽ ንባብ እና የመቁጠሪያ (ተስቢህ) ጋር ተዘጋጅተዋል።';
+    return {
+      answer,
+      spokenSummary: answer,
+      route: '/adhkar',
+      actionLabel: 'አዝካር ክፈት',
+      followUps: ['ቁርዓን ለሁሉም', 'ምዝገባ'],
+    };
+  }
+
+  if (isAr) {
+    const answer = `أهلاً بكم في مركز الفلاح للقرآن والعلوم الإسلامية. نقدم دروس القرآن والتجويد والنورانية وسفينة النجاة حضورياً وعبر الإنترنت، مع بث مباشر كل جمعة الساعة 3:30 مساءً. للتواصل: ${opts.phone}`;
+    return { answer, spokenSummary: answer, route: '/live', actionLabel: 'البث المباشر' };
+  }
+
+  if (isEn) {
+    const answer = `Al-Falah Quran Center offers flexible in-person (Addis Ababa) and online 1-on-1 Quran Hifz, Tajwid, Nooraniya, Safinat al-Naja Kitab, and Daily Adhkar classes, plus a Friday 3:30 LT live broadcast. Contact: ${opts.phone}, ${opts.email}.`;
+    return { answer, spokenSummary: answer, route: '/#register', actionLabel: 'Register / Free Trial' };
+  }
+
+  const liveLine = opts.isLiveNow ? 'አሁን ቀጥታ ስርጭት በመካሄድ ላይ ነው! ' : '';
+  const courseNote = opts.coursesSummary ? ` ዋና ትምህርቶች: ${opts.coursesSummary}።` : '';
+  const answer =
+    `${liveLine}አል-ፈላህ የቁርዓን እና የኢስላማዊ እውቀት ማዕከል በአዲስ አበባ በአካልና በኦንላይን 1-ለ-1 የቁርዓን ሂፍዝ፣ ተጅዊድ፣ ቃኢዳቱ ኑራንያ፣ ሰፊነቱን-ነጃት ኪታብ እና አዝካር ያስተምራል። ዘወትር ጁምዓ ምሽት 3:30 ቀጥታ ስርጭት አለን።${courseNote} ስልክ: ${opts.phone}።`;
+  return {
+    answer,
+    spokenSummary:
+      `${liveLine}አል-ፈላህ ማዕከል በአካልና በኦንላይን ቁርዓን፣ ተጅዊድ፣ ኑራንያና ኪታብ ያስተምራል። ዘወትር ጁምዓ ምሽት 3:30 ቀጥታ ስርጭት አለን። መረጃና ምዝገባ በ ${opts.phone} ያገኛሉ።`,
+    route: q.includes('ስርጭት') || q.includes('ጁምዓ') || q.includes('live') ? '/live' : '/',
+    actionLabel: q.includes('ስርጭት') || q.includes('ጁምዓ') || q.includes('live') ? 'ቀጥታ ስርጭት ክፈት' : 'ምዝገባ እና ኮርሶች',
+    followUps: ['ምዝገባ', 'ኑራንያ', 'ቁርዓን ለሁሉም'],
+  };
+}
+
 async function synthesizeSpeechViaLiveApi(opts: {
   text: string;
   voice: CoachVoiceId | 'Zephyr';

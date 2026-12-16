@@ -357,7 +357,7 @@ export function PublicSafinatPage() {
   const totalSections = SAFINAT_CHAPTERS.reduce((acc, ch) => acc + ch.sections.length, 0);
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="min-h-screen bg-background text-foreground pb-24 md:pb-8">
       {/* Persistent hidden audio element for public playback */}
       <audio
         ref={audioRef}
@@ -375,15 +375,15 @@ export function PublicSafinatPage() {
 
       {/* Top Hero Header */}
       <header className="bg-hero text-white border-b border-gold/25">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-4 md:px-6">
-          <Link to="/" className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-3.5 py-2.5 sm:px-5 sm:py-4 md:px-6">
+          <Link to="/" className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <img
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="size-16 sm:size-20 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
+              className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
             />
-            <span className="font-display text-lg font-semibold whitespace-nowrap">
+            <span className="truncate font-display text-base sm:text-lg font-semibold">
               {t('appName')}
             </span>
           </Link>
@@ -400,12 +400,12 @@ export function PublicSafinatPage() {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             <PWAInstallButton tone="dark" compact />
             <LanguageSwitch tone="dark" />
             <Link
               to="/#register"
-              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+              className="hidden sm:inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
             >
               {t('trialHeroCta')}
               <ArrowRight className="size-3.5 rtl:rotate-180" />
@@ -413,24 +413,26 @@ export function PublicSafinatPage() {
           </div>
         </div>
 
-        <div className="mx-auto max-w-6xl px-5 pb-8 pt-4 md:px-6">
-          <Link
-            to="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-white"
-          >
-            <ArrowLeft className="size-3.5 rtl:rotate-180" />
-            {t('appName')}
-          </Link>
+        <div className="mx-auto max-w-6xl px-4 pb-5 pt-2 sm:px-5 sm:pb-8 sm:pt-4 md:px-6">
+          <div className="hidden sm:block">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-white"
+            >
+              <ArrowLeft className="size-3.5 rtl:rotate-180" />
+              {t('appName')}
+            </Link>
+          </div>
 
-          <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
+          <div className="mt-1 sm:mt-3 flex flex-wrap items-end justify-between gap-3">
             <div className="max-w-3xl">
-              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#F0CE68]">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#F0CE68]">
                 سَفِينَةُ النَّجَاةِ · SAFINAT AL-NAJA
               </p>
-              <h1 className="mt-1.5 font-display text-3xl font-semibold md:text-4xl [text-wrap:balance]">
+              <h1 className="mt-1 font-display text-2xl font-semibold sm:text-3xl md:text-4xl [text-wrap:balance]">
                 {t('publicKitabTitle')}
               </h1>
-              <p className="mt-2 text-sm leading-relaxed text-white/85">{t('publicKitabSub')}</p>
+              <p className="mt-2 hidden text-sm leading-relaxed text-white/85 sm:block">{t('publicKitabSub')}</p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -440,7 +442,7 @@ export function PublicSafinatPage() {
               <button
                 type="button"
                 onClick={() => setAiDrawerOpen(true)}
-                className="inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-lg border border-[#38BDF8]/45 bg-[#0284C7] px-3 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                className="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-lg border border-[#38BDF8]/45 bg-[#0284C7] px-3 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
               >
                 <Sparkles className="size-4 text-white" />
                 {t('aiHelperOpenFloating')}
@@ -448,8 +450,8 @@ export function PublicSafinatPage() {
             </div>
           </div>
 
-          {/* 5 Public Kitab Tabs */}
-          <div className="mt-6 flex flex-wrap gap-2">
+          {/* 5 Public Kitab Tabs (horizontal single-line on mobile) */}
+          <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar sm:mt-6 sm:flex-wrap sm:overflow-visible">
             {(
               [
                 { id: 'chapters', icon: BookOpen, label: t('kitabTabChapters') },
@@ -467,7 +469,7 @@ export function PublicSafinatPage() {
                   type="button"
                   onClick={() => selectTab(item.id)}
                   className={cn(
-                    'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors',
+                    'inline-flex min-h-[42px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:px-4',
                     active
                       ? 'bg-card text-foreground shadow-soft'
                       : 'border border-white/20 bg-white/10 text-white hover:bg-white/20'

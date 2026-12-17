@@ -5913,6 +5913,31 @@ async function startServer() {
     const canManagePay = perms.manageStudyPayments(role);
     const canViewAct = perms.viewStudyActivity(role);
 
+    if (canManagePay) {
+      const approvedWithoutReceipt = db.studyExamPayments
+        .filter((payment) => payment.status === 'approved' && !payment.receipt_no)
+        .sort((a, b) => (a.reviewed_at ?? a.created_at).localeCompare(b.reviewed_at ?? b.created_at));
+      if (approvedWithoutReceipt.length > 0) {
+        const sequenceByYear = new Map<number, number>();
+        for (const payment of db.studyExamPayments) {
+          const match = payment.receipt_no?.match(/^ALF-EXAM-(\\d{4})-(\\d{6})$/);
+          if (match) {
+            const year = Number(match[1]);
+            const sequence = Number(match[2]);
+            sequenceByYear.set(year, Math.max(sequenceByYear.get(year) ?? 0, sequence));
+          }
+        }
+        for (const payment of approvedWithoutReceipt) {
+          const date = new Date(payment.reviewed_at ?? payment.created_at);
+          const year = Number.isNaN(date.getTime()) ? new Date().getFullYear() : date.getFullYear();
+          const next = (sequenceByYear.get(year) ?? 0) + 1;
+          sequenceByYear.set(year, next);
+          payment.receipt_no = `ALF-EXAM-${year}-${String(next).padStart(6, '0')}`;
+        }
+        saveDb();
+      }
+    }
+
     const range = (req.query.range as string) || 'month';
     const rangeDays = range === 'day' ? 1 : range === 'week' ? 7 : range === 'month' ? 30 : range === 'year' ? 366 : 0;
     const cutoffIso = rangeDays > 0 ? new Date(Date.now() - rangeDays * 86400000).toISOString() : '';

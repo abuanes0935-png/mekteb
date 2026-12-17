@@ -64,6 +64,7 @@ export function UsersPage() {
     password: '',
     roles: ['operator'] as Role[],
     student_id: '',
+    student_pin: '',
     is_active: true,
   });
 
@@ -73,6 +74,7 @@ export function UsersPage() {
     email: string;
     password: string;
     role: Role;
+    studentPin?: string;
     directLoginUrl?: string;
   } | null>(null);
   const [linkBusyId, setLinkBusyId] = useState<string | null>(null);
@@ -108,6 +110,7 @@ export function UsersPage() {
       password: generatePassword(),
       roles: ['operator'],
       student_id: '',
+      student_pin: '',
       is_active: true,
     });
     setModalOpen(true);
@@ -122,6 +125,7 @@ export function UsersPage() {
       password: '',
       roles: [...u.roles],
       student_id: u.student_id ?? '',
+      student_pin: '',
       is_active: u.is_active,
     });
     setModalOpen(true);
@@ -131,6 +135,14 @@ export function UsersPage() {
     e.preventDefault();
     if (form.roles.length === 0) {
       toast.error(t('pickRole'));
+      return;
+    }
+    if (form.roles.includes('student') && form.student_id && form.student_pin && !/^\d{6}$/.test(form.student_pin)) {
+      toast.error('Student PIN must contain exactly 6 digits.');
+      return;
+    }
+    if (form.roles.includes('student') && !editing && (!form.student_id || !/^\d{6}$/.test(form.student_pin))) {
+      toast.error('Choose a student record and enter a 6-digit PIN.');
       return;
     }
     setBusy(true);
@@ -145,6 +157,7 @@ export function UsersPage() {
             is_active: form.is_active,
             roles: form.roles,
             student_id: form.student_id || null,
+            ...(form.student_pin ? { student_pin: form.student_pin } : {}),
             ...(form.password.trim() ? { password: form.password } : {}),
           }),
         });
@@ -166,6 +179,7 @@ export function UsersPage() {
             password: form.password,
             roles: form.roles,
             student_id: form.student_id || null,
+            ...(form.roles.includes('student') ? { student_pin: form.student_pin } : {}),
           }),
         });
         toast.success(t('accountCreated'));
@@ -184,6 +198,7 @@ export function UsersPage() {
           email: form.email,
           password: form.password,
           role: resolvedRole,
+          studentPin: form.roles.includes('student') ? form.student_pin : undefined,
           directLoginUrl: directUrl,
         });
       }
@@ -587,6 +602,12 @@ export function UsersPage() {
                   <span className="text-muted-foreground">{t('password')}: </span>
                   <span>{createdCreds.password}</span>
                 </div>
+                {createdCreds.studentPin && (
+                  <div>
+                    <span className="text-muted-foreground">Student PIN: </span>
+                    <span>{createdCreds.studentPin}</span>
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap justify-end gap-2">
                 {canIssueLink && (

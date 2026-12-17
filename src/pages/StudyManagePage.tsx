@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Award, BookOpen, CheckCircle2, CreditCard, Users } from 'lucide-react';
+import { Award, BookOpen, CheckCircle2, CreditCard, Printer, Users } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Button,
@@ -147,6 +147,43 @@ export function StudyManagePage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('error'));
     }
+  }
+
+  function printPaymentReceipt(payment: StudyExamPayment) {
+    if (!payment.receipt_no) return;
+    const printWindow = window.open('', '_blank', 'width=720,height=800');
+    if (!printWindow) {
+      toast.error(t('popupBlocked'));
+      return;
+    }
+    const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[char] ?? char);
+    const isAm = lang === 'am';
+    const title = isAm ? 'የክፍያ ደረሰኝ' : 'Payment Receipt';
+    const labels = isAm
+      ? { receipt: 'ደረሰኝ ቁጥር', student: 'የተማሪ ስም', phone: 'ስልክ', amount: 'የተከፈለ መጠን', reference: 'የግብይት ማጣቀሻ', date: 'የተፈቀደበት ቀን', status: 'ሁኔታ', paid: 'ተከፍሏል' }
+      : { receipt: 'Receipt No.', student: 'Student name', phone: 'Phone', amount: 'Amount paid', reference: 'Transaction reference', date: 'Approved date', status: 'Status', paid: 'PAID' };
+    printWindow.document.write(`<!doctype html><html lang="${isAm ? 'am' : 'en'}"><head><meta charset="utf-8"><title>${title}</title><style>
+      body{font-family:Arial,sans-serif;color:#172033;padding:36px;max-width:680px;margin:auto}
+      header{text-align:center;border-bottom:2px solid #15803d;padding-bottom:18px;margin-bottom:24px}
+      h1{font-size:26px;margin:0 0 8px} .sub{color:#64748b;font-size:13px}
+      .number{font-size:18px;font-weight:700;color:#15803d;margin-top:12px}
+      .row{display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid #e2e8f0}
+      .label{color:#64748b}.value{text-align:right;font-weight:600;overflow-wrap:anywhere}
+      .paid{margin-top:24px;padding:12px;text-align:center;background:#f0fdf4;color:#166534;font-weight:700;border-radius:8px}
+      footer{margin-top:38px;text-align:center;color:#64748b;font-size:12px}
+      @media print{body{padding:0}}
+    </style></head><body><header><h1>${title}</h1><div class="sub">Al-Falah Academy</div><div class="number">${escapeHtml(payment.receipt_no)}</div></header>
+    <div class="row"><span class="label">${labels.student}</span><span class="value">${escapeHtml(payment.full_name)}</span></div>
+    <div class="row"><span class="label">${labels.phone}</span><span class="value">${escapeHtml(payment.phone)}</span></div>
+    <div class="row"><span class="label">${labels.amount}</span><span class="value">${escapeHtml(payment.amount)} ETB</span></div>
+    <div class="row"><span class="label">${labels.reference}</span><span class="value">${escapeHtml(payment.transaction_ref)}</span></div>
+    <div class="row"><span class="label">${labels.date}</span><span class="value">${escapeHtml(payment.reviewed_at ? formatDateTime(payment.reviewed_at) : '')}</span></div>
+    <div class="paid">${labels.status}: ${labels.paid}</div><footer>Al-Falah Academy · ${escapeHtml(payment.receipt_no)}</footer></body></html>`);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
   }
 
   async function decidePayment(payment: StudyExamPayment, status: 'approved' | 'rejected') {
@@ -366,9 +403,18 @@ export function StudyManagePage() {
                       <p className="text-xs text-muted-foreground">
                         {pay.phone} · {pay.amount} {t('birr')} · {formatDateTime(pay.created_at)}
                       </p>
+                      {pay.receipt_no && (
+                        <p className="mt-1 text-xs font-semibold text-success">{t('receiptNumber')}: {pay.receipt_no}</p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <StatusTag status={pay.status} />
+                      {pay.receipt_no && (
+                        <Button size="sm" variant="outline" onClick={() => printPaymentReceipt(pay)}>
+                          <Printer className="size-4" />
+                          {t('printReceipt')}
+                        </Button>
+                      )}
                       {pay.status === 'pending' && (
                         <>
                           <Button size="sm" onClick={() => decidePayment(pay, 'approved')}>

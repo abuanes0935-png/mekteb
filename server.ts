@@ -5055,6 +5055,54 @@ async function startServer() {
     res.status(201).json({ transaction });
   });
 
+  // A student can only view the tuition ledger linked to their own authenticated account.
+  app.get('/api/student/tuition', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'student') {
+      res.status(403).json({ error: 'Student access only' });
+      return;
+    }
+    const db = loadDb();
+    const studentId = req.authUser!.student_id;
+    if (!studentId) {
+      res.status(404).json({ error: 'No student record is linked to this account' });
+      return;
+    }
+    const student = db.students.find((item) => item.id === studentId);
+    if (!student) {
+      res.status(404).json({ error: 'Student record not found' });
+      return;
+    }
+    const payments = db.studentTuitionPayments
+      .filter((item) => item.student_id === student.id)
+      .sort((a, b) => b.covered_month.localeCompare(a.covered_month) || b.paid_at.localeCompare(a.paid_at));
+    const now = new Date();
+    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const startValue = student.start_date || student.created_at;
+    const startMonth = typeof startValue === 'string' && /^\\d{4}-\\d{2}/.test(startValue)
+      ? startValue.slice(0, 7)
+      : currentMonth;
+    const paidMonths = new Set(payments.map((item) => item.covered_month));
+    const unpaidMonths: string[] = [];
+    if (student.enrollment_type !== 'trial' && student.status === 'approved' && startMonth <= currentMonth) {
+      const [startYear, startMonthNumber] = startMonth.split('-').map(Number);
+      let year = startYear;
+      let month = startMonthNumber;
+      while ((year < now.getFullYear() || (year === now.getFullYear() && month <= now.getMonth() + 1)) && unpaidMonths.length < 240) {
+        const key = `${year}-${String(month).padStart(2, '0')}`;
+        if (!paidMonths.has(key)) unpaidMonths.push(key);
+        month += 1;
+        if (month > 12) { month = 1; year += 1; }
+      }
+    }
+    res.json({
+      student: { id: student.id, full_name: student.full_name, status: student.status, enrollment_type: student.enrollment_type ?? 'regular' },
+      payments,
+      paid_months: Array.from(paidMonths).sort(),
+      unpaid_months: unpaidMonths,
+      current_month: currentMonth,
+    });
+  });
+
   app.get('/api/finance/tuition-payments', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     if (!['finance', 'admin', 'owner'].includes(role)) {

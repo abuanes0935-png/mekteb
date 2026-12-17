@@ -278,6 +278,24 @@ function hashStudentLinkToken(rawToken: string): string {
 }
 
 const studentLinkAttempts = new Map<string, { count: number; resetAt: number }>();
+const studentPinAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkStudentPinRateLimit(key: string): boolean {
+  const now = Date.now();
+  if (studentPinAttempts.size > 2000) {
+    for (const [k, v] of studentPinAttempts.entries()) {
+      if (now > v.resetAt) studentPinAttempts.delete(k);
+    }
+  }
+  const entry = studentPinAttempts.get(key);
+  if (!entry || now > entry.resetAt) {
+    studentPinAttempts.set(key, { count: 1, resetAt: now + 15 * 60_000 });
+    return true;
+  }
+  if (entry.count >= 5) return false;
+  entry.count += 1;
+  return true;
+}
 
 function checkStudentLinkRateLimit(ipKey: string): boolean {
   const now = Date.now();
@@ -2264,6 +2282,36 @@ async function startServer() {
     });
   }
 
+  app.post('/api/auth/student-pin-login', (req, res) => {
+    const ip = (req.ip || req.socket?.remoteAddress || 'unknown').toString();
+    const studentId = typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const ipKey = `student-pin:ip:${ip}`;
+    const accountKey = `student-pin:account:${ip}:${studentId.toLowerCase() || 'unknown'}`;
+    if (!checkStudentPinRateLimit(ipKey) || !checkStudentPinRateLimit(accountKey)) {
+      res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(studentId) || !/^\\d{6}$/.test(pin)) {
+      res.status(401).json({ error: 'Invalid student ID or PIN' });
+      return;
+    }
+    const db = loadDb();
+    const account = db.accounts.find((a) => a.student_id === studentId && a.roles.includes('student'));
+    const pinCheck = account?.student_pin_hash ? verifyPassword(pin, account.student_pin_hash) : { ok: false, needsRehash: false };
+    if (!account || !account.is_active || !pinCheck.ok) {
+      res.status(401).json({ error: 'Invalid student ID or PIN' });
+      return;
+    }
+    studentPinAttempts.delete(accountKey);
+    studentPinAttempts.delete(ipKey);
+    const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
+    const assignedMeeting = ensureStudentAssignedAndCheckLink(db, account, localTime, localDate).assignment;
+    const token = registerSession(db, account, 'student');
+    saveDb();
+    res.json({ token, user: sanitizeAccount(account), assignedMeeting });
+  });
+
   app.post('/api/auth/login-link', (req, res) => {
     completePortalLinkLogin(req, res, false);
   });
@@ -3348,13 +3396,14 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const { full_name, email, phone, password, roles, student_id } = req.body as {
+    const { full_name, email, phone, password, roles, student_id, student_pin } = req.body as {
       full_name?: string;
       email?: string;
       phone?: string;
       password?: string;
       roles?: Role[];
       student_id?: string | null;
+      student_pin?: string;
     };
     if (!full_name?.trim() || !email?.trim() || !password || password.length < 8 || !roles?.length) {
       res.status(400).json({ error: 'Full name, email, 8+ char password, and at least one role are required' });
@@ -3374,6 +3423,10 @@ async function startServer() {
       res.status(400).json({ error: 'An account with this email already exists' });
       return;
     }
+    if (student_pin !== undefined && (!validRoles.includes('student') || !student_id || !/^\\d{6}$/.test(student_pin))) {
+      res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
+      return;
+    }
     const account: AccountRecord = {
       id: makeId('u'),
       email: cleanEmail,
@@ -3383,6 +3436,7 @@ async function startServer() {
       is_active: true,
       roles: validRoles,
       student_id: student_id || null,
+      student_pin_hash: student_pin ? hashPassword(student_pin) : null,
       created_at: new Date().toISOString(),
     };
     if (student_id) {
@@ -3420,7 +3474,7 @@ async function startServer() {
       res.status(404).json({ error: 'Account not found' });
       return;
     }
-    const { full_name, phone, is_active, roles, password, student_id } = req.body as Partial<AccountRecord>;
+    const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
     if (full_name !== undefined) acc.full_name = full_name.trim();
     if (phone !== undefined) acc.phone = phone.trim();
     if (is_active !== undefined) acc.is_active = Boolean(is_active);
@@ -3436,8 +3490,17 @@ async function startServer() {
       acc.password = hashPassword(password);
       acc.sessions_revoked_before = Date.now();
     }
+    if (student_pin !== undefined) {
+      if (!acc.roles.includes('student') || !acc.student_id || !/^\\d{6}$/.test(student_pin)) {
+        res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
+        return;
+      }
+      acc.student_pin_hash = hashPassword(student_pin);
+      acc.sessions_revoked_before = Date.now();
+    }
     if (student_id !== undefined) {
       acc.student_id = student_id || null;
+      if (!acc.student_id) acc.student_pin_hash = null;
       if (student_id) {
         const st = db.students.find((s) => s.id === student_id);
         if (st) st.user_id = acc.id;

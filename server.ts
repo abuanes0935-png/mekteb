@@ -5260,13 +5260,18 @@ async function startServer() {
     const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
       && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
-    const imageMatch = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    const imageMatch = image.match(/^data:image\\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
     const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
+    const imageFormatValid = !!(imageMatch && imageBytes && (
+      (imageMatch[1] === 'jpeg' && imageBytes.length >= 3 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8 && imageBytes[2] === 0xff)
+      || (imageMatch[1] === 'png' && imageBytes.length >= 8 && imageBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
+      || (imageMatch[1] === 'webp' && imageBytes.length >= 12 && imageBytes.toString('ascii', 0, 4) === 'RIFF' && imageBytes.toString('ascii', 8, 12) === 'WEBP')
+    ));
     if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000
       || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
       || !['telebirr', 'bank'].includes(String(method))
       || reference.length > 120 || !validDate
-      || !imageMatch || !imageBytes || imageBytes.length < 100 || imageBytes.length > 2 * 1024 * 1024) {
+      || !imageMatch || !imageBytes || !imageFormatValid || imageBytes.length < 100 || imageBytes.length > 2 * 1024 * 1024) {
       res.status(400).json({ error: 'Enter valid payment details and upload a JPG, PNG or WebP image up to 2 MB' });
       return;
     }

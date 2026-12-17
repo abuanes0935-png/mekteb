@@ -4991,6 +4991,68 @@ async function startServer() {
     });
   });
 
+  app.get('/api/finance/transactions', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const from = typeof req.query.from === 'string' ? req.query.from : '';
+    const to = typeof req.query.to === 'string' ? req.query.to : '';
+    const type = req.query.type === 'income' || req.query.type === 'expense' ? req.query.type : '';
+    const rows = db.financeTransactions
+      .filter((item) => (!from || item.occurred_at.slice(0, 10) >= from)
+        && (!to || item.occurred_at.slice(0, 10) <= to)
+        && (!type || item.type === type))
+      .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+    res.json({ transactions: rows });
+  });
+
+  app.post('/api/finance/transactions', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const body = req.body as Record<string, unknown>;
+    const type = body.type;
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    const description = typeof body.description === 'string' ? body.description.trim() : '';
+    const paymentMethod = body.payment_method;
+    const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+    const amount = Number(body.amount_etb);
+    const occurredAt = typeof body.occurred_at === 'string' ? body.occurred_at : '';
+    if ((type !== 'income' && type !== 'expense') || !category || category.length > 80
+      || !description || description.length > 500 || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
+      || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
+      || reference.length > 120 || !/^\\d{4}-\\d{2}-\\d{2}$/.test(occurredAt)
+      || Number.isNaN(Date.parse(occurredAt + 'T00:00:00Z'))) {
+      res.status(400).json({ error: 'Enter a valid type, category, amount, payment method, description and date' });
+      return;
+    }
+    if (reference && db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())) {
+      res.status(409).json({ error: 'This transaction reference already exists' });
+      return;
+    }
+    const transaction: FinanceTransaction = {
+      id: makeId('fin'),
+      type,
+      category,
+      amount_etb: Math.round(amount * 100) / 100,
+      description,
+      payment_method: paymentMethod as FinanceTransaction['payment_method'],
+      reference: reference || null,
+      occurred_at: new Date(occurredAt + 'T12:00:00.000Z').toISOString(),
+      created_by: req.authUser!.id,
+      created_at: new Date().toISOString(),
+    };
+    db.financeTransactions.unshift(transaction);
+    saveDb();
+    res.status(201).json({ transaction });
+  });
+
   app.get('/api/finance/overview', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     if (!perms.viewAllSalaries(role)) {

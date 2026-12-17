@@ -20,6 +20,7 @@ import type {
   E2eePublicKeyRecord,
   Exam,
   ExamResult,
+  FinanceTransaction,
   LearnerStudyEvent,
   LeaveReason,
   LeaveRequest,
@@ -63,6 +64,7 @@ export interface DatabaseState {
   submissions: Submission[];
   activityLogs: ActivityLog[];
   salaries: SalaryRecord[];
+  financeTransactions: FinanceTransaction[];
   payrollAdjustments: PayrollAdjustment[];
   payrollSettings: PayrollSettings;
   payrollRuns: PayrollRun[];
@@ -1280,6 +1282,7 @@ function createSeedState(): DatabaseState {
     submissions,
     activityLogs,
     salaries,
+    financeTransactions: [],
     payrollAdjustments,
     payrollSettings,
     payrollRuns,
@@ -1503,6 +1506,7 @@ let stateCache: DatabaseState | null = null;
 
 function ensureStudyCollections(db: DatabaseState): void {
   const seed = createSeedState();
+  if (!Array.isArray(db.financeTransactions)) db.financeTransactions = [];
   if (!db.studyProgressByUser) db.studyProgressByUser = seed.studyProgressByUser;
   if (!db.studyContentReviews) db.studyContentReviews = seed.studyContentReviews;
   if (!db.studyReviewNotes) db.studyReviewNotes = seed.studyReviewNotes;

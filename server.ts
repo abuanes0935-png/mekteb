@@ -5920,7 +5920,7 @@ async function startServer() {
       if (approvedWithoutReceipt.length > 0) {
         const sequenceByYear = new Map<number, number>();
         for (const payment of db.studyExamPayments) {
-          const match = payment.receipt_no?.match(/^ALF-EXAM-(\\d{4})-(\\d{6})$/);
+          const match = payment.receipt_no?.match(/^ALF-EXAM-(\d{4})-(\d{6})$/);
           if (match) {
             const year = Number(match[1]);
             const sequence = Number(match[2]);

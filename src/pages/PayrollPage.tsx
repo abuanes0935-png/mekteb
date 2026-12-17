@@ -67,6 +67,10 @@ interface TuitionArrears {
   unpaid_month_count: number;
 }
 
+interface TuitionProofItem { id: string; student_id: string; student_name: string; student_phone: string; amount_etb: number; covered_month: string; payment_method: 'telebirr' | 'bank'; reference: string | null; paid_at: string; image_data_url: string; status: 'pending' | 'approved' | 'rejected'; review_note: string | null; created_at: string; }
+
+interface TuitionProofsPayload { proofs: TuitionProofItem[]; }
+
 interface TuitionPaymentsPayload {
   payments: StudentTuitionPayment[];
   arrears: TuitionArrears[];
@@ -116,6 +120,7 @@ export function PayrollPage() {
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
   const [tuitionPayments, setTuitionPayments] = useState<StudentTuitionPayment[]>([]);
+  const [tuitionProofs, setTuitionProofs] = useState<TuitionProofItem[]>([]);
   const [tuitionArrears, setTuitionArrears] = useState<TuitionArrears[]>([]);
   const [tuitionPaymentForm, setTuitionPaymentForm] = useState({
     student_id: '',
@@ -184,7 +189,7 @@ export function PayrollPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, overviewRes, transactionsRes, tuitionPaymentsRes] = await Promise.all([
+      const [res, overviewRes, transactionsRes, tuitionPaymentsRes, tuitionProofsRes] = await Promise.all([
         apiFetch<PayrollPayload>('/api/payroll', { role: activeRole }),
         canViewAll
           ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).catch(() => null)
@@ -195,11 +200,15 @@ export function PayrollPage() {
         canViewAll
           ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).catch(() => ({ payments: [] }))
           : Promise.resolve({ payments: [] }),
+        canViewAll
+          ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).catch(() => ({ proofs: [] }))
+          : Promise.resolve({ proofs: [] }),
       ]);
       setData(res);
       setOverview(overviewRes);
       setTransactions(transactionsRes.transactions ?? []);
       setTuitionPayments(tuitionPaymentsRes.payments ?? []);
+      setTuitionProofs(tuitionProofsRes.proofs ?? []);
       setTuitionArrears(tuitionPaymentsRes.arrears ?? []);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
@@ -275,6 +284,24 @@ export function PayrollPage() {
       <div class="receipt">${escapeHtml(payment.receipt_no)}</div><table>${rows.map(([label, value]) => `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td></tr>`).join('')}</table>
       <footer>Al-Falah Academy · ${escapeHtml(t('printReceipt'))}</footer></main><script>window.onload=()=>window.print()</script></body></html>`);
     popup.document.close();
+  }
+
+  async function handleReviewTuitionProof(proofId: string, decision: 'approve' | 'reject') {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/finance/tuition-proofs/${proofId}/review`, {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({ decision }),
+      });
+      toast.success(decision === 'approve' ? 'Payment proof approved' : 'Payment proof rejected');
+      await load();
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleSaveTuitionPayment(e: React.FormEvent) {
@@ -951,6 +978,24 @@ export function PayrollPage() {
                     </Button>
                   </div>
                 </form>
+              </Card>
+              <Card>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="font-semibold text-foreground">Student payment receipt review</h2>
+                  <span className="text-xs text-muted-foreground">{tuitionProofs.filter((proof) => proof.status === 'pending').length} pending</span>
+                </div>
+                {tuitionProofs.filter((proof) => proof.status === 'pending').length === 0 ? <EmptyState message="No payment receipts waiting for review." /> : (
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {tuitionProofs.filter((proof) => proof.status === 'pending').map((proof) => (
+                      <div key={proof.id} className="rounded-xl border border-border p-3">
+                        <div className="mb-2 flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold">{proof.student_name}</p><p className="text-xs text-muted-foreground">{proof.student_phone}</p></div><span className="rounded-full bg-amber-500/10 px-2 py-1 text-xs font-semibold text-amber-700">Pending</span></div>
+                        <div className="mb-3 grid grid-cols-2 gap-2 text-xs"><p>Month: <strong>{proof.covered_month}</strong></p><p>Amount: <strong>{proof.amount_etb.toLocaleString()} ETB</strong></p><p>Method: {proof.payment_method}</p><p>Reference: {proof.reference || '—'}</p><p className="col-span-2">Paid: {formatDate(proof.paid_at)}</p></div>
+                        <a href={proof.image_data_url} target="_blank" rel="noreferrer" className="block"><img src={proof.image_data_url} alt="Student payment receipt" className="max-h-72 w-full rounded-lg border border-border object-contain bg-muted" /></a>
+                        <div className="mt-3 flex flex-wrap justify-end gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => handleReviewTuitionProof(proof.id, 'reject')}>Reject</Button><Button size="sm" disabled={busy} onClick={() => handleReviewTuitionProof(proof.id, 'approve')}><Check className="size-3.5" />Approve & issue receipt</Button></div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </Card>
               <Card>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

@@ -2287,7 +2287,7 @@ async function startServer() {
     const studentId = typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
     const ipKey = `student-pin:ip:${ip}`;
-    const accountKey = `student-pin:account:${ip}:${studentId.toLowerCase() || 'unknown'}`;
+    const accountKey = `student-pin:account:${studentId.toLowerCase() || 'unknown'}`;
     if (!checkStudentPinRateLimit(ipKey) || !checkStudentPinRateLimit(accountKey)) {
       res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
       return;
@@ -3423,8 +3423,12 @@ async function startServer() {
       res.status(400).json({ error: 'An account with this email already exists' });
       return;
     }
-    if (student_pin !== undefined && (!validRoles.includes('student') || !student_id || !/^\d{6}$/.test(student_pin))) {
-      res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
+    if (student_pin !== undefined && (!validRoles.includes('student') || !student_id || !db.students.some((st) => st.id === student_id) || !/^\d{6}$/.test(student_pin))) {
+      res.status(400).json({ error: 'A six-digit PIN requires a valid linked student record' });
+      return;
+    }
+    if (student_id && db.accounts.some((a) => a.student_id === student_id && a.roles.includes('student'))) {
+      res.status(400).json({ error: 'This student record already has a login account' });
       return;
     }
     const account: AccountRecord = {
@@ -3490,6 +3494,18 @@ async function startServer() {
       acc.password = hashPassword(password);
       acc.sessions_revoked_before = Date.now();
     }
+    if (student_id !== undefined) {
+      if (student_id && db.accounts.some((a) => a.id !== acc.id && a.student_id === student_id && a.roles.includes('student'))) {
+        res.status(400).json({ error: 'This student record already has a login account' });
+        return;
+      }
+      acc.student_id = student_id || null;
+      if (!acc.student_id) acc.student_pin_hash = null;
+      if (student_id) {
+        const st = db.students.find((s) => s.id === student_id);
+        if (st) st.user_id = acc.id;
+      }
+    }
     if (student_pin !== undefined) {
       if (!acc.roles.includes('student') || !acc.student_id || !/^\d{6}$/.test(student_pin)) {
         res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
@@ -3497,14 +3513,6 @@ async function startServer() {
       }
       acc.student_pin_hash = hashPassword(student_pin);
       acc.sessions_revoked_before = Date.now();
-    }
-    if (student_id !== undefined) {
-      acc.student_id = student_id || null;
-      if (!acc.student_id) acc.student_pin_hash = null;
-      if (student_id) {
-        const st = db.students.find((s) => s.id === student_id);
-        if (st) st.user_id = acc.id;
-      }
     }
     if (acc.is_active === false) {
       revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });

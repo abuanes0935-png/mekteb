@@ -2292,7 +2292,7 @@ async function startServer() {
       res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
       return;
     }
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(studentId) || !/^\\d{6}$/.test(pin)) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(studentId) || !/^\d{6}$/.test(pin)) {
       res.status(401).json({ error: 'Invalid student ID or PIN' });
       return;
     }
@@ -3423,7 +3423,7 @@ async function startServer() {
       res.status(400).json({ error: 'An account with this email already exists' });
       return;
     }
-    if (student_pin !== undefined && (!validRoles.includes('student') || !student_id || !/^\\d{6}$/.test(student_pin))) {
+    if (student_pin !== undefined && (!validRoles.includes('student') || !student_id || !/^\d{6}$/.test(student_pin))) {
       res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
       return;
     }
@@ -3491,7 +3491,7 @@ async function startServer() {
       acc.sessions_revoked_before = Date.now();
     }
     if (student_pin !== undefined) {
-      if (!acc.roles.includes('student') || !acc.student_id || !/^\\d{6}$/.test(student_pin)) {
+      if (!acc.roles.includes('student') || !acc.student_id || !/^\d{6}$/.test(student_pin)) {
         res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
         return;
       }

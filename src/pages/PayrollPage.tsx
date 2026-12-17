@@ -951,7 +951,7 @@ export function PayrollPage() {
                       <thead><tr className="border-b border-border text-xs text-muted-foreground">
                         <th className="px-2 py-2">{t('transactionDate')}</th><th className="px-2 py-2">{t('student')}</th>
                         <th className="px-2 py-2">{t('coveredMonth')}</th><th className="px-2 py-2">{t('paymentMethod')}</th>
-                        <th className="px-2 py-2">{t('receiptNumber')}</th><th className="px-2 py-2 text-right">{t('amountEtb')}</th>
+                        <th className="px-2 py-2">{t('receiptNumber')}</th><th className="px-2 py-2 text-right">{t('amountEtb')}</th><th className="px-2 py-2">{t('actions')}</th>
                       </tr></thead>
                       <tbody>{tuitionPayments.map((payment) => (
                         <tr key={payment.id} className="border-b border-border/70 last:border-0">

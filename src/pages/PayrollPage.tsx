@@ -241,9 +241,10 @@ export function PayrollPage() {
       toast.error(t('popupBlocked'));
       return;
     }
-    const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({
+    const htmlEntities: Record<string, string> = {
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    })[char] ?? char);
+    };
+    const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => htmlEntities[char] ?? char);
     const rows = [
       [t('student'), payment.student_name],
       [t('phone'), payment.student_phone],

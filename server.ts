@@ -111,6 +111,7 @@ import type {
   E2eeEnvelope,
   E2eePublicKeyRecord,
   Exam,
+  FinanceTransaction,
   LearnerStudyEvent,
   LeaveReason,
   PayrollAdjustment,

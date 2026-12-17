@@ -5088,7 +5088,7 @@ async function startServer() {
     const paymentMethod = body.payment_method;
     const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
     const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
-    const validDate = /^\d{4}-\\d{2}-\\d{2}$/.test(paidAt)
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
       && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
     if (!student || student.status !== 'approved' || student.enrollment_type === 'trial'

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Banknote, Bell, Clock, ExternalLink, FileText, GraduationCap, Mail, Phone, Radio, UserCheck, Users, Video, Wallet } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PublicLivePlayer } from '../components/PublicLivePlayer.tsx';
@@ -149,7 +149,7 @@ export function DashboardPage() {
     void loadMonitoring();
   }, [role, data, loadMonitoring]);
 
-  async function submitTuitionProof(event: React.FormEvent<HTMLFormElement>) {
+  async function submitTuitionProof(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!tuitionProofFile) {
       setTuitionProofMessage(lang === 'en' ? 'Please select your receipt image.' : 'እባክዎ የደረሰኝ ፎቶ ይምረጡ።');

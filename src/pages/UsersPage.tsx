@@ -533,7 +533,7 @@ export function UsersPage() {
           )}
 
           {form.roles.includes('student') && (
-            <Field label={t('studentRecordOptional')}>
+            <Field label="Student record (required for Student ID/PIN login)">
               <Select
                 value={form.student_id}
                 onChange={(e) => setForm({ ...form, student_id: e.target.value })}

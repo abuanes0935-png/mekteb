@@ -5029,7 +5029,7 @@ async function startServer() {
     if ((type !== 'income' && type !== 'expense') || !category || category.length > 80
       || !description || description.length > 500 || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
       || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
-      || reference.length > 120 || !/^\\d{4}-\\d{2}-\\d{2}$/.test(occurredAt)
+      || reference.length > 120 || !/^\d{4}-\\d{2}-\\d{2}$/.test(occurredAt)
       || Number.isNaN(Date.parse(occurredAt + 'T00:00:00Z'))) {
       res.status(400).json({ error: 'Enter a valid type, category, amount, payment method, description and date' });
       return;
@@ -5088,12 +5088,12 @@ async function startServer() {
     const paymentMethod = body.payment_method;
     const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
     const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
-    const validDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(paidAt)
+    const validDate = /^\d{4}-\\d{2}-\\d{2}$/.test(paidAt)
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
       && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
     if (!student || student.status !== 'approved' || student.enrollment_type === 'trial'
       || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
-      || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
+      || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
       || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
       || reference.length > 120 || !validDate) {
       res.status(400).json({ error: 'Select an approved regular student and enter a valid amount, month, payment method and date' });

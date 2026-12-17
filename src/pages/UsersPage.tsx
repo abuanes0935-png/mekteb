@@ -146,6 +146,14 @@ export function UsersPage() {
       toast.error('Choose a student record and enter a 6-digit PIN.');
       return;
     }
+    if (form.roles.includes('student') && editing && form.student_id !== (editing.student_id ?? '') && form.student_id && !/^\d{6}$/.test(form.student_pin)) {
+      toast.error('Enter a new 6-digit PIN when changing the linked student record.');
+      return;
+    }
+    if (form.roles.includes('student') && form.student_pin && !form.student_id) {
+      toast.error('Choose a linked student record before setting a PIN.');
+      return;
+    }
     setBusy(true);
     try {
       if (editing) {

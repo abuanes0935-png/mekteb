@@ -6080,8 +6080,18 @@ async function startServer() {
       transaction_ref?: string;
       amount?: number;
     };
-    if (!full_name?.trim() || !phone?.trim() || !transaction_ref?.trim()) {
-      res.status(400).json({ error: 'Full name, phone, and transaction reference are required' });
+    const cleanTransactionRef = transaction_ref?.trim() ?? '';
+    const expectedAmount = Number(db.studyExamSettings.price);
+    if (!full_name?.trim() || !phone?.trim() || cleanTransactionRef.length < 2 || cleanTransactionRef.length > 120) {
+      res.status(400).json({ error: 'Full name, phone, and a valid transaction reference are required' });
+      return;
+    }
+    if (!Number.isFinite(expectedAmount) || expectedAmount < 0) {
+      res.status(503).json({ error: 'Payment amount is not configured correctly' });
+      return;
+    }
+    if (db.studyExamPayments.some((p) => p.transaction_ref.trim().toLowerCase() === cleanTransactionRef.toLowerCase())) {
+      res.status(409).json({ error: 'This transaction reference has already been submitted' });
       return;
     }
     const payment: StudyExamPayment = {
@@ -6089,8 +6099,9 @@ async function startServer() {
       user_id: user.id,
       full_name: full_name.trim(),
       phone: phone.trim(),
-      transaction_ref: transaction_ref.trim(),
-      amount: amount !== undefined && !Number.isNaN(Number(amount)) ? Number(amount) : db.studyExamSettings.price,
+      transaction_ref: cleanTransactionRef,
+      // Never trust an amount supplied by the browser; use the server-managed fee.
+      amount: expectedAmount,
       status: 'pending',
       reviewer_note: null,
       reviewed_by: null,
@@ -6140,6 +6151,14 @@ async function startServer() {
     const { status, reviewer_note } = req.body as { status?: 'approved' | 'rejected'; reviewer_note?: string };
     if (status !== 'approved' && status !== 'rejected') {
       res.status(400).json({ error: 'Invalid status' });
+      return;
+    }
+    if (payment.status !== 'pending') {
+      res.status(409).json({ error: 'Only pending payments can be reviewed' });
+      return;
+    }
+    if (reviewer_note !== undefined && (typeof reviewer_note !== 'string' || reviewer_note.length > 400)) {
+      res.status(400).json({ error: 'Reviewer note must be 400 characters or fewer' });
       return;
     }
     payment.status = status;

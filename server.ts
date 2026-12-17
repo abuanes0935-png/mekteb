@@ -5093,7 +5093,7 @@ async function startServer() {
         && (!studentId || student.id === studentId))
       .map((student) => {
         const startValue = student.start_date || student.created_at;
-        const startMonth = typeof startValue === 'string' && /^\\d{4}-\\d{2}/.test(startValue)
+        const startMonth = typeof startValue === 'string' && /^\d{4}-\d{2}/.test(startValue)
           ? startValue.slice(0, 7)
           : currentMonth;
         const paidMonths = new Set(db.studentTuitionPayments

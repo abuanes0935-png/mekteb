@@ -1720,6 +1720,7 @@ const DICT: Record<string, [string, string]> = {
   monthlyBasePayroll: ['Monthly base payroll', 'ወርሃዊ መሰረታዊ ደመወዝ'],
   tuitionLedgerTab: ['Tuition & Revenue', 'የተማሪ ክፍያና ገቢ'],
   financeManagement: ['Finance Management', 'የፋይናንስ አስተዳደር'],
+  financePayroll: ['Finance & Payroll', 'ፋይናንስና ደመወዝ'],
   financeManagementSub: ['Record income and expenses, review payments, and monitor cash flow.', 'ገቢና ወጪን ይመዝግቡ፣ ክፍያዎችን ይመርምሩ እና የገንዘብ ፍሰትን ይቆጣጠሩ።'],
   financeTransactionsTab: ['Income & Expenses', 'ገቢና ወጪ'],
   addFinanceTransaction: ['Record a transaction', 'አዲስ ገቢ/ወጪ መዝግብ'],

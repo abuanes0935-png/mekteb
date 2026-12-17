@@ -235,6 +235,35 @@ export function PayrollPage() {
     URL.revokeObjectURL(url);
   }
 
+  function handlePrintTuitionReceipt(payment: StudentTuitionPayment) {
+    const popup = window.open('', '_blank', 'width=720,height=760');
+    if (!popup) {
+      toast.error(t('popupBlocked'));
+      return;
+    }
+    const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[char] ?? char);
+    const rows = [
+      [t('student'), payment.student_name],
+      [t('phone'), payment.student_phone],
+      [t('coveredMonth'), payment.covered_month],
+      [t('transactionDate'), formatDate(payment.paid_at)],
+      [t('paymentMethod'), payment.payment_method],
+      [t('transactionReference'), payment.reference || '—'],
+      [t('amountEtb'), `${payment.amount_etb.toLocaleString()} ${t('birr')}`],
+    ];
+    popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(payment.receipt_no)}</title><style>
+      body{font-family:Arial,sans-serif;padding:36px;color:#172033}main{max-width:620px;margin:auto;border:1px solid #ddd;padding:28px}
+      h1{text-align:center;margin:0 0 6px}p{text-align:center;color:#555;margin:0 0 24px}.receipt{font-size:20px;font-weight:bold;text-align:center;margin:20px}
+      table{width:100%;border-collapse:collapse}td{padding:11px 8px;border-bottom:1px solid #eee}td:first-child{color:#555;width:42%}
+      footer{margin-top:28px;text-align:center;color:#666;font-size:12px}
+    </style></head><body><main><h1>Al-Falah Academy</h1><p>${escapeHtml(t('tuitionPaymentHistory'))}</p>
+      <div class="receipt">${escapeHtml(payment.receipt_no)}</div><table>${rows.map(([label, value]) => `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td></tr>`).join('')}</table>
+      <footer>Al-Falah Academy · ${escapeHtml(t('printReceipt'))}</footer></main><script>window.onload=()=>window.print()</script></body></html>`);
+    popup.document.close();
+  }
+
   async function handleSaveTuitionPayment(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -696,7 +725,7 @@ export function PayrollPage() {
                         <th className="px-2 py-2">{t('description')}</th>
                         <th className="px-2 py-2">{t('paymentMethod')}</th>
                         <th className="px-2 py-2">{t('transactionReference')}</th>
-                        <th className="px-2 py-2 text-right">{t('amountEtb')}</th>
+                        <th className="px-2 py-2 text-right">{t('amountEtb')}</th><th className="px-2 py-2">{t('actions')}</th>
                       </tr></thead>
                       <tbody>
                         {transactions.map((item) => (
@@ -930,6 +959,7 @@ export function PayrollPage() {
                           <td className="px-2 py-3">{payment.covered_month}</td><td className="px-2 py-3">{payment.payment_method}</td>
                           <td className="px-2 py-3 font-mono text-xs">{payment.receipt_no}</td>
                           <td className="px-2 py-3 text-right font-mono font-semibold">{payment.amount_etb.toLocaleString()} {t('birr')}</td>
+                          <td className="px-2 py-3"><Button size="sm" variant="outline" onClick={() => handlePrintTuitionReceipt(payment)}><Printer className="size-3.5" />{t('printReceipt')}</Button></td>
                         </tr>
                       ))}</tbody>
                     </table>

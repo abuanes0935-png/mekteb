@@ -3487,7 +3487,7 @@ async function startServer() {
       res.status(400).json({ error: 'This student record is already linked to another account' });
       return;
     }
-    if (student_id !== undefined && student_id !== acc.student_id && student_id && acc.roles.includes('student') && student_pin === undefined) {
+    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || roles?.includes('student')) && student_pin === undefined) {
       res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
       return;
     }

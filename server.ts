@@ -2303,8 +2303,9 @@ async function startServer() {
       res.status(401).json({ error: 'Invalid student ID or PIN' });
       return;
     }
+    // Clear only this account's failed attempts. Keep the IP window so a successful
+    // login to one account cannot reset the shared IP throttle for other student IDs.
     studentPinAttempts.delete(accountKey);
-    studentPinAttempts.delete(ipKey);
     const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
     const assignedMeeting = ensureStudentAssignedAndCheckLink(db, account, localTime, localDate).assignment;
     const token = registerSession(db, account, 'student');

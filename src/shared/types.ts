@@ -50,6 +50,7 @@ export interface AccountRecord {
   is_active: boolean;
   roles: Role[];
   student_id?: string | null;
+  student_pin_hash?: string | null;
   sessions_revoked_before?: number;
   created_at: string;
 }

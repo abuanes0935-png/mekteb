@@ -1735,7 +1735,7 @@ const DICT: Record<string, [string, string]> = {
   bankTransfer: ['Bank', 'ባንክ'],
   transactionDate: ['Date', 'ቀን'],
   transactionReference: ['Reference / receipt no.', 'የማጣቀሻ / ደረሰኝ ቁጥር'],
-  description: ['Description', 'ማብራሪያ'],
+  other: ['Other', 'ሌላ'],
   saveTransaction: ['Save transaction', 'መዝግብ'],
   totalIncome: ['Total recorded income', 'ጠቅላላ የተመዘገበ ገቢ'],
   totalExpenses: ['Total recorded expenses', 'ጠቅላላ የተመዘገበ ወጪ'],

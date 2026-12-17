@@ -3479,6 +3479,14 @@ async function startServer() {
       return;
     }
     const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
+    if (student_id && !db.students.some((st) => st.id === student_id)) {
+      res.status(400).json({ error: 'Linked student record not found' });
+      return;
+    }
+    if (student_id && db.students.some((st) => st.id === student_id && st.user_id && st.user_id !== acc.id)) {
+      res.status(400).json({ error: 'This student record is already linked to another account' });
+      return;
+    }
     if (student_id !== undefined && student_id !== acc.student_id && student_id && acc.roles.includes('student') && student_pin === undefined) {
       res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
       return;
@@ -3499,6 +3507,10 @@ async function startServer() {
       acc.sessions_revoked_before = Date.now();
     }
     if (student_id !== undefined) {
+      if (acc.student_id && acc.student_id !== student_id) {
+        const previousStudent = db.students.find((st) => st.id === acc.student_id);
+        if (previousStudent?.user_id === acc.id) previousStudent.user_id = null;
+      }
       if (student_id && db.accounts.some((a) => a.id !== acc.id && a.student_id === student_id && a.roles.includes('student'))) {
         res.status(400).json({ error: 'This student record already has a login account' });
         return;

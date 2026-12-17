@@ -111,6 +111,12 @@ const STATUS_STYLE: Record<string, string> = {
   excused: 'bg-muted text-foreground border-border',
   absent: 'bg-rose-50 text-rose-800 border-rose-300',
   notCheckedIn: 'bg-muted text-muted-foreground border-border',
+  attPresent: 'bg-emerald-50 text-emerald-800 border-emerald-300',
+  attAbsent: 'bg-rose-50 text-rose-800 border-rose-300',
+  attLate: 'bg-amber-50 text-amber-800 border-amber-300',
+  attMakeup: 'bg-sky-50 text-sky-800 border-sky-300',
+  attUnmarked: 'bg-muted text-muted-foreground border-border',
+  makeup: 'bg-sky-50 text-sky-800 border-sky-300',
 };
 
 export function StatusTag({
@@ -144,12 +150,12 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div className="mb-5 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold text-foreground md:text-3xl [text-wrap:balance]">
+        <h1 className="text-xl font-semibold text-foreground sm:text-2xl md:text-3xl [text-wrap:balance]">
           {title}
         </h1>
-        {sub && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{sub}</p>}
+        {sub && <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">{sub}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -164,7 +170,7 @@ export function Card({
   className?: string;
 }) {
   return (
-    <div className={cn('rounded-2xl border border-border bg-card p-5 shadow-soft transition-colors', className)}>
+    <div className={cn('rounded-2xl border border-border bg-card p-4 shadow-soft transition-colors sm:p-5', className)}>
       {children}
     </div>
   );
@@ -303,8 +309,8 @@ export function Button({
     danger: 'bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-sm',
   };
   const sizes = {
-    sm: 'min-h-[40px] px-3 text-xs sm:h-9',
-    md: 'min-h-[44px] px-4 text-sm sm:h-10',
+    sm: 'min-h-[44px] px-3 text-xs sm:min-h-0 sm:h-9',
+    md: 'min-h-[44px] px-4 text-sm sm:min-h-0 sm:h-10',
   };
   return (
     <button
@@ -334,11 +340,13 @@ export function DataTable<T>({
   cols,
   total,
   searchable = true,
+  mobileRender,
 }: {
   rows: T[];
   cols: TableCol<T>[];
   total?: boolean;
   searchable?: boolean;
+  mobileRender?: (row: T, idx: number) => React.ReactNode;
 }) {
   const { t } = useI18n();
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
@@ -372,84 +380,159 @@ export function DataTable<T>({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('filter')}
-          className="max-w-xs"
+          className="w-full sm:max-w-xs"
         />
       )}
       {filtered.length === 0 ? (
         <EmptyState />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border bg-card">
-          <table className="w-full caption-bottom text-sm">
-            <thead>
-              <tr className="border-b border-border bg-muted/60">
-                {cols.map((col) => (
-                  <th
-                    key={col.key}
-                    className={cn(
-                      'h-10 px-3 text-left align-middle text-xs font-semibold text-muted-foreground',
-                      col.numeric && 'text-right'
-                    )}
-                  >
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 whitespace-nowrap font-semibold hover:text-foreground"
-                      onClick={() =>
-                        setSort((prev) => ({
-                          key: col.key,
-                          dir: prev?.key === col.key && prev.dir === 1 ? -1 : 1,
-                        }))
-                      }
-                    >
-                      {col.label}
-                      <ArrowUpDown className="size-3 opacity-50" />
-                    </button>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="[&_tr:last-child]:border-0">
-              {filtered.map((row, idx) => (
-                <tr
+        <>
+          <div className="space-y-2.5 md:hidden">
+            {filtered.map((row, idx) =>
+              mobileRender ? (
+                <React.Fragment key={idx}>{mobileRender(row, idx)}</React.Fragment>
+              ) : (
+                <div
                   key={idx}
-                  className="border-b border-border transition-colors hover:bg-muted/40"
+                  className="rounded-xl border border-border bg-card p-3.5 shadow-soft"
                 >
-                  {cols.map((col) => (
-                    <td
-                      key={col.key}
-                      className={cn(
-                        'px-3 py-2.5 align-middle',
-                        col.numeric && 'text-right font-mono tabular-nums'
+                  {cols[0] && (
+                    <div className="flex items-start justify-between gap-2 border-b border-border/70 pb-2">
+                      <div className="min-w-0 flex-1 text-sm font-semibold text-foreground">
+                        {cols[0].render ? cols[0].render(row) : cols[0].value(row)}
+                      </div>
+                      {cols[cols.length - 1] && cols.length > 1 && cols[cols.length - 1].key === 'status' && (
+                        <div className="shrink-0">
+                          {cols[cols.length - 1].render
+                            ? cols[cols.length - 1].render!(row)
+                            : cols[cols.length - 1].value(row)}
+                        </div>
                       )}
-                    >
-                      {col.render ? col.render(row) : col.value(row)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-              {total && (
-                <tr className="bg-muted/40 font-semibold">
-                  {cols.map((col, idx) => (
-                    <td
-                      key={col.key}
-                      className={cn(
-                        'px-3 py-2.5 align-middle',
-                        col.numeric && 'text-right font-mono tabular-nums'
-                      )}
-                    >
-                      {idx === 0
-                        ? t('total')
-                        : col.numeric
-                        ? filtered
+                    </div>
+                  )}
+                  <dl className="mt-2 space-y-1.5 text-sm">
+                    {cols.slice(1).map((col) => {
+                      if (cols.length > 1 && cols[cols.length - 1].key === 'status' && col.key === 'status') {
+                        return null;
+                      }
+                      const rendered = col.render ? col.render(row) : col.value(row);
+                      if (rendered === '' || rendered === null || rendered === undefined || rendered === '—') {
+                        return null;
+                      }
+                      return (
+                        <div key={col.key} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                          <dt className="text-xs font-medium text-muted-foreground">{col.label}</dt>
+                          <dd
+                            className={cn(
+                              'text-right text-sm text-foreground',
+                              col.numeric && 'font-mono tabular-nums font-semibold'
+                            )}
+                          >
+                            {rendered}
+                          </dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                </div>
+              )
+            )}
+            {total && (
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {t('total')}
+                </p>
+                <div className="mt-1.5 space-y-1">
+                  {cols
+                    .filter((c) => c.numeric)
+                    .map((col) => (
+                      <div key={col.key} className="flex items-center justify-between text-sm font-semibold">
+                        <span>{col.label}</span>
+                        <span className="font-mono tabular-nums">
+                          {filtered
                             .reduce((sum, r) => sum + Number(col.value(r) || 0), 0)
-                            .toLocaleString()
-                        : ''}
-                    </td>
+                            .toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto rounded-lg border border-border bg-card md:block">
+            <table className="w-full caption-bottom text-sm">
+              <thead>
+                <tr className="border-b border-border bg-muted/60">
+                  {cols.map((col) => (
+                    <th
+                      key={col.key}
+                      className={cn(
+                        'h-10 px-3 text-left align-middle text-xs font-semibold text-muted-foreground',
+                        col.numeric && 'text-right'
+                      )}
+                    >
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 whitespace-nowrap font-semibold hover:text-foreground"
+                        onClick={() =>
+                          setSort((prev) => ({
+                            key: col.key,
+                            dir: prev?.key === col.key && prev.dir === 1 ? -1 : 1,
+                          }))
+                        }
+                      >
+                        {col.label}
+                        <ArrowUpDown className="size-3 opacity-50" />
+                      </button>
+                    </th>
                   ))}
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="[&_tr:last-child]:border-0">
+                {filtered.map((row, idx) => (
+                  <tr
+                    key={idx}
+                    className="border-b border-border transition-colors hover:bg-muted/40"
+                  >
+                    {cols.map((col) => (
+                      <td
+                        key={col.key}
+                        className={cn(
+                          'px-3 py-2.5 align-middle',
+                          col.numeric && 'text-right font-mono tabular-nums'
+                        )}
+                      >
+                        {col.render ? col.render(row) : col.value(row)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+                {total && (
+                  <tr className="bg-muted/40 font-semibold">
+                    {cols.map((col, idx) => (
+                      <td
+                        key={col.key}
+                        className={cn(
+                          'px-3 py-2.5 align-middle',
+                          col.numeric && 'text-right font-mono tabular-nums'
+                        )}
+                      >
+                        {idx === 0
+                          ? t('total')
+                          : col.numeric
+                          ? filtered
+                              .reduce((sum, r) => sum + Number(col.value(r) || 0), 0)
+                              .toLocaleString()
+                          : ''}
+                      </td>
+                    ))}
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );

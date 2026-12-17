@@ -76,7 +76,7 @@ export const ROLE_TABS: Record<Role, NavTab[]> = {
     'payroll',
     'notifications',
   ],
-  finance: ['dashboard', 'liveStream', 'submissions', 'attendance', 'payroll', 'students', 'meetings', 'studyAdmin', 'adhkarStudy', 'notifications'],
+  finance: ['dashboard', 'liveStream', 'submissions', 'attendance', 'payroll', 'students', 'reports', 'meetings', 'studyAdmin', 'adhkarStudy', 'notifications'],
   supervisor: [
     'dashboard',
     'liveStream',
@@ -99,7 +99,7 @@ export const ROLE_TABS: Record<Role, NavTab[]> = {
   operator: ['dashboard', 'liveStream', 'websiteCms', 'submissions', 'attendance', 'activity', 'students', 'meetings', 'workspaceHub', 'adhkarStudy', 'payroll', 'notifications'],
   media_officer: ['dashboard', 'liveStream', 'websiteCms', 'submissions', 'attendance', 'activity', 'students', 'payroll', 'quranStudy', 'nooraniyaStudy', 'adhkarStudy', 'notifications'],
   qa: ['dashboard', 'liveStream', 'submissions', 'attendance', 'students', 'courses', 'exams', 'studyAdmin', 'adhkarStudy', 'payroll', 'notifications'],
-  ustaz: ['dashboard', 'liveStream', 'submissions', 'attendance', 'students', 'meetings', 'workspaceHub', 'exams', 'studyLibrary', 'studyAdmin', 'quranStudy', 'nooraniyaStudy', 'adhkarStudy', 'notifications'],
+  ustaz: ['dashboard', 'liveStream', 'submissions', 'attendance', 'students', 'meetings', 'workspaceHub', 'payroll', 'exams', 'studyLibrary', 'studyAdmin', 'quranStudy', 'nooraniyaStudy', 'adhkarStudy', 'notifications'],
   student: [
     'dashboard',
     'liveStream',
@@ -133,7 +133,7 @@ export const perms = {
   approvePayroll: allow('owner'),
   markPayrollPaid: allow('finance'),
   viewAllSalaries: allow('owner', 'admin', 'finance'),
-  viewOwnSalary: allow('admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa'),
+  viewOwnSalary: allow('admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'),
   registerStudents: allow('owner', 'admin', 'finance'),
   addStudentLead: allow('owner', 'admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'),
   approveStudentRegistration: allow('finance', 'owner'),

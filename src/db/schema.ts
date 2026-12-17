@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -51,6 +51,92 @@ export const savedContacts = pgTable('saved_contacts', {
   organization: text('organization').default('').notNull(),
   notes: text('notes').default('').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const financeSalaries = pgTable('finance_salaries', {
+  id: serial('id').primaryKey(),
+  externalId: text('external_id').notNull().unique(),
+  userId: text('user_id').notNull(),
+  monthlySalary: integer('monthly_salary').notNull(),
+  effectiveFrom: text('effective_from').notNull(),
+  setBy: text('set_by').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const financeAdjustments = pgTable('finance_adjustments', {
+  id: serial('id').primaryKey(),
+  externalId: text('external_id').notNull().unique(),
+  userId: text('user_id').notNull(),
+  month: text('month').notNull(),
+  type: text('type').notNull(),
+  source: text('source').notNull(),
+  amount: integer('amount').notNull(),
+  reason: text('reason').notNull(),
+  studentId: text('student_id'),
+  waived: boolean('waived').default(false).notNull(),
+  waiveReason: text('waive_reason'),
+  waivedBy: text('waived_by'),
+  waivedAt: text('waived_at'),
+  createdBy: text('created_by').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const financePayrollRuns = pgTable('finance_payroll_runs', {
+  id: serial('id').primaryKey(),
+  externalId: text('external_id').notNull().unique(),
+  month: text('month').notNull().unique(),
+  status: text('status').notNull(),
+  preparedBy: text('prepared_by').notNull(),
+  preparedAt: text('prepared_at').notNull(),
+  approvedBy: text('approved_by'),
+  approvedAt: text('approved_at'),
+  paidBy: text('paid_by'),
+  paidAt: text('paid_at'),
+  linesJson: text('lines_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const financeSettings = pgTable('finance_settings', {
+  id: serial('id').primaryKey(),
+  settingsKey: text('settings_key').notNull().unique(),
+  referralDefault: integer('referral_default').notNull(),
+  supervisorPenalty: integer('supervisor_penalty').notNull(),
+  referralByRoleJson: text('referral_by_role_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const financeTuitionRecords = pgTable('finance_tuition_records', {
+  id: serial('id').primaryKey(),
+  studentId: text('student_id').notNull().unique(),
+  studentName: text('student_name').notNull(),
+  phone: text('phone').default('').notNull(),
+  courseId: text('course_id'),
+  enrollmentType: text('enrollment_type').default('regular').notNull(),
+  paidMonths: integer('paid_months').default(0).notNull(),
+  feeAmountEtb: integer('fee_amount_etb').default(0).notNull(),
+  status: text('status').default('pending').notNull(),
+  startDate: text('start_date'),
+  updatedBy: text('updated_by').default('').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const financeExamPayments = pgTable('finance_exam_payments', {
+  id: serial('id').primaryKey(),
+  externalId: text('external_id').notNull().unique(),
+  userId: text('user_id').notNull(),
+  fullName: text('full_name').notNull(),
+  phone: text('phone').default('').notNull(),
+  transactionRef: text('transaction_ref').notNull(),
+  amount: integer('amount').notNull(),
+  status: text('status').default('pending').notNull(),
+  reviewerNote: text('reviewer_note'),
+  reviewedBy: text('reviewed_by'),
+  reviewedAt: text('reviewed_at'),
+  createdAt: text('created_at').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

@@ -39,6 +39,7 @@ import type { LucideIcon } from 'lucide-react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AdminSecurityModal } from '../components/AdminSecurityModal.tsx';
 import { E2eeVaultModal } from '../components/E2eeVaultModal.tsx';
+import { StaffMobileBottomNav } from '../components/MobileBottomNav.tsx';
 import { PWAInstallButton, PushAlertsButton } from '../components/PWAControls.tsx';
 import { LanguageSwitch, ROLE_ICONS, cn } from '../components/ui.tsx';
 import { CENTER_LOGO_URL } from '../lib/centerAssets.ts';
@@ -208,7 +209,7 @@ function ShellInner({ role }: { role: Role }) {
             to={targetPath}
             onClick={() => setDrawerOpen(false)}
             className={cn(
-              'flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors',
+              'flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors sm:min-h-0',
               active
                 ? 'bg-sidebar-primary font-semibold text-sidebar-primary-foreground'
                 : 'text-sidebar-foreground/85 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
@@ -327,19 +328,31 @@ function ShellInner({ role }: { role: Role }) {
     <div className="min-h-screen md:grid md:grid-cols-[256px_1fr]">
       <aside className="sticky top-0 hidden h-screen md:block">{sidebarBody}</aside>
 
-      <div className="flex items-center justify-between gap-2 border-b border-sidebar-border bg-sidebar px-4 py-3 text-sidebar-foreground md:hidden">
-        <span className="flex items-center gap-2 font-display font-semibold">
-          <RoleIcon className="size-4" />
-          {roleLabel(role)}
-        </span>
-        <div className="flex items-center gap-1.5">
-          <PushAlertsButton tone="dark" compact role={role} />
-          <PWAInstallButton tone="dark" compact />
+      <div className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-sidebar-border bg-sidebar px-3.5 py-2.5 text-sidebar-foreground md:hidden">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <img
+            src={CENTER_LOGO_URL}
+            alt={t('appName')}
+            referrerPolicy="no-referrer"
+            className="size-9 shrink-0 rounded-xl bg-white p-0.5 object-contain ring-1 ring-gold/70"
+          />
+          <div className="min-w-0">
+            <span className="flex items-center gap-1.5 truncate font-display text-sm font-semibold">
+              <RoleIcon className="size-3.5 shrink-0 text-gold" />
+              <span className="truncate">{roleLabel(role)}</span>
+            </span>
+            <p className="truncate text-[11px] opacity-75">
+              {data.user?.full_name || t('appName')}
+            </p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <LanguageSwitch tone="dark" />
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
             aria-label="Menu"
-            className="rounded-lg p-1.5 hover:bg-sidebar-accent"
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl hover:bg-sidebar-accent"
           >
             <Menu className="size-5" />
           </button>
@@ -352,12 +365,12 @@ function ShellInner({ role }: { role: Role }) {
             className="absolute inset-0 bg-foreground/40"
             onClick={() => setDrawerOpen(false)}
           />
-          <div className="absolute inset-y-0 left-0 w-72">
+          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw]">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
               aria-label="Close"
-              className="absolute right-3 top-3 z-10 rounded-lg p-1 text-sidebar-foreground hover:bg-sidebar-accent"
+              className="absolute right-2.5 top-2.5 z-10 inline-flex size-11 items-center justify-center rounded-xl text-sidebar-foreground hover:bg-sidebar-accent"
             >
               <X className="size-5" />
             </button>
@@ -366,7 +379,7 @@ function ShellInner({ role }: { role: Role }) {
         </div>
       )}
 
-      <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">
+      <main className="min-w-0 px-3.5 pb-24 pt-4 sm:px-6 md:px-8 md:py-8">
         <div className="mx-auto max-w-6xl">
           {data.liveStream?.is_live &&
             !location.pathname.endsWith('/live') &&
@@ -457,6 +470,11 @@ function ShellInner({ role }: { role: Role }) {
           )}
         </div>
       </main>
+      <StaffMobileBottomNav
+        role={role}
+        onOpenProfile={() => setDrawerOpen(true)}
+        alertCount={totalAlertBadge}
+      />
     </div>
   );
 }

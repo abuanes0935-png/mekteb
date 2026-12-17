@@ -15,6 +15,7 @@ import type {
   CenterMediaItem,
   CenterProfile,
   Course,
+  DarsLog,
   E2eeEncryptedBackup,
   E2eePublicKeyRecord,
   Exam,
@@ -81,6 +82,7 @@ export interface DatabaseState {
   studentMeetingAssignments: StudentMeetingAssignment[];
   staffAttendance: StaffAttendanceRecord[];
   staffMessages: StaffMessage[];
+  darsLogs: DarsLog[];
   liveStream: LiveStreamConfig;
   e2eeKeys: Record<string, E2eePublicKeyRecord>;
   e2eeBackups: Record<string, E2eeEncryptedBackup>;
@@ -678,6 +680,8 @@ function createSeedState(): DatabaseState {
     { id: 'sal-5', user_id: 'u-operator', monthly_salary: 8500, effective_from: `${lastMo}-01`, set_by: 'u-owner', created_at: daysAgo(45) },
     { id: 'sal-6', user_id: 'u-media', monthly_salary: 9500, effective_from: `${lastMo}-01`, set_by: 'u-owner', created_at: daysAgo(45) },
     { id: 'sal-7', user_id: 'u-qa', monthly_salary: 11000, effective_from: `${lastMo}-01`, set_by: 'u-owner', created_at: daysAgo(45) },
+    { id: 'sal-8', user_id: 'u-ustaz-1', monthly_salary: 12000, effective_from: `${lastMo}-01`, set_by: 'u-owner', created_at: daysAgo(45) },
+    { id: 'sal-9', user_id: 'u-ustaz-2', monthly_salary: 11500, effective_from: `${lastMo}-01`, set_by: 'u-owner', created_at: daysAgo(45) },
   ];
 
   const payrollAdjustments: PayrollAdjustment[] = [
@@ -1195,6 +1199,74 @@ function createSeedState(): DatabaseState {
     },
   ];
 
+  const yesterday = daysAgo(1).slice(0, 10);
+  const darsLogs: DarsLog[] = [
+    {
+      id: 'dars-1',
+      student_id: 'st-1',
+      ustaz_id: 'u-ustaz-1',
+      date: today,
+      subject: 'quran',
+      start_point: 'Surah Al-Mulk 1',
+      end_point: 'Surah Al-Mulk 15',
+      evaluation: 'excellent',
+      attendance_status: 'present',
+      is_makeup: false,
+      makeup_for_date: null,
+      note: 'Fluent Makharij and Madd Rules',
+      created_at: daysAgo(0),
+      updated_at: daysAgo(0),
+    },
+    {
+      id: 'dars-2',
+      student_id: 'st-2',
+      ustaz_id: 'u-ustaz-1',
+      date: today,
+      subject: 'kitab',
+      start_point: 'Safinat Ch. 4',
+      end_point: 'Safinat Ch. 5',
+      evaluation: 'very_good',
+      attendance_status: 'present',
+      is_makeup: false,
+      makeup_for_date: null,
+      note: 'Reviewed pillars of Salah cleanly',
+      created_at: daysAgo(0),
+      updated_at: daysAgo(0),
+    },
+    {
+      id: 'dars-3',
+      student_id: 'st-3',
+      ustaz_id: 'u-ustaz-2',
+      date: today,
+      subject: 'qaida',
+      start_point: 'Lesson 9',
+      end_point: 'Lesson 10',
+      evaluation: 'good',
+      attendance_status: 'makeup',
+      is_makeup: true,
+      makeup_for_date: yesterday,
+      note: 'Completed yesterday makeup session',
+      created_at: daysAgo(0),
+      updated_at: daysAgo(0),
+    },
+    {
+      id: 'dars-4',
+      student_id: 'st-6',
+      ustaz_id: 'u-ustaz-1',
+      date: yesterday,
+      subject: 'quran',
+      start_point: 'Surah An-Naba 1',
+      end_point: 'Surah An-Naba 20',
+      evaluation: 'needs_practice',
+      attendance_status: 'absent',
+      is_makeup: false,
+      makeup_for_date: null,
+      note: 'Needs extra Tajwid practice',
+      created_at: daysAgo(1),
+      updated_at: daysAgo(1),
+    },
+  ];
+
   return {
     accounts,
     sessions: {},
@@ -1227,6 +1299,7 @@ function createSeedState(): DatabaseState {
     studentMeetingAssignments,
     staffAttendance,
     staffMessages,
+    darsLogs,
     liveStream: {
       title_en: 'Al-Falah Direct Live Broadcast',
       title_am: 'የአል-ፈላህ ቀጥታ ስርጭት ክፍል',
@@ -1441,6 +1514,10 @@ function ensureStudyCollections(db: DatabaseState): void {
   if (!db.studentMeetingAssignments) db.studentMeetingAssignments = seed.studentMeetingAssignments;
   if (!db.staffAttendance) db.staffAttendance = seed.staffAttendance;
   if (!db.staffMessages) db.staffMessages = seed.staffMessages;
+  if (!Array.isArray(db.darsLogs)) {
+    const existingStudentIds = new Set((db.students ?? []).map((s) => s.id));
+    db.darsLogs = seed.darsLogs.filter((l) => existingStudentIds.has(l.student_id));
+  }
   if (!db.e2eeKeys) db.e2eeKeys = {};
   if (!db.e2eeBackups) db.e2eeBackups = {};
   if (!db.studentLoginLinks) db.studentLoginLinks = [];
@@ -1622,6 +1699,21 @@ function ensureStudyCollections(db: DatabaseState): void {
   );
   if (!hasAdminOrOwnerSession) {
     db.liveStream.is_live = false;
+  }
+  const hasSalaryUserIds = new Set((db.salaries ?? []).map((s) => s.user_id));
+  const lastMo = prevMonth();
+  for (const acc of db.accounts ?? []) {
+    if (acc.is_active && acc.roles.includes('ustaz') && !hasSalaryUserIds.has(acc.id)) {
+      db.salaries.push({
+        id: `sal-ustaz-${acc.id}`,
+        user_id: acc.id,
+        monthly_salary: acc.id === 'u-ustaz-1' ? 12000 : 11500,
+        effective_from: `${lastMo}-01`,
+        set_by: 'u-admin',
+        created_at: daysAgo(45),
+      });
+      hasSalaryUserIds.add(acc.id);
+    }
   }
 }
 

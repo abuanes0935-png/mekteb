@@ -21,6 +21,7 @@ const AiCheckPage = React.lazy(() => import('./pages/AiCheckPage.tsx').then((m) 
 const AttendancePage = React.lazy(() => import('./pages/AttendancePage.tsx').then((m) => ({ default: m.AttendancePage })));
 const CoursesPage = React.lazy(() => import('./pages/CoursesPage.tsx').then((m) => ({ default: m.CoursesPage })));
 const DashboardPage = React.lazy(() => import('./pages/DashboardPage.tsx').then((m) => ({ default: m.DashboardPage })));
+const DirectClassJoinPage = React.lazy(() => import('./pages/DirectClassJoinPage.tsx').then((m) => ({ default: m.DirectClassJoinPage })));
 const EmbedFeedPage = React.lazy(() => import('./pages/EmbedPages.tsx').then((m) => ({ default: m.EmbedFeedPage })));
 const EmbedLivePage = React.lazy(() => import('./pages/EmbedPages.tsx').then((m) => ({ default: m.EmbedLivePage })));
 const EmbedRegisterPage = React.lazy(() => import('./pages/EmbedPages.tsx').then((m) => ({ default: m.EmbedRegisterPage })));
@@ -89,6 +90,9 @@ export default function App() {
                 <Routes>
                   <Route path="/" element={<HomePage />} />
                   <Route path="/live" element={<PublicLiveWatchPage />} />
+                  <Route path="/classroom" element={<DirectClassJoinPage />} />
+                  <Route path="/class/:roomId" element={<DirectClassJoinPage />} />
+                  <Route path="/join/:roomId" element={<DirectClassJoinPage />} />
                   <Route path="/quran" element={<PublicQuranPage />} />
                   <Route path="/nooraniya" element={<PublicNooraniyaPage />} />
                   <Route path="/adhkar" element={<PublicAdhkarPage />} />

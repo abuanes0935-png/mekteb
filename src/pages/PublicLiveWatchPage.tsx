@@ -255,6 +255,13 @@ export function PublicLiveWatchPage() {
               <Radio className="size-4 text-white" />
               {t('heroWatchLive')}
             </a>
+            <Link
+              to="/classroom"
+              className="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/30 bg-white/10 px-4 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-white/20"
+            >
+              <GraduationCap className="size-4 text-[#F6D77B]" />
+              {lang === 'am' ? 'Google Classroom (ያለ ሎጊን)' : 'Open Classroom (No Login)'}
+            </Link>
             <button
               type="button"
               onClick={() => setAiOpen(true)}

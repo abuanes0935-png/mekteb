@@ -277,8 +277,8 @@ export function AttendancePage() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button disabled={busy} onClick={() => handleCheckIn('present')}>
+            <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
+              <Button disabled={busy} onClick={() => handleCheckIn('present')} className="col-span-2 sm:col-span-1">
                 <CheckCircle2 className="size-4" />
                 {t('checkInNow')} ({t('present')})
               </Button>
@@ -310,7 +310,7 @@ export function AttendancePage() {
 
       {canManage && (
         <>
-          <div className="flex flex-wrap items-end gap-4">
+          <div className="grid gap-3 sm:flex sm:flex-wrap sm:items-end sm:gap-4">
             <Field label={t('date')}>
               <Input
                 type="date"
@@ -344,7 +344,7 @@ export function AttendancePage() {
             </Field>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             <StatCard label={t('present')} value={presentCount} icon={UserCheck} />
             <StatCard label={t('late')} value={lateCount} icon={Clock} />
             <StatCard label={t('remote')} value={remoteCount} icon={CheckCircle2} />
@@ -467,13 +467,13 @@ export function AttendancePage() {
 
       {!canManage && (
         <Card>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <h2 className="text-base font-semibold text-foreground">{t('myAttendanceHistory')}</h2>
             <Input
               type="month"
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
-              className="w-auto"
+              className="w-full sm:w-auto"
             />
           </div>
           {loading ? (

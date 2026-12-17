@@ -5,6 +5,7 @@ import {
   Database,
   ExternalLink,
   GraduationCap,
+  Link2,
   Loader2,
   LogOut,
   Plus,
@@ -30,7 +31,7 @@ import {
   Textarea,
   cn,
 } from '../components/ui.tsx';
-import { useToast } from '../lib/api.tsx';
+import { apiFetch, useToast } from '../lib/api.tsx';
 import { sqlAuthFetch } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseProvider.tsx';
 import { useI18n } from '../lib/i18n.tsx';
@@ -231,10 +232,31 @@ export function WorkspaceHubPage() {
 
   const activeRole = isValidRole(role) ? role : 'student';
   const isAm = lang === 'am';
+  const canPublishAcademy =
+    activeRole === 'admin' ||
+    activeRole === 'owner' ||
+    activeRole === 'supervisor' ||
+    activeRole === 'ustaz';
 
   const [tab, setTab] = useState<HubTab>('classroom');
   const [signingIn, setSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  // Open zero-login academy Google Classroom & Meet catalog (Cloud SQL)
+  const [publicCatalogLoading, setPublicCatalogLoading] = useState(true);
+  const [publicCatalog, setPublicCatalog] = useState<{
+    classrooms: Array<SavedSqlClassroom & { ownerName?: string }>;
+    meetSpaces: Array<SavedSqlMeetSpace & { ownerName?: string }>;
+  }>({ classrooms: [], meetSpaces: [] });
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [publishForm, setPublishForm] = useState({
+    name: '',
+    section: '',
+    enrollmentCode: '',
+    alternateLink: '',
+    meetUri: '',
+  });
 
   // Saved Cloud SQL records (PostgreSQL)
   const [sqlLoading, setSqlLoading] = useState(false);
@@ -281,17 +303,41 @@ export function WorkspaceHubPage() {
   const isCheckingAuth = !authReady;
   const needsAuth = !firebaseUser || !workspaceAccessToken;
 
+  const loadPublicCatalog = useCallback(async () => {
+    setPublicCatalogLoading(true);
+    try {
+      const res = await fetch('/api/workspace/public-classrooms', { cache: 'no-store' });
+      if (!res.ok) return;
+      const body = (await res.json()) as {
+        classrooms?: Array<SavedSqlClassroom & { ownerName?: string }>;
+        meetSpaces?: Array<SavedSqlMeetSpace & { ownerName?: string }>;
+      };
+      setPublicCatalog({
+        classrooms: Array.isArray(body.classrooms) ? body.classrooms : [],
+        meetSpaces: Array.isArray(body.meetSpaces) ? body.meetSpaces : [],
+      });
+    } catch {
+      // ignore offline catalog failure
+    } finally {
+      setPublicCatalogLoading(false);
+    }
+  }, []);
+
   const googleApiFetch = useCallback(
-    async <T,>(url: string, init: RequestInit = {}): Promise<T> => {
+    async <T,>(
+      url: string,
+      init: RequestInit & { allowPartialScope?: boolean } = {}
+    ): Promise<T> => {
       if (!workspaceAccessToken) {
         throw new Error('NO_WORKSPACE_TOKEN');
       }
-      const headers = new Headers(init.headers);
+      const { allowPartialScope, ...fetchInit } = init;
+      const headers = new Headers(fetchInit.headers);
       headers.set('Authorization', `Bearer ${workspaceAccessToken}`);
-      if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+      if (typeof fetchInit.body === 'string' && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
-      const res = await fetch(url, { ...init, headers });
+      const res = await fetch(url, { ...fetchInit, headers });
       if (res.status === 401) {
         clearWorkspaceToken();
         setAuthNotice(
@@ -299,16 +345,48 @@ export function WorkspaceHubPage() {
             ? 'የGoogle ክፍለ ጊዜዎ አብቅቷል። እባክዎ በድጋሚ በGoogle ይግቡ።'
             : 'Your Google session expired. Please sign in with Google again.'
         );
-        throw new Error('Google authorization expired (401)');
+        throw new Error('NO_WORKSPACE_TOKEN');
       }
       if (!res.ok) {
         const errBody = await res.text();
         let errMsg = `Google API error (${res.status})`;
+        let isInsufficientScope = false;
         try {
-          const parsed = JSON.parse(errBody) as { error?: { message?: string } };
+          const parsed = JSON.parse(errBody) as {
+            error?: {
+              message?: string;
+              status?: string;
+              details?: Array<{ reason?: string }>;
+              errors?: Array<{ reason?: string }>;
+            };
+          };
           if (parsed?.error?.message) errMsg = parsed.error.message;
+          const lower = errMsg.toLowerCase();
+          const hasScopeDetail = parsed?.error?.details?.some(
+            (d) => d.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT'
+          );
+          const hasScopeErr = parsed?.error?.errors?.some(
+            (e) => e.reason === 'insufficientPermissions'
+          );
+          isInsufficientScope =
+            res.status === 403 &&
+            (lower.includes('insufficient authentication scopes') ||
+              Boolean(hasScopeDetail) ||
+              Boolean(hasScopeErr));
         } catch {
           if (errBody) errMsg = errBody.slice(0, 180);
+          isInsufficientScope =
+            res.status === 403 &&
+            errMsg.toLowerCase().includes('insufficient authentication scopes');
+        }
+        if (isInsufficientScope && !allowPartialScope) {
+          clearWorkspaceToken();
+          setAuthNotice(
+            isAm
+              ? 'የGoogle Classroom፣ Meet ወይም Contacts ፍቃዶች ሙሉ አይደሉም። እባክዎ ከታች ያለውን «Sign in with Google» ተጭነው የሚጠየቁትን ፍቃዶች (Checkboxes) በሙሉ ይፍቀዱ።'
+              : 'Google Workspace permissions were incomplete or missing. Please click "Sign in with Google" below and approve the Classroom, Meet, and Contacts permission checkboxes.'
+          );
+          throw new Error('NO_WORKSPACE_TOKEN');
         }
         throw new Error(errMsg);
       }
@@ -402,10 +480,12 @@ export function WorkspaceHubPage() {
           'https://people.googleapis.com/v1/people/me/connections?personFields=names,emailAddresses,phoneNumbers,organizations,photos&pageSize=100'
         ),
         googleApiFetch<{ otherContacts?: Array<Record<string, unknown>> }>(
-          'https://people.googleapis.com/v1/otherContacts?readMask=names,emailAddresses,phoneNumbers,photos&pageSize=100'
+          'https://people.googleapis.com/v1/otherContacts?readMask=names,emailAddresses,phoneNumbers,photos&pageSize=100',
+          { allowPartialScope: true }
         ),
         googleApiFetch<{ people?: Array<Record<string, unknown>> }>(
-          'https://people.googleapis.com/v1/people:listDirectoryPeople?readMask=names,emailAddresses,phoneNumbers,organizations,photos&sources=DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE&pageSize=50'
+          'https://people.googleapis.com/v1/people:listDirectoryPeople?readMask=names,emailAddresses,phoneNumbers,organizations,photos&sources=DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE&pageSize=50',
+          { allowPartialScope: true }
         ),
       ]);
 
@@ -445,6 +525,10 @@ export function WorkspaceHubPage() {
   }, [workspaceAccessToken, googleApiFetch, toast]);
 
   useEffect(() => {
+    void loadPublicCatalog();
+  }, [loadPublicCatalog]);
+
+  useEffect(() => {
     if (!needsAuth) {
       void loadSqlSaved();
       void loadCourses();
@@ -457,6 +541,31 @@ export function WorkspaceHubPage() {
       void loadCourseDetails(selectedCourse);
     }
   }, [needsAuth, selectedCourse, loadCourseDetails]);
+
+  async function handlePublishAcademyClassroom(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canPublishAcademy) return;
+    setPublishBusy(true);
+    try {
+      await apiFetch('/api/workspace/academy-classroom', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify(publishForm),
+      });
+      toast.success(
+        isAm
+          ? 'Google Classroom/Meet ሊንኩ ያለ ሎጊን ለተማሪዎችና ለኡስታዞች ክፍት ሆኗል!'
+          : 'Classroom link published for direct zero-login access!'
+      );
+      setPublishModalOpen(false);
+      setPublishForm({ name: '', section: '', enrollmentCode: '', alternateLink: '', meetUri: '' });
+      await loadPublicCatalog();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to publish classroom link');
+    } finally {
+      setPublishBusy(false);
+    }
+  }
 
   async function handleGoogleConnect() {
     setSigningIn(true);
@@ -471,11 +580,15 @@ export function WorkspaceHubPage() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setAuthNotice(
-        msg.includes('popup-closed')
+        msg === 'INSUFFICIENT_WORKSPACE_SCOPES'
           ? isAm
-            ? 'የGoogle መግቢያው ተቋርጧል። እባክዎ በድጋሚ ይሞክሩ።'
-            : 'Google sign-in was cancelled. Please try again.'
-          : msg
+            ? 'የGoogle Classroom፣ Meet እና Contacts ፍቃዶች አልተመረጡም። እባክዎ በድጋሚ ይግቡና በGoogle መስኮቱ ላይ የሚታዩትን ፍቃዶች በሙሉ ይፍቀዱ።'
+            : 'Classroom, Meet, and Contacts permissions were not granted. Please sign in again and check all permission boxes on the Google prompt.'
+          : msg.includes('popup-closed')
+            ? isAm
+              ? 'የGoogle መግቢያው ተቋርጧል። እባክዎ በድጋሚ ይሞክሩ።'
+              : 'Google sign-in was cancelled. Please try again.'
+            : msg
       );
     } finally {
       setSigningIn(false);
@@ -489,7 +602,10 @@ export function WorkspaceHubPage() {
       await confirmAction.run();
       setConfirmAction(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Action failed');
+      const msg = err instanceof Error ? err.message : 'Action failed';
+      if (msg !== 'NO_WORKSPACE_TOKEN') {
+        toast.error(msg);
+      }
     } finally {
       setConfirmBusy(false);
     }
@@ -676,7 +792,10 @@ export function WorkspaceHubPage() {
       setMeetTitle('');
       toast.success(isAm ? 'አዲስ Google Meet ክፍል ተፈጥሮ ተቀምጧል!' : 'Google Meet room created & saved!');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create Google Meet space');
+      const msg = err instanceof Error ? err.message : 'Failed to create Google Meet space';
+      if (msg !== 'NO_WORKSPACE_TOKEN') {
+        toast.error(msg);
+      }
     } finally {
       setMeetBusy(false);
     }
@@ -694,7 +813,10 @@ export function WorkspaceHubPage() {
       setMeetLookupInput('');
       toast.success(isAm ? 'የGoogle Meet መረጃ ተገኝቷል።' : 'Meet space loaded.');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not load Meet space');
+      const msg = err instanceof Error ? err.message : 'Could not load Meet space';
+      if (msg !== 'NO_WORKSPACE_TOKEN') {
+        toast.error(msg);
+      }
     } finally {
       setMeetBusy(false);
     }
@@ -838,75 +960,211 @@ export function WorkspaceHubPage() {
     });
   }, [contacts, contactSearch, contactFilter]);
 
-  if (isCheckingAuth) {
-    return (
-      <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 p-6">
-        <Loader2 className="size-7 animate-spin text-primary" />
-        <p className="text-sm text-muted-foreground">
-          {isAm ? 'የGoogle መለያ ሁኔታ በመረጋገጥ ላይ…' : 'Checking Google Workspace session…'}
-        </p>
-      </div>
-    );
-  }
+  const directPortalUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/classroom` : '/classroom';
 
-  if (needsAuth) {
-    return (
-      <div className="mx-auto max-w-4xl space-y-6">
-        <PageHeader
-          title={isAm ? 'Google Classroom፣ Meet እና Contacts' : 'Google Classroom, Meet & Contacts'}
-          sub={
-            isAm
-              ? 'በGoogle መለያዎ ሲገቡ ትምህርቶችን፣ የGoogle Meet ክፍሎችን እና Contacts በቀጥታ ማስተዳደርና በCloud SQL ማስቀመጥ ይችላሉ።'
-              : 'Connect your Google account to access real Google Classroom courses, create Google Meet spaces, and browse Google Contacts with Cloud SQL persistence.'
-          }
-        />
+  return (
+    <div className="space-y-6 pb-8">
+      <PageHeader
+        title={isAm ? 'Google Classroom፣ Meet እና Contacts' : 'Google Classroom, Meet & Contacts'}
+        sub={
+          meProfile?.email
+            ? `${meProfile.name} (${meProfile.email})`
+            : isAm
+              ? 'Google Classroom እና የቀጥታ ክፍል ሊንኮች ለተማሪዎችና ለኡስታዞች ያለ ሎጊን ክፍት ናቸው።'
+              : 'Google Classrooms & live rooms are open directly without login for students and Ustaz.'
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleCopy(directPortalUrl)}
+            >
+              <Link2 className="size-4" />
+              <span>{isAm ? 'ያለ ሎጊን ሊንክ ቅዳ (/classroom)' : 'Copy Open Link'}</span>
+            </Button>
+            {canPublishAcademy && (
+              <Button size="sm" onClick={() => setPublishModalOpen(true)}>
+                <Plus className="size-4" />
+                <span>{isAm ? 'ክፍት Classroom/Meet ጨምር' : 'Publish Classroom Link'}</span>
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void loadPublicCatalog();
+                if (!needsAuth) {
+                  void loadCourses();
+                  void loadContacts();
+                  void loadSqlSaved();
+                }
+              }}
+            >
+              <RefreshCw className="size-4" />
+              <span>{isAm ? 'አድስ' : 'Refresh'}</span>
+            </Button>
+            {!needsAuth && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void disconnectGoogle()}
+              >
+                <LogOut className="size-4" />
+                <span>{isAm ? 'Google ውጣ' : 'Disconnect Google'}</span>
+              </Button>
+            )}
+          </div>
+        }
+      />
 
-        <Card className="overflow-hidden border-2 border-primary/15 p-6 sm:p-8">
+      {/* Open Zero-Login Google Classrooms & Direct Student/Ustaz Access (Always Visible Without Google Login) */}
+      <Card className="space-y-4 border-primary/20 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="flex items-center gap-2 font-display text-lg font-bold text-foreground">
+              <GraduationCap className="size-5 text-primary" />
+              <span>
+                {isAm
+                  ? 'ክፍት Google Classrooms (ለተማሪዎች እና ለኡስታዞች ያለ ሎጊን)'
+                  : 'Open Google Classrooms (Direct Access Without Login)'}
+              </span>
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {isAm
+                ? 'ይህን ሊንክ ለተማሪዎችና ለኡስታዞች ሲልኩላቸው ምንም ሎጊን ሳይጠይቃቸው (ስም ብቻ በመጻፍ) በቀጥታ ይከፍትላቸዋል።'
+                : 'Send the open portal link to students or Ustaz so they open Google Classroom & live classes by writing only their name.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/classroom"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground shadow-soft hover:bg-primary/90"
+            >
+              <ExternalLink className="size-3.5" />
+              <span>{isAm ? 'ክፍት መግቢያ ክፈት (/classroom)' : 'Open Direct Portal'}</span>
+            </Link>
+            <a
+              href="https://classroom.google.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-border bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary"
+            >
+              <GraduationCap className="size-4 text-primary" />
+              <span>Google Classroom</span>
+              <ExternalLink className="size-3.5" />
+            </a>
+          </div>
+        </div>
+
+        {publicCatalogLoading ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-24 animate-pulse rounded-xl bg-secondary/70" />
+            ))}
+          </div>
+        ) : publicCatalog.classrooms.length === 0 && publicCatalog.meetSpaces.length === 0 ? (
+          <EmptyState
+            message={
+              isAm
+                ? 'እስካሁን የተለጠፈ Google Classroom ሊንክ የለም። «ክፍት Classroom/Meet ጨምር» በመጫን በቀጥታ ማስገባት ይችላሉ።'
+                : 'No open Google Classroom links published yet. Click "Publish Classroom Link" to share directly.'
+            }
+          />
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {publicCatalog.classrooms.map((c) => (
+              <div
+                key={`pub-cls-${c.id}`}
+                className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-secondary/25 p-3.5"
+              >
+                <div>
+                  <p className="font-semibold text-foreground">{c.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {[c.section, c.room, c.ownerName].filter(Boolean).join(' · ') || 'Google Classroom'}
+                  </p>
+                  {c.enrollmentCode && (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
+                      <span>
+                        {isAm ? 'ኮድ:' : 'Code:'}{' '}
+                        <strong className="font-mono text-primary">{c.enrollmentCode}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(c.enrollmentCode)}
+                        className="font-semibold text-primary hover:underline"
+                      >
+                        {isAm ? 'ቅዳ' : 'Copy'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {c.alternateLink && (
+                  <a
+                    href={c.alternateLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-primary/10 px-3 text-xs font-semibold text-primary hover:bg-primary/20"
+                  >
+                    <span>{isAm ? 'Classroom ክፈት' : 'Open Classroom'}</span>
+                    <ExternalLink className="size-3.5" />
+                  </a>
+                )}
+              </div>
+            ))}
+            {publicCatalog.meetSpaces.map((sp) => (
+              <div
+                key={`pub-meet-${sp.id}`}
+                className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-emerald-50/40 p-3.5"
+              >
+                <div>
+                  <p className="font-semibold text-foreground">{sp.title || sp.meetingCode || 'Google Meet'}</p>
+                  <p className="truncate font-mono text-xs text-muted-foreground">{sp.meetingUri}</p>
+                </div>
+                {sp.meetingUri && (
+                  <a
+                    href={sp.meetingUri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <Video className="size-3.5" />
+                    <span>{isAm ? 'Meet ክፈት' : 'Open Meet'}</span>
+                    <ExternalLink className="size-3.5" />
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {isCheckingAuth ? (
+        <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-5">
+          <Loader2 className="size-5 animate-spin text-primary" />
+          <p className="text-sm text-muted-foreground">
+            {isAm ? 'የGoogle መለያ ሁኔታ በመረጋገጥ ላይ…' : 'Checking Google Workspace session…'}
+          </p>
+        </div>
+      ) : needsAuth ? (
+        <Card className="overflow-hidden border border-primary/15 p-6 sm:p-7">
           <div className="grid gap-6 md:grid-cols-[1.2fr_1fr] md:items-center">
-            <div className="space-y-4">
+            <div className="space-y-3">
               <div className="inline-flex items-center gap-2 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground">
                 <Database className="size-3.5 text-gold" />
-                <span>{isAm ? 'Google Workspace + Cloud SQL' : 'Google Workspace + Cloud SQL'}</span>
+                <span>{isAm ? 'አማራጭ የGoogle መምህር/አድሚን ማመሳሰል' : 'Optional Teacher/Admin Google Sync'}</span>
               </div>
-              <h2 className="font-display text-2xl font-bold text-foreground">
+              <h2 className="font-display text-xl font-bold text-foreground">
                 {isAm
-                  ? 'Google መለያዎን ያገናኙ'
-                  : 'Connect with Google'}
+                  ? 'አዳዲስ Google Classroom እና Meet ለመፍጠር Google ያገናኙ'
+                  : 'Connect Google to Create Courses & Manage Contacts'}
               </h2>
               <p className="text-sm leading-relaxed text-muted-foreground">
                 {isAm
-                  ? 'ከፈቃድዎ በኋላ የሚከተሉትን ቀጥታ አገልግሎቶች በአንድ ቦታ መጠቀም ይችላሉ፦'
-                  : 'Signing in with your permission unlocks live access to:'}
+                  ? 'ከላይ ያሉት የክፍል ሊንኮች ያለ ምንም ሎጊን ይሰራሉ። የራስዎን የGoogle Classroom ክፍሎች በቀጥታ ከGoogle Accountዎ ለመፍጠር ወይም Contacts ለማየት ከፈለጉ ብቻ ከታች ይግቡ።'
+                  : 'Students and Ustaz can open the directory above without login. Connect Google below only if you want to create new Google Classroom courses or browse your personal Contacts.'}
               </p>
-              <ul className="space-y-2.5 text-sm text-foreground">
-                <li className="flex items-start gap-2.5">
-                  <GraduationCap className="mt-0.5 size-4 shrink-0 text-primary" />
-                  <span>
-                    <strong>Google Classroom:</strong>{' '}
-                    {isAm
-                      ? 'ክፍሎችን፣ ማስታወቂያዎችን፣ የቤት ስራዎችንና ተማሪዎችን ማየትና ማስተዳደር።'
-                      : 'View and manage courses, topics, announcements, coursework, and rosters.'}
-                  </span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <Video className="mt-0.5 size-4 shrink-0 text-success" />
-                  <span>
-                    <strong>Google Meet:</strong>{' '}
-                    {isAm
-                      ? 'አዲስ የMeet ቪዲዮ ክፍሎችን መፍጠር፣ ፍቃድ ማስተካከልና ሊንክ መቅዳት።'
-                      : 'Create Google Meet spaces, adjust access settings, and copy live room links.'}
-                  </span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <Users className="mt-0.5 size-4 shrink-0 text-gold" />
-                  <span>
-                    <strong>Google Contacts:</strong>{' '}
-                    {isAm
-                      ? 'ስልክና ኢሜይል ዝርዝር መፈለግ፣ አዲስ Contact መመዝገብና መምረጥ።'
-                      : 'Browse and search Contacts, Other Contacts, and Workspace Directory.'}
-                  </span>
-                </li>
-              </ul>
 
               {authNotice && (
                 <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
@@ -914,7 +1172,7 @@ export function WorkspaceHubPage() {
                 </div>
               )}
 
-              <div className="pt-2">
+              <div className="pt-1">
                 <GoogleSignInButton
                   onClick={handleGoogleConnect}
                   disabled={signingIn}
@@ -931,63 +1189,28 @@ export function WorkspaceHubPage() {
 
             <div className="rounded-2xl border border-border bg-secondary/45 p-5 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                {isAm ? 'ደህንነትና ፍቃድ' : 'Security & Privacy'}
-              </p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {isAm
-                  ? 'የGoogle መግቢያ ቶከንዎ በሚሞሪ ውስጥ ብቻ የሚያዝ ሲሆን ምንም አይነት ውሂብ ለውጭ ሶስተኛ ወገን አይሰጥም። የተቀመጡ መዝገቦችዎ በCloud SQL PostgreSQL ውስጥ በተጠበቀ ሁኔታ ይቀመጣሉ።'
-                  : 'Your Google OAuth token stays in memory for this session only. Your pinned classes, created Meet links, and saved contacts are secured per-user in Cloud SQL.'}
+                {isAm ? 'ፈጣን አማራጮች' : 'Quick Links'}
               </p>
               <Link
-                to={`/app/${activeRole}/meetings`}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+                to={`/app/${activeRole}/live`}
+                className="flex min-h-[44px] items-center justify-between rounded-xl border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
               >
-                <span>{isAm ? 'ወደ ኡስታዝ እና Meeting መርሃ-ግብር ተመለስ' : 'Back to Ustaz & Meeting Schedule'}</span>
+                <span>{isAm ? 'የአፕ ውስጥ ቀጥታ ስክሪን ሸር + እስክሪብቶ ክፍል' : 'In-App Screen Share + Pen Studio'}</span>
+                <ExternalLink className="size-3.5" />
+              </Link>
+              <Link
+                to={`/app/${activeRole}/meetings`}
+                className="flex min-h-[44px] items-center justify-between rounded-xl border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+              >
+                <span>{isAm ? 'የኡስታዝ ሰዓት እና Meeting መርሃ-ግብር' : 'Ustaz & Meeting Schedule'}</span>
                 <ExternalLink className="size-3.5" />
               </Link>
             </div>
           </div>
         </Card>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-6 pb-8">
-      <PageHeader
-        title={isAm ? 'Google Classroom፣ Meet እና Contacts' : 'Google Classroom, Meet & Contacts'}
-        sub={
-          meProfile?.email
-            ? `${meProfile.name} (${meProfile.email})`
-            : firebaseUser.email || ''
-        }
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void loadCourses();
-                void loadContacts();
-                void loadSqlSaved();
-              }}
-            >
-              <RefreshCw className="size-4" />
-              <span>{isAm ? 'አድስ' : 'Refresh'}</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void disconnectGoogle()}
-            >
-              <LogOut className="size-4" />
-              <span>{isAm ? 'Google ውጣ' : 'Disconnect Google'}</span>
-            </Button>
-          </div>
-        }
-      />
-
-      {/* Top Hub Tabs (min-h-[44px] touch friendly) */}
+      ) : (
+        <>
+          {/* Top Hub Tabs (min-h-[44px] touch friendly) */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
         {(
           [
@@ -1673,6 +1896,67 @@ export function WorkspaceHubPage() {
           </Card>
         </div>
       )}
+        </>
+      )}
+
+      {/* Modal: Publish Open Academy Google Classroom / Meet Link (No Google Login Required) */}
+      <Modal
+        open={publishModalOpen}
+        onClose={() => setPublishModalOpen(false)}
+        title={isAm ? 'ክፍት Google Classroom / Meet ሊንክ ጨምር' : 'Publish Open Classroom / Meet Link'}
+      >
+        <form onSubmit={handlePublishAcademyClassroom} className="space-y-3">
+          <Field label={isAm ? 'የክፍሉ ስም' : 'Class Name'}>
+            <Input
+              required
+              value={publishForm.name}
+              onChange={(e) => setPublishForm((f) => ({ ...f, name: e.target.value }))}
+              placeholder={isAm ? 'ምሳሌ፦ ሂፍዝ እና ተጅዊድ ደረጃ 1' : 'e.g., Hifz & Tajwid Level 1'}
+            />
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={isAm ? 'ክፍል / ኡስታዝ (አማራጭ)' : 'Section / Ustaz (optional)'}>
+              <Input
+                value={publishForm.section}
+                onChange={(e) => setPublishForm((f) => ({ ...f, section: e.target.value }))}
+                placeholder={isAm ? 'ምሳሌ፦ ኡስታዝ ሙሐመድ' : 'e.g., Ustaz Mohammed'}
+              />
+            </Field>
+            <Field label={isAm ? 'የመቀላቀያ ኮድ (አማራጭ)' : 'Class Code (optional)'}>
+              <Input
+                value={publishForm.enrollmentCode}
+                onChange={(e) => setPublishForm((f) => ({ ...f, enrollmentCode: e.target.value }))}
+                placeholder="abc123d"
+              />
+            </Field>
+          </div>
+          <Field label={isAm ? 'Google Classroom ሊንክ (https://classroom.google.com/...)' : 'Google Classroom URL'}>
+            <Input
+              type="url"
+              value={publishForm.alternateLink}
+              onChange={(e) => setPublishForm((f) => ({ ...f, alternateLink: e.target.value }))}
+              placeholder="https://classroom.google.com/c/..."
+            />
+          </Field>
+          <Field label={isAm ? 'Google Meet ሊንክ (አማራጭ)' : 'Google Meet URL (optional)'}>
+            <Input
+              type="url"
+              value={publishForm.meetUri}
+              onChange={(e) => setPublishForm((f) => ({ ...f, meetUri: e.target.value }))}
+              placeholder="https://meet.google.com/..."
+            />
+          </Field>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setPublishModalOpen(false)}>
+              {isAm ? 'ሰርዝ' : 'Cancel'}
+            </Button>
+            <Button type="submit" disabled={publishBusy}>
+              {publishBusy ? <Loader2 className="size-4 animate-spin" /> : null}
+              <span>{isAm ? 'ለሁሉም ክፍት አድርግ' : 'Publish Open Link'}</span>
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Modal: Create Classroom Course */}
       <Modal

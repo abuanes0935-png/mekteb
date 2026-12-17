@@ -240,13 +240,25 @@ export const WORKSPACE_SCOPES = [
 ] as const;
 
 let cachedWorkspaceAccessToken: string | null = null;
+let cachedWorkspaceTokenUid: string | null = null;
+let cachedWorkspaceGrantedScopes: string[] = [];
 
-export function getWorkspaceAccessToken(): string | null {
+export function getWorkspaceAccessToken(expectedUid?: string | null): string | null {
+  if (!cachedWorkspaceAccessToken) return null;
+  if (expectedUid && cachedWorkspaceTokenUid && expectedUid !== cachedWorkspaceTokenUid) {
+    return null;
+  }
   return cachedWorkspaceAccessToken;
+}
+
+export function getWorkspaceGrantedScopes(): string[] {
+  return cachedWorkspaceGrantedScopes;
 }
 
 export function clearWorkspaceAccessToken(): void {
   cachedWorkspaceAccessToken = null;
+  cachedWorkspaceTokenUid = null;
+  cachedWorkspaceGrantedScopes = [];
 }
 
 export async function signInWithGoogle(redirectRole?: string): Promise<User> {
@@ -254,9 +266,8 @@ export async function signInWithGoogle(redirectRole?: string): Promise<User> {
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
     const cred = await signInWithPopup(auth, provider);
-    const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
-    if (oauthCred?.accessToken) {
-      cachedWorkspaceAccessToken = oauthCred.accessToken;
+    if (cachedWorkspaceTokenUid && cachedWorkspaceTokenUid !== cred.user.uid) {
+      clearWorkspaceAccessToken();
     }
     clearGoogleRedirectPending();
     return cred.user;
@@ -293,6 +304,7 @@ export async function signInWithGoogle(redirectRole?: string): Promise<User> {
 export async function signInWithGoogleWorkspace(): Promise<{
   user: User;
   accessToken: string;
+  grantedScopes: string[];
 }> {
   const provider = new GoogleAuthProvider();
   for (const scope of WORKSPACE_SCOPES) {
@@ -307,8 +319,43 @@ export async function signInWithGoogleWorkspace(): Promise<{
   if (!credential?.accessToken) {
     throw new Error('Failed to obtain Google Workspace access token from sign-in.');
   }
+
+  let grantedScopes: string[] = [];
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    const infoRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(credential.accessToken)}`,
+      { signal: controller.signal }
+    );
+    window.clearTimeout(timer);
+    if (infoRes.ok) {
+      const info = (await infoRes.json()) as { scope?: string };
+      if (typeof info.scope === 'string' && info.scope.trim()) {
+        grantedScopes = info.scope.trim().split(/\s+/).filter(Boolean);
+        const hasAnyWorkspaceScope = grantedScopes.some(
+          (s) =>
+            s.includes('/auth/classroom.') ||
+            s.includes('/auth/meetings.space') ||
+            s.includes('/auth/contacts')
+        );
+        if (!hasAnyWorkspaceScope) {
+          clearWorkspaceAccessToken();
+          throw new Error('INSUFFICIENT_WORKSPACE_SCOPES');
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'INSUFFICIENT_WORKSPACE_SCOPES') {
+      throw err;
+    }
+    // Non-fatal if tokeninfo check was blocked by network; API calls will still validate scopes
+  }
+
   cachedWorkspaceAccessToken = credential.accessToken;
-  return { user: result.user, accessToken: credential.accessToken };
+  cachedWorkspaceTokenUid = result.user.uid;
+  cachedWorkspaceGrantedScopes = grantedScopes;
+  return { user: result.user, accessToken: credential.accessToken, grantedScopes };
 }
 
 export async function sqlAuthFetch(input: string, init: RequestInit = {}): Promise<Response> {
@@ -332,11 +379,8 @@ export async function consumeGoogleRedirectResultDetailed(): Promise<{
 }> {
   try {
     const cred = await getRedirectResult(auth);
-    if (cred) {
-      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
-      if (oauthCred?.accessToken) {
-        cachedWorkspaceAccessToken = oauthCred.accessToken;
-      }
+    if (cred?.user && cachedWorkspaceTokenUid && cachedWorkspaceTokenUid !== cred.user.uid) {
+      clearWorkspaceAccessToken();
     }
     return { user: cred?.user ?? null, error: null };
   } catch (err) {

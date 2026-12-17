@@ -767,5 +767,23 @@ export interface AdhkarReminderConfig {
   updated_at: string;
 }
 
+export type DarsSubject = 'quran' | 'qaida' | 'kitab';
+export type DarsEvaluation = 'excellent' | 'very_good' | 'good' | 'needs_practice';
+export type StudentDailyAttendanceStatus = 'present' | 'absent' | 'late' | 'makeup';
 
-
+export interface DarsLog {
+  id: string;
+  student_id: string;
+  ustaz_id: string;
+  date: string; // YYYY-MM-DD
+  subject: DarsSubject;
+  start_point: string;
+  end_point: string;
+  evaluation: DarsEvaluation;
+  attendance_status: StudentDailyAttendanceStatus;
+  is_makeup?: boolean;
+  makeup_for_date?: string | null;
+  note?: string;
+  created_at: string;
+  updated_at: string;
+}

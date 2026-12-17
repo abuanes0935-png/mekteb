@@ -147,8 +147,8 @@ export function ReportsPage() {
       />
 
       <Card className="mb-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex flex-wrap items-end gap-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
+          <div className="grid gap-3 sm:flex sm:flex-wrap sm:items-end sm:gap-4">
             <Field label={`${t('range')} — ${t('from')}`}>
               <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
             </Field>
@@ -166,7 +166,7 @@ export function ReportsPage() {
         </Card>
       ) : (
         <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard
               label={t('activeStudents')}
               value={report.totals.active}

@@ -10,7 +10,10 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Gauge,
+  Link2,
   Mic,
   MicOff,
   MonitorUp,
@@ -32,16 +35,16 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import {
   LivePenCanvas,
   drawStrokesOnCanvas,
   type LiveAnnotationStroke,
 } from '../components/LivePenCanvas.tsx';
 import { Button, Card, Field, Input, Modal, PageHeader } from '../components/ui.tsx';
-import { apiFetch, getStoredToken, useAppData, useToast } from '../lib/api.tsx';
+import { apiFetch, getStoredToken, useOptionalAppData, useToast } from '../lib/api.tsx';
 import { CENTER_LOGO_URL } from '../lib/centerAssets.ts';
-import { useE2ee } from '../lib/e2eeContext.tsx';
+import { useOptionalE2ee } from '../lib/e2eeContext.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { notifyHostBroadcastState, useHostBroadcastEchoGuard } from '../lib/liveHostGuard.ts';
 import {
@@ -703,19 +706,98 @@ function FollowerStageTile({
   );
 }
 
-export function LiveStreamPage() {
+export interface LiveRoomSummary {
+  roomId: string;
+  title: string;
+  hostActive: boolean;
+  hostName: string;
+  mode: 'camera' | 'screen' | 'audio';
+  viewerCount: number;
+  canHost: boolean;
+  hostKey?: string;
+}
+
+export interface LiveStreamPageProps {
+  roomIdOverride?: string;
+  hostKeyOverride?: string;
+  guestHostName?: string;
+  embeddedJoin?: boolean;
+}
+
+const DEFAULT_FALLBACK_REFRESH = async () => {};
+const DEFAULT_FALLBACK_E2EE = {
+  ready: true,
+  publicKeyJwk: null as JsonWebKey | null,
+  fingerprint: '',
+  encryptSignalForPeer: async (payload: unknown) => payload,
+  decryptSignalFromPeer: async <T,>(payload: unknown): Promise<T | null> => (payload ?? null) as T | null,
+};
+
+export function LiveStreamPage({
+  roomIdOverride,
+  hostKeyOverride,
+  guestHostName = '',
+  embeddedJoin = false,
+}: LiveStreamPageProps = {}) {
   const { role } = useParams<{ role: string }>();
-  const { data, refresh } = useAppData();
+  const [searchParams] = useSearchParams();
+  const appCtx = useOptionalAppData();
+  const e2eeCtx = useOptionalE2ee();
+  const data = appCtx?.data ?? null;
+  const refresh = appCtx?.refresh ?? DEFAULT_FALLBACK_REFRESH;
   const { ready: e2eeReady, publicKeyJwk, fingerprint, encryptSignalForPeer, decryptSignalFromPeer } =
-    useE2ee();
+    e2eeCtx ?? DEFAULT_FALLBACK_E2EE;
   const { t, lang } = useI18n();
   const toast = useToast();
 
-  const activeRole = isValidRole(role) ? role : 'student';
-  const canEdit = isManagerRole(activeRole);
+  const activeRole: Role = hostKeyOverride ? 'ustaz' : isValidRole(role) ? role : 'student';
+  const isManager = isManagerRole(activeRole);
+  const isUstazRole = activeRole === 'ustaz';
+  const isStealthObserverRole =
+    !hostKeyOverride && (activeRole === 'supervisor' || activeRole === 'admin' || activeRole === 'owner');
+  const myPortalUserId = data?.user?.id ?? '';
+  const urlRoomParam = (searchParams.get('roomId') || '').trim();
+  const defaultRoomForUser = roomIdOverride
+    ? roomIdOverride
+    : urlRoomParam
+      ? urlRoomParam
+      : isUstazRole
+        ? myPortalUserId
+          ? `ustaz-${myPortalUserId}`
+          : 'ustaz-room'
+        : 'main';
+
+  const [selectedRoomId, setSelectedRoomId] = useState<string>(defaultRoomForUser);
+  const [roomsList, setRoomsList] = useState<LiveRoomSummary[]>([]);
+  const [stealthMode, setStealthMode] = useState<boolean>(true);
+  const [shareLinks, setShareLinks] = useState<{
+    studentUrl: string;
+    ustazUrl: string;
+    roomId: string;
+  } | null>(null);
+  const [copiedLinkKind, setCopiedLinkKind] = useState<'student' | 'ustaz' | null>(null);
+
+  useEffect(() => {
+    if (roomIdOverride) {
+      setSelectedRoomId(roomIdOverride);
+      return;
+    }
+    if (isUstazRole && myPortalUserId && selectedRoomId === 'ustaz-room') {
+      setSelectedRoomId(`ustaz-${myPortalUserId}`);
+    }
+  }, [isUstazRole, myPortalUserId, roomIdOverride, selectedRoomId]);
+
+  const effectiveRoomId = (roomIdOverride || selectedRoomId || 'main').trim() || 'main';
+  const roomHostKey =
+    hostKeyOverride || roomsList.find((r) => r.roomId === effectiveRoomId)?.hostKey || '';
+  const canEdit = Boolean(hostKeyOverride) || isManager || (isUstazRole && effectiveRoomId !== 'main');
+
   const liveStream = data?.liveStream ?? OFFLINE_STREAM;
   const isLive = Boolean(liveStream.is_live);
-  const resolvedEmbed = isLive ? resolveEmbedPlayer(liveStream.embed_url) : { src: null, kind: null };
+  const resolvedEmbed =
+    isLive && effectiveRoomId === 'main'
+      ? resolveEmbedPlayer(liveStream.embed_url)
+      : { src: null, kind: null };
 
   const [editModal, setEditModal] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -727,7 +809,9 @@ export function LiveStreamPage() {
     is_live: liveStream.is_live,
   });
 
-  // Host broadcast state (Admin / Owner)
+  const canModeratePortal = canEdit && (!hostKeyOverride || Boolean(getStoredToken()));
+
+  // Host broadcast state (Admin / Owner / Ustaz)
   const [hostBroadcasting, setHostBroadcasting] = useState(false);
   const [broadcastMode, setBroadcastMode] = useState<'camera' | 'screen' | 'audio'>('camera');
   const [cameraQuality, setCameraQuality] = useState<CameraQuality>('fhd');
@@ -820,6 +904,21 @@ export function LiveStreamPage() {
   const viewerEchoGuardedRef = useRef(viewerEchoGuarded);
   viewerEchoGuardedRef.current = viewerEchoGuarded;
 
+  const stealthActive =
+    isStealthObserverRole &&
+    !hostBroadcasting &&
+    (activeRole === 'supervisor' || (stealthMode && (effectiveRoomId !== 'main' || !isManager)));
+  const effectiveIsLive =
+    effectiveRoomId === 'main' ? isLive : hostBroadcasting || hostActive || canEdit;
+  const effectiveRoomRef = useRef(effectiveRoomId);
+  effectiveRoomRef.current = effectiveRoomId;
+  const hostKeyRef = useRef(roomHostKey);
+  hostKeyRef.current = roomHostKey;
+  const guestHostNameRef = useRef(guestHostName.trim());
+  guestHostNameRef.current = guestHostName.trim();
+  const stealthActiveRef = useRef(stealthActive);
+  stealthActiveRef.current = stealthActive;
+
   const isEmbeddedFrame =
     typeof window !== 'undefined' &&
     (() => {
@@ -835,12 +934,14 @@ export function LiveStreamPage() {
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const lastAttachedMediaKeyRef = useRef<string>('');
   const localStreamRef = useRef<MediaStream | null>(null);
+  const whiteboardTimerRef = useRef<number>(0);
   const hostActiveRef = useRef(false);
   const hostSessionIdRef = useRef('');
   const relayRecorderRef = useRef<MediaRecorder | null>(null);
   const relaySeqRef = useRef(0);
   const lastKeyframeResetAtRef = useRef(0);
   const hostResyncInFlightRef = useRef(false);
+  const hostStartInFlightRef = useRef(false);
   const lastHostResyncAtRef = useRef(0);
   const hostResyncNeededRef = useRef(false);
   const universalHostStateRef = useRef({
@@ -917,6 +1018,55 @@ export function LiveStreamPage() {
     ((msg: Extract<LiveWsIncomingMessage, { type: 'av-frame' }>) => void) | null
   >(null);
 
+  const hostPostJson = useCallback(
+    async <T,>(authedPath: string, publicPath: string, payload: Record<string, unknown>): Promise<T> => {
+      if (hostKeyRef.current && !getStoredToken()) {
+        const res = await fetch(publicPath, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            roomId: effectiveRoomRef.current,
+            hostKey: hostKeyRef.current,
+            ...(guestHostNameRef.current ? { hostName: guestHostNameRef.current } : {}),
+          }),
+        });
+        const dataJson = (await res.json().catch(() => ({}))) as T & { error?: string };
+        if (!res.ok) {
+          throw new Error(dataJson.error || `Request failed (${res.status})`);
+        }
+        return dataJson;
+      }
+      return apiFetch<T>(authedPath, {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({ ...payload, roomId: effectiveRoomRef.current }),
+      });
+    },
+    [activeRole]
+  );
+
+  // Fetch active classroom rooms list for Staff / Ustaz switcher
+  useEffect(() => {
+    if (hostKeyOverride || !getStoredToken()) return;
+    let cancelled = false;
+    const loadRooms = () => {
+      apiFetch<{ rooms?: LiveRoomSummary[] }>('/api/live/rooms', { role: activeRole })
+        .then((res) => {
+          if (!cancelled && Array.isArray(res.rooms)) {
+            setRoomsList(res.rooms);
+          }
+        })
+        .catch(() => {});
+    };
+    loadRooms();
+    const timer = window.setInterval(loadRooms, 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeRole, hostKeyOverride]);
+
   const cleanupHostStagePeer = useCallback((peerId: string) => {
     const entry = hostStagePcsRef.current.get(peerId);
     if (entry) {
@@ -967,6 +1117,10 @@ export function LiveStreamPage() {
   }, [cleanupAllHostStagePeers]);
 
   const cleanupLocalMedia = useCallback(() => {
+    if (whiteboardTimerRef.current) {
+      window.clearInterval(whiteboardTimerRef.current);
+      whiteboardTimerRef.current = 0;
+    }
     const stream = localStreamRef.current;
     if (stream) {
       for (const track of stream.getTracks()) {
@@ -1080,19 +1234,19 @@ export function LiveStreamPage() {
                 }
               }
               const token = getStoredToken();
-              if (!token) return;
-              const resp = await fetch(
-                `/api/live/relay/chunk?sessionId=${encodeURIComponent(sessionId)}&seq=${seq}&mimeType=${encodeURIComponent(mimeType)}`,
-                {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/octet-stream',
-                    Authorization: `Bearer ${token}`,
-                    'x-active-role': activeRole,
-                  },
-                  body: buf,
-                }
-              ).catch(() => null);
+              const isPublicHost = Boolean(hostKeyRef.current) && !token;
+              if (!token && !isPublicHost) return;
+              const chunkUrl = isPublicHost
+                ? `/api/live/public/relay/chunk?roomId=${encodeURIComponent(effectiveRoomRef.current)}&hostKey=${encodeURIComponent(hostKeyRef.current)}&sessionId=${encodeURIComponent(sessionId)}&seq=${seq}&mimeType=${encodeURIComponent(mimeType)}`
+                : `/api/live/relay/chunk?roomId=${encodeURIComponent(effectiveRoomRef.current)}&sessionId=${encodeURIComponent(sessionId)}&seq=${seq}&mimeType=${encodeURIComponent(mimeType)}`;
+              const resp = await fetch(chunkUrl, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/octet-stream',
+                  ...(token ? { Authorization: `Bearer ${token}`, 'x-active-role': activeRole } : {}),
+                },
+                body: buf,
+              }).catch(() => null);
               if (resp && resp.status === 409) {
                 hostResyncNeededRef.current = true;
               }
@@ -1441,29 +1595,71 @@ export function LiveStreamPage() {
       cleanupLocalMedia();
       if (notifyServer && canEdit) {
         try {
-          await apiFetch('/api/live/host/state', {
-            method: 'POST',
-            role: activeRole,
-            body: JSON.stringify({ active: false }),
+          await hostPostJson('/api/live/host/state', '/api/live/public/host/state', {
+            active: false,
           });
         } catch {
           // ignore cleanup failure
         }
       }
     },
-    [activeRole, canEdit, cleanupHostPeers, cleanupLocalMedia, stopHostRelay, stopRecording]
+    [canEdit, cleanupHostPeers, cleanupLocalMedia, hostPostJson, stopHostRelay, stopRecording]
   );
 
   const acquireCameraOrAudio = useCallback(
     async (
-      mode: 'camera' | 'screen' | 'audio',
+      mode: 'camera' | 'screen' | 'whiteboard' | 'audio',
       quality: CameraQuality,
       deviceIdOverride?: string
-    ): Promise<{ stream: MediaStream; effectiveMode: 'camera' | 'screen' | 'audio' }> => {
-      let effectiveMode: 'camera' | 'screen' | 'audio' = mode;
+    ): Promise<{
+      stream: MediaStream;
+      effectiveMode: 'camera' | 'screen' | 'audio';
+      whiteboard?: boolean;
+    }> => {
+      let effectiveMode: 'camera' | 'screen' | 'audio' =
+        mode === 'whiteboard' ? 'screen' : mode;
       const spec = CAMERA_QUALITY_SPECS[quality];
       const targetDeviceId = deviceIdOverride ?? selectedDeviceId;
       let stream: MediaStream;
+
+      if (mode === 'whiteboard') {
+        const board = document.createElement('canvas');
+        board.width = 1280;
+        board.height = 720;
+        const bctx = board.getContext('2d');
+        const renderBoard = () => {
+          if (!bctx) return;
+          bctx.fillStyle = '#FFFDF7';
+          bctx.fillRect(0, 0, board.width, board.height);
+          bctx.strokeStyle = 'rgba(18, 49, 43, 0.08)';
+          bctx.lineWidth = 1;
+          for (let y = 84; y < board.height; y += 54) {
+            bctx.beginPath();
+            bctx.moveTo(28, y);
+            bctx.lineTo(board.width - 28, y);
+            bctx.stroke();
+          }
+          bctx.fillStyle = '#12312B';
+          bctx.fillRect(0, 0, board.width, 52);
+          bctx.fillStyle = '#F5E7C1';
+          bctx.font = 'bold 20px system-ui, sans-serif';
+          bctx.fillText('Al-Falah Live Whiteboard · የኡስታዝ ሰሌዳ', 28, 33);
+          drawStrokesOnCanvas(bctx, board.width, board.height, annotationsRef.current);
+        };
+        renderBoard();
+        if (whiteboardTimerRef.current) {
+          window.clearInterval(whiteboardTimerRef.current);
+        }
+        whiteboardTimerRef.current = window.setInterval(renderBoard, 66);
+        const capStream = board.captureStream(20);
+        try {
+          const micStream = await navigator.mediaDevices.getUserMedia({ audio: HOST_AUDIO_CONSTRAINTS });
+          stream = new MediaStream([...capStream.getVideoTracks(), ...micStream.getAudioTracks()]);
+        } catch {
+          stream = capStream;
+        }
+        return { stream, effectiveMode: 'screen', whiteboard: true };
+      }
 
       if (mode === 'screen') {
         const displayStream = await navigator.mediaDevices.getDisplayMedia({
@@ -1581,17 +1777,18 @@ export function LiveStreamPage() {
 
   const startBroadcast = useCallback(
     async (
-      mode: 'camera' | 'screen' | 'audio',
+      mode: 'camera' | 'screen' | 'whiteboard' | 'audio',
       deviceIdOverride?: string,
       listenFallbackOnFail = false
     ): Promise<boolean> => {
       if (!canEdit) return false;
-      if (!navigator.mediaDevices && !listenFallbackOnFail) {
+      if (!navigator.mediaDevices && !listenFallbackOnFail && mode !== 'whiteboard') {
         setDisplayCaptureBlocked(true);
         toast.error(t('mediaPermissionDenied'));
         return false;
       }
       setBusy(true);
+      hostStartInFlightRef.current = true;
       setDisplayCaptureBlocked(false);
       setNoFrameAlert(false);
       try {
@@ -1608,6 +1805,16 @@ export function LiveStreamPage() {
           if (listenFallbackOnFail && mode === 'audio') {
             stream = new MediaStream();
             effectiveMode = 'audio';
+          } else if (mode === 'screen') {
+            // Mobile browsers / restricted WebViews that block getDisplayMedia automatically launch the live Whiteboard + Pen inside the app
+            const wb = await acquireCameraOrAudio('whiteboard', cameraQuality, deviceIdOverride);
+            stream = wb.stream;
+            effectiveMode = wb.effectiveMode;
+            toast.success(
+              lang === 'am'
+                ? 'ስክሪን ሸር በስልክ ስለተገደበ ነጭ ሰሌዳ + እስክሪብቶ ተከፍቷል።'
+                : 'Opened In-App Whiteboard + Pen automatically.'
+            );
           } else {
             throw acqErr;
           }
@@ -1646,30 +1853,32 @@ export function LiveStreamPage() {
         setBroadcastMode(effectiveMode);
         setMicMuted(false);
         setCamOff(effectiveMode === 'audio');
-        hostActiveRef.current = true;
-        setHostBroadcasting(true);
+        // Auto-enable Pen Annotation whenever teaching via Screen Share or Whiteboard
+        if (effectiveMode === 'screen' || isUstazRole || Boolean(hostKeyRef.current)) {
+          setPenEnabled(true);
+        }
         void refreshVideoDevices();
 
-        const hostStateRes = await apiFetch<{
+        const hostStateRes = await hostPostJson<{
           hostActive: boolean;
           sessionId?: string;
-        }>('/api/live/host/state', {
-          method: 'POST',
-          role: activeRole,
-          body: JSON.stringify({
-            active: true,
-            sessionReset: true,
-            mode: effectiveMode,
-            quality: cameraQuality,
-            hostMicMuted: false,
-            hostPubKey: e2eeToolsRef.current.publicKeyJwk ?? null,
-          }),
+        }>('/api/live/host/state', '/api/live/public/host/state', {
+          active: true,
+          sessionReset: true,
+          mode: effectiveMode,
+          quality: cameraQuality,
+          hostMicMuted: false,
+          hostPubKey: e2eeToolsRef.current.publicKeyJwk ?? null,
         });
         const newSessionId = hostStateRes.sessionId || `ls-${Date.now().toString(36)}`;
         hostSessionIdRef.current = newSessionId;
+        hostActiveRef.current = true;
+        setHostBroadcasting(true);
         notifyHostBroadcastState(true, newSessionId);
         startHostRelay(stream, newSessionId, effectiveMode);
-        await refresh();
+        if (!hostKeyRef.current) {
+          await refresh().catch(() => {});
+        }
         return true;
       } catch (err) {
         stopHostRelay();
@@ -1695,16 +1904,19 @@ export function LiveStreamPage() {
         }
         return false;
       } finally {
+        hostStartInFlightRef.current = false;
         setBusy(false);
       }
     },
     [
       acquireCameraOrAudio,
-      activeRole,
       cameraQuality,
       canEdit,
       cleanupLocalMedia,
       cleanupViewerPeer,
+      hostPostJson,
+      isUstazRole,
+      lang,
       refresh,
       refreshVideoDevices,
       startHostRelay,
@@ -1741,10 +1953,9 @@ export function LiveStreamPage() {
       universalHostStateRef.current.cameraQuality = nextQ;
       startHostRelay(stream, hostSessionIdRef.current, broadcastMode);
     }
-    void apiFetch('/api/live/host/state', {
-      method: 'POST',
-      role: activeRole,
-      body: JSON.stringify({ active: true, quality: nextQ }),
+    void hostPostJson('/api/live/host/state', '/api/live/public/host/state', {
+      active: true,
+      quality: nextQ,
     }).catch(() => {});
   }
 
@@ -1803,17 +2014,17 @@ export function LiveStreamPage() {
           localStreamRef.current = freshStream;
           setLocalStream(freshStream);
           setBroadcastMode(effectiveMode);
-          const resetRes = await apiFetch<{ sessionId?: string }>('/api/live/host/state', {
-            method: 'POST',
-            role: activeRole,
-            body: JSON.stringify({
+          const resetRes = await hostPostJson<{ sessionId?: string }>(
+            '/api/live/host/state',
+            '/api/live/public/host/state',
+            {
               active: true,
               sessionReset: true,
               mode: effectiveMode,
               quality: cameraQuality,
               hostPubKey: e2eeToolsRef.current.publicKeyJwk ?? null,
-            }),
-          }).catch(() => ({ sessionId: hostSessionIdRef.current }));
+            }
+          ).catch(() => ({ sessionId: hostSessionIdRef.current }));
           const nextSid = resetRes.sessionId || hostSessionIdRef.current;
           hostSessionIdRef.current = nextSid;
           if (nextSid) {
@@ -1846,10 +2057,9 @@ export function LiveStreamPage() {
     }
     setMicMuted(nextMuted);
     if (hostBroadcasting) {
-      void apiFetch('/api/live/host/state', {
-        method: 'POST',
-        role: activeRole,
-        body: JSON.stringify({ active: true, hostMicMuted: nextMuted }),
+      void hostPostJson('/api/live/host/state', '/api/live/public/host/state', {
+        active: true,
+        hostMicMuted: nextMuted,
       }).catch(() => {});
     }
   }
@@ -1867,13 +2077,10 @@ export function LiveStreamPage() {
   async function handleCommitStroke(stroke: LiveAnnotationStroke) {
     setAnnotations((prev) => [...prev, stroke]);
     try {
-      const res = await apiFetch<{ annotations: LiveAnnotationStroke[]; revision: number }>(
+      const res = await hostPostJson<{ annotations: LiveAnnotationStroke[]; revision: number }>(
         '/api/live/annotations',
-        {
-          method: 'POST',
-          role: activeRole,
-          body: JSON.stringify({ action: 'add', stroke }),
-        }
+        '/api/live/public/annotations',
+        { action: 'add', stroke }
       );
       lastAnnRevRef.current = res.revision;
       setAnnotations(res.annotations);
@@ -1884,13 +2091,10 @@ export function LiveStreamPage() {
 
   async function handleAnnotationAction(action: 'undo' | 'clear') {
     try {
-      const res = await apiFetch<{ annotations: LiveAnnotationStroke[]; revision: number }>(
+      const res = await hostPostJson<{ annotations: LiveAnnotationStroke[]; revision: number }>(
         '/api/live/annotations',
-        {
-          method: 'POST',
-          role: activeRole,
-          body: JSON.stringify({ action }),
-        }
+        '/api/live/public/annotations',
+        { action }
       );
       lastAnnRevRef.current = res.revision;
       setAnnotations(res.annotations);
@@ -2637,14 +2841,13 @@ export function LiveStreamPage() {
   // Sync host E2EE public key whenever ready while broadcasting
   useEffect(() => {
     if (!canEdit || !hostBroadcasting || !publicKeyJwk) return;
-    void apiFetch('/api/live/host/state', {
-      method: 'POST',
-      role: activeRole,
-      body: JSON.stringify({ active: true, hostPubKey: publicKeyJwk }),
+    void hostPostJson('/api/live/host/state', '/api/live/public/host/state', {
+      active: true,
+      hostPubKey: publicKeyJwk,
     }).catch(() => {});
-  }, [activeRole, canEdit, hostBroadcasting, publicKeyJwk]);
+  }, [canEdit, hostBroadcasting, hostPostJson, publicKeyJwk]);
 
-  // Auto-start or auto-stop follower Audio+Video stage when Admin toggles ON/OFF
+  // Auto-start or auto-stop follower Audio+Video stage when Admin toggles ON/OFF (never triggers in stealth mode)
   useEffect(() => {
     const wasAllowed = prevViewerStageAllowedRef.current;
     prevViewerStageAllowedRef.current = viewerStageAllowed;
@@ -2654,7 +2857,15 @@ export function LiveStreamPage() {
       setViewerStageNeedsTap(false);
       setViewerStageError('');
     }
-    if (canEdit || !isLive || !hostActive || hostBroadcasting || resolvedEmbed.src || !viewerStageAllowed) {
+    if (
+      canEdit ||
+      stealthActive ||
+      !effectiveIsLive ||
+      !hostActive ||
+      hostBroadcasting ||
+      resolvedEmbed.src ||
+      !viewerStageAllowed
+    ) {
       if (wasAllowed && !viewerStageAllowed && hostActive) {
         setViewerStageNoticeOff(true);
       }
@@ -2673,11 +2884,12 @@ export function LiveStreamPage() {
   }, [
     canEdit,
     e2eeReady,
+    effectiveIsLive,
     hostActive,
     hostBroadcasting,
-    isLive,
     resolvedEmbed.src,
     startViewerStage,
+    stealthActive,
     stopViewerStage,
     viewerStageActive,
     viewerStageAllowed,
@@ -2722,19 +2934,32 @@ export function LiveStreamPage() {
     return () => {
       notifyHostBroadcastState(false);
       const token = getStoredToken();
-      if (hostActiveRef.current && token) {
-        void fetch('/api/live/host/state', {
-          method: 'POST',
-          keepalive: true,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-            'x-active-role': activeRole,
-          },
-          body: JSON.stringify({ active: false }),
-        }).catch(() => {});
+      if (hostActiveRef.current) {
+        if (hostKeyRef.current && !token) {
+          void fetch('/api/live/public/host/state', {
+            method: 'POST',
+            keepalive: true,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              active: false,
+              roomId: effectiveRoomRef.current,
+              hostKey: hostKeyRef.current,
+            }),
+          }).catch(() => {});
+        } else if (token) {
+          void fetch('/api/live/host/state', {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'x-active-role': activeRole,
+            },
+            body: JSON.stringify({ active: false, roomId: effectiveRoomRef.current }),
+          }).catch(() => {});
+        }
       }
-      if (viewerJoinedRef.current && token) {
+      if (viewerJoinedRef.current && token && !stealthActiveRef.current) {
         void fetch('/api/live/signal', {
           method: 'POST',
           keepalive: true,
@@ -2746,6 +2971,7 @@ export function LiveStreamPage() {
           body: JSON.stringify({
             fromId: viewerIdRef.current,
             toId: 'host',
+            roomId: effectiveRoomRef.current,
             type: 'viewer-leave',
           }),
         }).catch(() => {});
@@ -2778,17 +3004,26 @@ export function LiveStreamPage() {
 
   // Fast offline/embed sync so waiting viewers & admins receive live stream start and live polls immediately
   useEffect(() => {
-    if (hostBroadcasting || (isLive && !resolvedEmbed.src)) return;
+    if (hostBroadcasting || (effectiveIsLive && !resolvedEmbed.src)) return;
+    if (hostKeyRef.current && !getStoredToken()) return;
     let cancelled = false;
     const pollSync = () => {
-      apiFetch<LivePollResponse>(`/api/live/poll?peerId=${encodeURIComponent(viewerIdRef.current)}`, {
+      const qs = new URLSearchParams({
+        peerId: viewerIdRef.current,
+        roomId: effectiveRoomRef.current,
+      });
+      if (stealthActiveRef.current) qs.set('stealth', '1');
+      apiFetch<LivePollResponse>(`/api/live/poll?${qs.toString()}`, {
         role: activeRole,
       })
         .then((res) => {
           if (cancelled) return;
           if (res.activePoll !== undefined) setActivePoll(res.activePoll);
           if (res.captions) setCaptionState(res.captions);
-          if (res.hostActive && !isLive) {
+          if (res.hostActive) {
+            setHostActive(true);
+          }
+          if (res.hostActive && !isLive && effectiveRoomRef.current === 'main') {
             void refresh();
           }
         })
@@ -2799,21 +3034,26 @@ export function LiveStreamPage() {
       peerId: viewerIdRef.current,
       token: getStoredToken(),
       role: activeRole,
+      roomId: effectiveRoomId,
+      stealth: stealthActive,
       onMessage: (msg) => {
         if (cancelled) return;
         if (msg.type === 'poll-state') {
           setActivePoll(msg.activePoll);
         } else if (msg.type === 'caption-state') {
           setCaptionState(msg.captions);
-        } else if (msg.type === 'host-state' && msg.hostActive && !isLive) {
-          void refresh();
+        } else if (msg.type === 'host-state' && msg.hostActive) {
+          setHostActive(true);
+          if (!isLive && effectiveRoomRef.current === 'main') {
+            void refresh();
+          }
         }
       },
     });
 
     pollSync();
     const timer = window.setInterval(() => {
-      if (!isLive) {
+      if (!isLive && effectiveRoomRef.current === 'main') {
         apiFetch<{ liveStream: LiveStreamConfig }>('/api/live-stream', { role: activeRole })
           .then((res) => {
             if (!cancelled && res.liveStream?.is_live) {
@@ -2831,7 +3071,7 @@ export function LiveStreamPage() {
       wsClient.close();
       window.clearInterval(timer);
     };
-  }, [activeRole, hostBroadcasting, isLive, refresh, resolvedEmbed.src]);
+  }, [activeRole, effectiveIsLive, effectiveRoomId, hostBroadcasting, isLive, refresh, resolvedEmbed.src, stealthActive]);
 
   // Host WebRTC signaling WebSocket + HTTP fallback polling loop
   useEffect(() => {
@@ -2855,6 +3095,7 @@ export function LiveStreamPage() {
         ws.send({
           type: 'signal',
           toId,
+          roomId: effectiveRoomRef.current,
           signalType: type,
           payload,
           fromPubKey: curPub ?? null,
@@ -2862,16 +3103,12 @@ export function LiveStreamPage() {
       ) {
         return;
       }
-      await apiFetch('/api/live/signal', {
-        method: 'POST',
-        role: activeRole,
-        body: JSON.stringify({
-          fromId: 'host',
-          toId,
-          type,
-          payload,
-          fromPubKey: curPub ?? null,
-        }),
+      await hostPostJson('/api/live/signal', '/api/live/public/signal', {
+        fromId: 'host',
+        toId,
+        type,
+        payload,
+        fromPubKey: curPub ?? null,
       });
     };
 
@@ -3107,11 +3344,25 @@ export function LiveStreamPage() {
     };
 
     const tick = async () => {
+      if (hostStartInFlightRef.current) return;
       try {
-        const res = await apiFetch<LivePollResponse>('/api/live/poll?peerId=host', {
-          role: activeRole,
-        });
-        if (cancelled) return;
+        let res: LivePollResponse;
+        if (hostKeyRef.current && !getStoredToken()) {
+          const qs = new URLSearchParams({
+            peerId: 'host',
+            roomId: effectiveRoomRef.current,
+            hostKey: hostKeyRef.current,
+          });
+          const resp = await fetch(`/api/live/public/poll?${qs.toString()}`);
+          if (!resp.ok) return;
+          res = (await resp.json()) as LivePollResponse;
+        } else {
+          res = await apiFetch<LivePollResponse>(
+            `/api/live/poll?peerId=host&roomId=${encodeURIComponent(effectiveRoomRef.current)}`,
+            { role: activeRole }
+          );
+        }
+        if (cancelled || hostStartInFlightRef.current) return;
 
         const serverLostBroadcast =
           hostActiveRef.current &&
@@ -3132,19 +3383,16 @@ export function LiveStreamPage() {
           try {
             const stream = localStreamRef.current!;
             const st = universalHostStateRef.current;
-            const resync = await apiFetch<{ hostActive: boolean; sessionId?: string }>(
+            const resync = await hostPostJson<{ hostActive: boolean; sessionId?: string }>(
               '/api/live/host/state',
+              '/api/live/public/host/state',
               {
-                method: 'POST',
-                role: activeRole,
-                body: JSON.stringify({
-                  active: true,
-                  sessionReset: true,
-                  mode: st.broadcastMode,
-                  quality: st.cameraQuality,
-                  hostMicMuted: st.micMuted,
-                  hostPubKey: e2eeToolsRef.current.publicKeyJwk ?? null,
-                }),
+                active: true,
+                sessionReset: true,
+                mode: st.broadcastMode,
+                quality: st.cameraQuality,
+                hostMicMuted: st.micMuted,
+                hostPubKey: e2eeToolsRef.current.publicKeyJwk ?? null,
               }
             );
             const recoveredSid =
@@ -3200,7 +3448,7 @@ export function LiveStreamPage() {
           lastAnnRevRef.current = res.annotationRevision;
           setAnnotations(res.annotations);
         }
-        for (const sig of res.signals) {
+        for (const sig of res.signals ?? []) {
           await handleHostSignal(sig).catch(() => {});
         }
       } catch {
@@ -3210,14 +3458,30 @@ export function LiveStreamPage() {
 
     const wsClient = new LiveSocketClient({
       peerId: 'host',
-      token: getStoredToken(),
-      role: activeRole,
+      token: hostKeyRef.current ? null : getStoredToken(),
+      role: hostKeyRef.current ? null : activeRole,
+      roomId: effectiveRoomId,
+      hostKey: roomHostKey || undefined,
       onMessage: (msg) => {
         if (cancelled) return;
         if (msg.type === 'signal' && msg.signal) {
           void handleHostSignal(msg.signal as LiveSignalMsg).catch(() => {});
         } else if (msg.type === 'av-demand' && msg.requested) {
           setUniversalRelayRequested(true);
+        } else if (msg.type === 'relay-need-keyframe') {
+          if (
+            hostActiveRef.current &&
+            hostSessionIdRef.current &&
+            localStreamRef.current &&
+            Date.now() - lastKeyframeResetAtRef.current > 4000
+          ) {
+            lastKeyframeResetAtRef.current = Date.now();
+            startHostRelay(
+              localStreamRef.current,
+              hostSessionIdRef.current,
+              universalHostStateRef.current.broadcastMode
+            );
+          }
         } else if (msg.type === 'poll-state') {
           setActivePoll(msg.activePoll);
         } else if (msg.type === 'caption-state') {
@@ -3266,7 +3530,7 @@ export function LiveStreamPage() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
-  }, [activeRole, canEdit, cleanupHostStagePeer, hostBroadcasting, startHostRelay, t, toast]);
+  }, [activeRole, canEdit, cleanupHostStagePeer, effectiveRoomId, hostBroadcasting, hostPostJson, roomHostKey, startHostRelay, t, toast]);
 
   // Host live speech-to-text streaming (Gemini Live Audio 16kHz PCM, or browser SpeechRecognition fallback if GEMINI_API_KEY unavailable)
   useEffect(() => {
@@ -3667,14 +3931,15 @@ export function LiveStreamPage() {
     };
   }, [activeRole, canEdit, hostBroadcasting, localStream, universalRelayRequested]);
 
-  // Viewer WebRTC signaling polling loop + relay fallback trigger
+  // Viewer WebRTC signaling polling loop + relay fallback trigger (uses invisible MSE/AV relay when stealthActive)
   useEffect(() => {
-    if (!e2eeReady || hostBroadcasting || !isLive || resolvedEmbed.src) {
+    if (!e2eeReady || hostBroadcasting || !effectiveIsLive || resolvedEmbed.src) {
       stopViewerRelay();
       stopUniversalRelay();
       cleanupViewerPeer();
       return;
     }
+    if (hostKeyRef.current && !getStoredToken()) return;
     let cancelled = false;
     const viewerId = viewerIdRef.current;
 
@@ -3723,6 +3988,8 @@ export function LiveStreamPage() {
       rawPayload?: unknown,
       forcePlain = false
     ) => {
+      // Never send any viewer presence/signaling packet while Admin/Supervisor is stealth-observing
+      if (stealthActiveRef.current) return;
       const { publicKeyJwk: curPub, encryptSignalForPeer: enc } = e2eeToolsRef.current;
       const usePlainFallback = forcePlain || viewerDecryptFailCountRef.current > 0;
       const hostPub = usePlainFallback ? null : hostPubKeyRef.current;
@@ -3739,6 +4006,7 @@ export function LiveStreamPage() {
         ws.send({
           type: 'signal',
           toId: 'host',
+          roomId: effectiveRoomRef.current,
           signalType: type,
           ...(payload !== undefined ? { payload } : {}),
           fromPubKey: usePlainFallback ? null : (curPub ?? null),
@@ -3752,6 +4020,7 @@ export function LiveStreamPage() {
         body: JSON.stringify({
           fromId: viewerId,
           toId: 'host',
+          roomId: effectiveRoomRef.current,
           type,
           ...(payload !== undefined ? { payload } : {}),
           fromPubKey: usePlainFallback ? null : (curPub ?? null),
@@ -3760,6 +4029,7 @@ export function LiveStreamPage() {
     };
 
     const handleViewerSignal = async (sig: LiveSignalMsg) => {
+      if (stealthActiveRef.current) return;
       if (sig.fromPubKey && viewerDecryptFailCountRef.current === 0) {
         hostPubKeyRef.current = sig.fromPubKey;
       }
@@ -3921,10 +4191,14 @@ export function LiveStreamPage() {
 
     const tick = async () => {
       try {
-        const res = await apiFetch<LivePollResponse>(
-          `/api/live/poll?peerId=${encodeURIComponent(viewerId)}`,
-          { role: activeRole }
-        );
+        const pollQs = new URLSearchParams({
+          peerId: viewerId,
+          roomId: effectiveRoomRef.current,
+        });
+        if (stealthActiveRef.current) pollQs.set('stealth', '1');
+        const res = await apiFetch<LivePollResponse>(`/api/live/poll?${pollQs.toString()}`, {
+          role: activeRole,
+        });
         if (cancelled) return;
         const incomingSession = res.sessionId || (res.startedAt ? String(res.startedAt) : '');
         if (
@@ -3993,13 +4267,15 @@ export function LiveStreamPage() {
           viewerWaitingSinceRef.current = Date.now();
         }
 
-        for (const sig of res.signals) {
-          await handleViewerSignal(sig).catch(() => {});
+        if (!stealthActiveRef.current) {
+          for (const sig of res.signals) {
+            await handleViewerSignal(sig).catch(() => {});
+          }
         }
 
         const pc = viewerPcRef.current;
         const remoteMs = viewerRemoteStreamRef.current;
-        if (pc && remoteMs && isPcIceConnected(pc) && !viewerWebRtcFlowingRef.current) {
+        if (!stealthActiveRef.current && pc && remoteMs && isPcIceConnected(pc) && !viewerWebRtcFlowingRef.current) {
           const stats = await pc.getStats().catch(() => null);
           if (stats) {
             stats.forEach((rep) => {
@@ -4017,42 +4293,44 @@ export function LiveStreamPage() {
           }
         }
 
-        const hasLiveWebRtc = isPcFlowingMedia(pc, remoteMs);
+        const hasLiveWebRtc = !stealthActiveRef.current && isPcFlowingMedia(pc, remoteMs);
 
         const now = Date.now();
-        const pcStalledNoMedia =
-          Boolean(pc) &&
-          !hasLiveWebRtc &&
-          viewerPcCreatedAtRef.current > 0 &&
-          now - viewerPcCreatedAtRef.current > 4500;
-        const pcDisconnectedTooLong =
-          Boolean(pc) &&
-          viewerDisconnectedAtRef.current > 0 &&
-          now - viewerDisconnectedAtRef.current > 2500;
-        const joinTimedOut =
-          viewerJoinedRef.current &&
-          !viewerPcRef.current &&
-          now - viewerJoinedAtRef.current > 3000;
+        if (!stealthActiveRef.current) {
+          const pcStalledNoMedia =
+            Boolean(pc) &&
+            !hasLiveWebRtc &&
+            viewerPcCreatedAtRef.current > 0 &&
+            now - viewerPcCreatedAtRef.current > 4500;
+          const pcDisconnectedTooLong =
+            Boolean(pc) &&
+            viewerDisconnectedAtRef.current > 0 &&
+            now - viewerDisconnectedAtRef.current > 2500;
+          const joinTimedOut =
+            viewerJoinedRef.current &&
+            !viewerPcRef.current &&
+            now - viewerJoinedAtRef.current > 3000;
 
-        if (pcStalledNoMedia || pcDisconnectedTooLong) {
-          cleanupViewerPeer();
-        } else if (joinTimedOut) {
-          viewerJoinedRef.current = false;
-        }
-
-        if (!viewerJoinedRef.current) {
-          viewerJoinedRef.current = true;
-          viewerJoinedAtRef.current = Date.now();
-          await sendViewerSignal('viewer-join').catch(() => {
+          if (pcStalledNoMedia || pcDisconnectedTooLong) {
+            cleanupViewerPeer();
+          } else if (joinTimedOut) {
             viewerJoinedRef.current = false;
-            viewerJoinedAtRef.current = 0;
-          });
+          }
+
+          if (!viewerJoinedRef.current) {
+            viewerJoinedRef.current = true;
+            viewerJoinedAtRef.current = Date.now();
+            await sendViewerSignal('viewer-join').catch(() => {
+              viewerJoinedRef.current = false;
+              viewerJoinedAtRef.current = 0;
+            });
+          }
         }
 
         if (hasLiveWebRtc) {
           stopViewerRelay();
           stopUniversalRelay();
-        } else if (now - viewerWaitingSinceRef.current > 300) {
+        } else if (stealthActiveRef.current || now - viewerWaitingSinceRef.current > 250) {
           const canUseMse = Boolean(
             res.relayAvailable &&
               res.relaySessionId &&
@@ -4078,6 +4356,8 @@ export function LiveStreamPage() {
       peerId: viewerId,
       token: getStoredToken(),
       role: activeRole,
+      roomId: effectiveRoomId,
+      stealth: stealthActive,
       onMessage: (msg) => {
         if (cancelled) return;
         if (msg.type === 'signal' && msg.signal) {
@@ -4117,7 +4397,7 @@ export function LiveStreamPage() {
           if (msg.hostPubKey !== undefined && viewerDecryptFailCountRef.current === 0) {
             hostPubKeyRef.current = msg.hostPubKey ?? null;
           }
-          if (!viewerJoinedRef.current) {
+          if (!stealthActiveRef.current && !viewerJoinedRef.current) {
             viewerJoinedRef.current = true;
             viewerJoinedAtRef.current = Date.now();
             void sendViewerSignal('viewer-join').catch(() => {
@@ -4188,21 +4468,23 @@ export function LiveStreamPage() {
     activeRole,
     cleanupViewerPeer,
     e2eeReady,
+    effectiveIsLive,
+    effectiveRoomId,
     hostBroadcasting,
-    isLive,
     resolvedEmbed.src,
+    stealthActive,
     stopUniversalRelay,
     stopViewerRelay,
     stopViewerStage,
   ]);
 
-  // Built-in Server HTTP MSE Live Relay player when WebRTC P2P is blocked by NAT/firewall
+  // Built-in Server HTTP MSE Live Relay player when WebRTC P2P is blocked or observing in Stealth Mode
   useEffect(() => {
     if (
       !relayActive ||
       !hostActive ||
       hostBroadcasting ||
-      !isLive ||
+      !effectiveIsLive ||
       resolvedEmbed.src ||
       !relayPollInfo.available ||
       !relayPollInfo.sessionId ||
@@ -4335,7 +4617,14 @@ export function LiveStreamPage() {
     const pullLoop = async () => {
       if (cancelled) return;
       try {
-        const epochParam = activeEpoch >= 0 ? `&epoch=${activeEpoch}` : '';
+        const pullQs = new URLSearchParams({
+          peerId: viewerIdRef.current,
+          roomId: effectiveRoomRef.current,
+          sessionId,
+          afterSeq: String(afterSeq),
+        });
+        if (activeEpoch >= 0) pullQs.set('epoch', String(activeEpoch));
+        if (stealthActiveRef.current) pullQs.set('stealth', '1');
         const res = await apiFetch<{
           active: boolean;
           sessionId: string;
@@ -4345,10 +4634,7 @@ export function LiveStreamPage() {
           needKeyframe?: boolean;
           initB64?: string;
           chunks: Array<{ seq: number; b64: string }>;
-        }>(
-          `/api/live/relay/pull?peerId=${encodeURIComponent(viewerIdRef.current)}&sessionId=${encodeURIComponent(sessionId)}&afterSeq=${afterSeq}${epochParam}`,
-          { role: activeRole }
-        );
+        }>(`/api/live/relay/pull?${pullQs.toString()}`, { role: activeRole });
         if (cancelled || !res.active || res.sessionId !== sessionId) return;
 
         if (typeof res.epoch === 'number') {
@@ -4376,7 +4662,7 @@ export function LiveStreamPage() {
 
         const el = remoteVideoRef.current;
         if (
-          Date.now() - mseStartedAt > 2800 &&
+          Date.now() - mseStartedAt > 4500 &&
           (!el || !el.buffered || el.buffered.length === 0)
         ) {
           mseFailedRef.current = true;
@@ -4394,7 +4680,7 @@ export function LiveStreamPage() {
       if (cancelled) return;
       const el = remoteVideoRef.current;
       if (
-        Date.now() - mseStartedAt > 1800 &&
+        Date.now() - mseStartedAt > 4500 &&
         (!el || !el.buffered || el.buffered.length === 0)
       ) {
         mseFailedRef.current = true;
@@ -4431,9 +4717,10 @@ export function LiveStreamPage() {
     };
   }, [
     activeRole,
+    effectiveIsLive,
+    effectiveRoomId,
     hostActive,
     hostBroadcasting,
-    isLive,
     mseRestartNonce,
     relayActive,
     relayPollInfo.available,
@@ -4443,9 +4730,9 @@ export function LiveStreamPage() {
     stopViewerRelay,
   ]);
 
-  // Universal AV Fallback Player (works on iOS Safari, all mobile WebViews, and when MSE fails)
+  // Universal AV Fallback Player (works on iOS Safari, all mobile WebViews, and in Stealth Mode)
   useEffect(() => {
-    if (!universalActive || !hostActive || hostBroadcasting || !isLive || resolvedEmbed.src) {
+    if (!universalActive || !hostActive || hostBroadcasting || !effectiveIsLive || resolvedEmbed.src) {
       return;
     }
 
@@ -4495,7 +4782,7 @@ export function LiveStreamPage() {
         const bytes = decodeBase64Bytes(b64);
         if (bytes.byteLength < 2) return;
         const sampleCount = Math.floor(bytes.byteLength / 2);
-        const int16 = new Int16Array(bytes.buffer, 0, sampleCount);
+        const int16 = new Int16Array(bytes.buffer, bytes.byteOffset, sampleCount);
         const safeRate =
           Number.isFinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 48000
             ? sampleRate
@@ -4552,6 +4839,14 @@ export function LiveStreamPage() {
       if (cancelled || inFlight) return;
       inFlight = true;
       try {
+        const avQs = new URLSearchParams({
+          peerId: viewerIdRef.current,
+          roomId: effectiveRoomRef.current,
+          sessionId: activeSession,
+          afterFrameSeq: String(afterFrameSeq),
+          afterAudioSeq: String(afterAudioSeq),
+        });
+        if (stealthActiveRef.current) avQs.set('stealth', '1');
         const res = await apiFetch<{
           active: boolean;
           sessionId: string;
@@ -4561,10 +4856,7 @@ export function LiveStreamPage() {
           frameB64?: string;
           latestAudioSeq: number;
           audioChunks: Array<{ seq: number; sampleRate: number; b64: string }>;
-        }>(
-          `/api/live/relay/av?peerId=${encodeURIComponent(viewerIdRef.current)}&sessionId=${encodeURIComponent(activeSession)}&afterFrameSeq=${afterFrameSeq}&afterAudioSeq=${afterAudioSeq}`,
-          { role: activeRole }
-        );
+        }>(`/api/live/relay/av?${avQs.toString()}`, { role: activeRole });
         if (cancelled || !res.active) return;
 
         if (res.sessionId && res.sessionId !== activeSession) {
@@ -4636,7 +4928,7 @@ export function LiveStreamPage() {
         universalAudioCtxRef.current = null;
       }
     };
-  }, [activeRole, hostActive, hostBroadcasting, isLive, resolvedEmbed.src, universalActive]);
+  }, [activeRole, effectiveIsLive, effectiveRoomId, hostActive, hostBroadcasting, resolvedEmbed.src, universalActive]);
 
   function openEdit() {
     setForm({
@@ -4690,96 +4982,366 @@ export function LiveStreamPage() {
     }
   }
 
+  async function handleGenerateShareLinks(kind: 'student' | 'ustaz') {
+    try {
+      let studentUrl =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/class/${encodeURIComponent(effectiveRoomId)}`
+          : `/class/${encodeURIComponent(effectiveRoomId)}`;
+      let ustazUrl = '';
+      if (getStoredToken()) {
+        const res = await apiFetch<{
+          roomId: string;
+          studentPath: string;
+          ustazPath: string;
+          studentUrl?: string;
+          ustazUrl?: string;
+        }>('/api/live/rooms/create-link', {
+          method: 'POST',
+          role: activeRole,
+          body: JSON.stringify({
+            roomId: effectiveRoomId === 'main' ? undefined : effectiveRoomId,
+            title:
+              isUstazRole && data?.user?.full_name
+                ? `${data.user.full_name} Live Class`
+                : 'Al-Falah Live Class',
+          }),
+        });
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        studentUrl = res.studentUrl || `${origin}${res.studentPath}`;
+        ustazUrl = res.ustazUrl || `${origin}${res.ustazPath}`;
+        setShareLinks({ studentUrl, ustazUrl, roomId: res.roomId });
+      }
+      const textToCopy = kind === 'ustaz' && ustazUrl ? ustazUrl : studentUrl;
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedLinkKind(kind);
+      window.setTimeout(() => setCopiedLinkKind(null), 2200);
+      toast.success(
+        kind === 'ustaz'
+          ? lang === 'am'
+            ? 'የኡስታዝ ቀጥታ ማስተማሪያ ሊንክ (ያለ ሎጊን) ተቀድቷል!'
+            : 'Ustaz direct teaching link copied!'
+          : lang === 'am'
+            ? 'የተማሪ መግቢያ ሊንክ (ያለ ሎጊን) ተቀድቷል!'
+            : 'Direct zero-login student link copied!'
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to create room link');
+    }
+  }
+
+  function handleSelectRoom(nextRoomId: string) {
+    if (nextRoomId === effectiveRoomId) return;
+    stopViewerRelay();
+    stopUniversalRelay();
+    cleanupViewerPeer();
+    viewerWaitingSinceRef.current = 0;
+    viewerHostSessionRef.current = '';
+    setHostActive(false);
+    setAnnotations([]);
+    lastAnnRevRef.current = -1;
+    setSelectedRoomId(nextRoomId);
+  }
+
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={t('liveStream')}
-        sub={t('liveRoomSub')}
-        actions={
-          canEdit ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant={isLive ? 'outline' : 'primary'}
-                disabled={busy}
-                onClick={() => toggleStreamLive(!isLive)}
-              >
-                <Power className="size-4" />
-                {isLive ? t('stopStreamNow') : t('startStreamNow')}
-              </Button>
-              {!resolvedEmbed.src && (
-                <>
-                  {!hostBroadcasting ? (
-                    <>
-                      <Button disabled={busy} onClick={() => void startBroadcast('camera')}>
-                        <Video className="size-4" />
-                        {t('broadcastFromHere')}
-                      </Button>
+      {!embeddedJoin && (
+        <PageHeader
+          title={t('liveStream')}
+          sub={t('liveRoomSub')}
+          actions={
+            canEdit ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {isManager && effectiveRoomId === 'main' && (
+                  <Button
+                    variant={isLive ? 'outline' : 'primary'}
+                    disabled={busy}
+                    onClick={() => toggleStreamLive(!isLive)}
+                  >
+                    <Power className="size-4" />
+                    {isLive ? t('stopStreamNow') : t('startStreamNow')}
+                  </Button>
+                )}
+                {!resolvedEmbed.src && (
+                  <>
+                    {!hostBroadcasting ? (
+                      <>
+                        <Button
+                          disabled={busy}
+                          onClick={() => void startBroadcast('screen')}
+                          className="bg-primary text-primary-foreground"
+                        >
+                          <MonitorUp className="size-4" />
+                          {lang === 'am' ? 'ስክሪን ሼር + እስክሪብቶ' : `${t('shareScreenLive')} + Pen`}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void startBroadcast('whiteboard')}
+                        >
+                          <PenTool className="size-4" />
+                          {lang === 'am' ? 'ነጭ ሰሌዳ + እስክሪብቶ (በስልክ)' : 'Whiteboard + Pen'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void startBroadcast('camera')}
+                        >
+                          <Video className="size-4" />
+                          {t('broadcastFromHere')}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void startBroadcast('audio')}
+                        >
+                          <Mic className="size-4" />
+                          {t('audioLiveFallback')}
+                        </Button>
+                      </>
+                    ) : (
                       <Button
-                        variant="outline"
+                        variant="primary"
                         disabled={busy}
-                        onClick={() => void startBroadcast('audio')}
+                        onClick={() => void stopBroadcast(true)}
+                        className="bg-rose-600 text-white hover:bg-rose-700"
                       >
-                        <Mic className="size-4" />
-                        {t('audioLiveFallback')}
+                        <Square className="size-4 fill-current" />
+                        {t('endBroadcast')}
                       </Button>
-                      <Button
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => void startBroadcast('screen')}
-                      >
-                        <MonitorUp className="size-4" />
-                        {t('shareScreenLive')}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      variant="primary"
-                      disabled={busy}
-                      onClick={() => void stopBroadcast(true)}
-                      className="bg-rose-600 text-white hover:bg-rose-700"
-                    >
-                      <Square className="size-4 fill-current" />
-                      {t('endBroadcast')}
-                    </Button>
-                  )}
-                </>
-              )}
-              {isLive && liveStream.url && (
-                <a
-                  href={liveStream.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-3.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
+                    )}
+                  </>
+                )}
+                {!hostKeyOverride && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handleGenerateShareLinks('student')}
+                  >
+                    {copiedLinkKind === 'student' ? (
+                      <Check className="size-4 text-emerald-600" />
+                    ) : (
+                      <Link2 className="size-4" />
+                    )}
+                    {lang === 'am' ? 'ያለ ሎጊን መግቢያ ሊንክ ቅዳ' : 'Copy Student Join Link'}
+                  </Button>
+                )}
+                {(isManager || activeRole === 'supervisor') && !hostKeyOverride && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handleGenerateShareLinks('ustaz')}
+                  >
+                    {copiedLinkKind === 'ustaz' ? (
+                      <Check className="size-4 text-emerald-600" />
+                    ) : (
+                      <Copy className="size-4" />
+                    )}
+                    {lang === 'am' ? 'የኡስታዝ ሊንክ ቅዳ' : 'Copy Ustaz Link'}
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  disabled={refreshing || busy}
+                  onClick={() => void handleRefreshAll()}
                 >
-                  <ExternalLink className="size-4" />
-                  StreamYard
-                </a>
-              )}
+                  <RefreshCw className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
+                  {t('refreshStream')}
+                </Button>
+                {isManager && effectiveRoomId === 'main' && (
+                  <Button variant="outline" onClick={openEdit}>
+                    <Pencil className="size-4" />
+                    {t('editLiveStream')}
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {(isManager || activeRole === 'supervisor') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handleGenerateShareLinks('ustaz')}
+                  >
+                    <Link2 className="size-4" />
+                    {lang === 'am' ? 'የኡስታዝ ሊንክ ቅዳ' : 'Copy Ustaz Teach Link'}
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  disabled={refreshing}
+                  onClick={() => void handleRefreshAll()}
+                >
+                  <RefreshCw className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
+                  {t('refreshStream')}
+                </Button>
+              </div>
+            )
+          }
+        />
+      )}
+
+      {/* Embedded zero-login Ustaz toolbar */}
+      {embeddedJoin && canEdit && (
+        <Card className="flex flex-wrap items-center justify-between gap-3 border-primary/30 p-4">
+          <div className="min-w-0">
+            <p className="font-display text-base font-bold text-foreground">
+              {lang === 'am'
+                ? 'የኡስታዝ ቀጥታ ማስተማሪያ ክፍል (ስክሪን ሸር እና እስክሪብቶ)'
+                : 'Ustaz Live Teaching Studio (Screen Share & Pen)'}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {lang === 'am'
+                ? `ክፍል: ${effectiveRoomId}${guestHostName ? ` · ${guestHostName}` : ''}`
+                : `Room: ${effectiveRoomId}${guestHostName ? ` · ${guestHostName}` : ''}`}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!hostBroadcasting ? (
+              <>
+                <Button disabled={busy} onClick={() => void startBroadcast('screen')}>
+                  <MonitorUp className="size-4" />
+                  {lang === 'am' ? 'ስክሪን ሼር + እስክሪብቶ' : 'Screen Share + Pen'}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void startBroadcast('whiteboard')}
+                >
+                  <PenTool className="size-4" />
+                  {lang === 'am' ? 'ነጭ ሰሌዳ + እስክሪብቶ' : 'Whiteboard + Pen'}
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => void startBroadcast('camera')}>
+                  <Video className="size-4" />
+                  {t('broadcastFromHere')}
+                </Button>
+              </>
+            ) : (
               <Button
-                variant="outline"
-                disabled={refreshing || busy}
-                onClick={() => void handleRefreshAll()}
+                variant="primary"
+                disabled={busy}
+                onClick={() => void stopBroadcast(true)}
+                className="bg-rose-600 text-white hover:bg-rose-700"
               >
-                <RefreshCw className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
-                {t('refreshStream')}
+                <Square className="size-4 fill-current" />
+                {t('endBroadcast')}
               </Button>
-              <Button variant="outline" onClick={openEdit}>
-                <Pencil className="size-4" />
-                {t('editLiveStream')}
-              </Button>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {/* Supervisor / Admin Stealth Observation & Active Class Switcher */}
+      {isStealthObserverRole && !hostKeyOverride && (
+        <Card className="space-y-3 border-emerald-600/30 bg-emerald-50/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {stealthActive ? (
+                <EyeOff className="size-4 text-emerald-700" />
+              ) : (
+                <Eye className="size-4 text-primary" />
+              )}
+              <span className="font-display text-sm font-bold text-foreground">
+                {lang === 'am'
+                  ? 'የክፍሎች ቀጥታ ክትትል (በስውር)'
+                  : 'Live Classes Monitor (Stealth Observation)'}
+              </span>
+              {stealthActive && (
+                <span className="rounded bg-emerald-700 px-2 py-0.5 text-[11px] font-bold text-white">
+                  {lang === 'am'
+                    ? 'ለኡስታዙ አይታይም'
+                    : 'Hidden from Ustaz'}
+                </span>
+              )}
             </div>
-          ) : (
-            <Button
-              variant="outline"
-              disabled={refreshing}
-              onClick={() => void handleRefreshAll()}
+            {(isManager || activeRole === 'owner' || activeRole === 'admin') && activeRole !== 'supervisor' && (
+              <Button
+                type="button"
+                size="sm"
+                variant={stealthMode ? 'primary' : 'outline'}
+                onClick={() => setStealthMode((v) => !v)}
+              >
+                {stealthMode ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                {stealthMode
+                  ? lang === 'am'
+                    ? 'ስውር ሁነታ በርቷል'
+                    : 'Stealth ON'
+                  : lang === 'am'
+                    ? 'ስውር ሁነታ ጠፍቷል'
+                    : 'Stealth OFF'}
+              </Button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(roomsList.length > 0
+              ? roomsList
+              : [
+                  {
+                    roomId: 'main',
+                    title: 'Main Center Stream',
+                    hostActive: hostActive && effectiveRoomId === 'main',
+                    hostName: '',
+                    mode: 'camera' as const,
+                    viewerCount,
+                    canHost: isManager,
+                  },
+                ]
+            ).map((rm) => {
+              const selected = effectiveRoomId === rm.roomId;
+              return (
+                <button
+                  key={rm.roomId}
+                  type="button"
+                  onClick={() => handleSelectRoom(rm.roomId)}
+                  className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    selected
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-card text-foreground hover:bg-muted'
+                  }`}
+                >
+                  <span
+                    className={`size-2 rounded-full ${
+                      rm.hostActive ? 'animate-pulse bg-rose-500' : 'bg-muted-foreground/40'
+                    }`}
+                  />
+                  <span>{rm.hostName ? `${rm.hostName} (${rm.roomId})` : rm.title || rm.roomId}</span>
+                  {rm.hostActive && (
+                    <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px]">
+                      {rm.viewerCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {shareLinks && (
+        <Card className="space-y-2 border-primary/25 bg-primary/5 p-3.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground">
+              {lang === 'am' ? 'ያለ ሎጊን ቀጥታ የክፍል ሊንኮች' : 'Direct Zero-Login Room Links'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShareLinks(null)}
+              className="text-muted-foreground hover:text-foreground"
             >
-              <RefreshCw className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
-              {t('refreshStream')}
-            </Button>
-          )
-        }
-      />
+              ×
+            </button>
+          </div>
+          <p className="break-all font-mono text-[11px] text-muted-foreground">
+            Student: {shareLinks.studentUrl}
+          </p>
+          {shareLinks.ustazUrl && (
+            <p className="break-all font-mono text-[11px] text-muted-foreground">
+              Ustaz: {shareLinks.ustazUrl}
+            </p>
+          )}
+        </Card>
+      )}
 
       {canEdit && !resolvedEmbed.src && (displayCaptureBlocked || (isEmbeddedFrame && !hostBroadcasting)) && (
         <div
@@ -4812,7 +5374,7 @@ export function LiveStreamPage() {
                   value={selectedDeviceId}
                   onChange={(e) => void handleSwitchCameraDevice(e.target.value)}
                   aria-label={t('selectCamera')}
-                  className="max-w-[190px] rounded-lg border border-border bg-muted/60 px-2.5 py-1.5 text-xs font-medium text-foreground"
+                  className="min-h-[44px] sm:min-h-0 max-w-full sm:max-w-[190px] rounded-lg border border-border bg-muted/60 px-2.5 py-1.5 text-xs font-medium text-foreground"
                 >
                   <option value="">{t('defaultCameraLabel')}</option>
                   {videoDevices.map((dev, idx) => (
@@ -4830,7 +5392,7 @@ export function LiveStreamPage() {
                 key={q}
                 type="button"
                 onClick={() => void changeCameraQuality(q)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`min-h-[44px] sm:min-h-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                   cameraQuality === q
                     ? 'bg-primary text-primary-foreground shadow-sm'
                     : 'bg-muted text-muted-foreground hover:text-foreground'
@@ -4928,28 +5490,30 @@ export function LiveStreamPage() {
                   <PenTool className="size-4" />
                   {penEnabled ? t('penDrawOn') : t('penDrawOff')}
                 </Button>
-                <div className="flex items-center gap-1.5">
-                  <select
-                    aria-label={t('captionLangLabel')}
-                    value={captionLang}
-                    onChange={(e) => void handleCaptionLangChange(e.target.value as CaptionLangOption)}
-                    className="h-9 max-w-[165px] rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground"
-                  >
-                    <option value="auto">{t('captionLangAuto')}</option>
-                    <option value="am-ET">{t('captionLangAm')}</option>
-                    <option value="ar-SA">{t('captionLangAr')}</option>
-                    <option value="en-US">{t('captionLangEn')}</option>
-                  </select>
-                  <Button
-                    type="button"
-                    variant={captionsEnabled ? 'primary' : 'outline'}
-                    onClick={() => void handleToggleCaptions(!captionsEnabled)}
-                    className={captionsEnabled ? 'bg-emerald-600 text-white hover:bg-emerald-700' : ''}
-                  >
-                    <Captions className="size-4" />
-                    {captionsEnabled ? t('captionsOn') : t('captionsOff')}
-                  </Button>
-                </div>
+                {canModeratePortal && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={t('captionLangLabel')}
+                      value={captionLang}
+                      onChange={(e) => void handleCaptionLangChange(e.target.value as CaptionLangOption)}
+                      className="h-9 max-w-[165px] rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground"
+                    >
+                      <option value="auto">{t('captionLangAuto')}</option>
+                      <option value="am-ET">{t('captionLangAm')}</option>
+                      <option value="ar-SA">{t('captionLangAr')}</option>
+                      <option value="en-US">{t('captionLangEn')}</option>
+                    </select>
+                    <Button
+                      type="button"
+                      variant={captionsEnabled ? 'primary' : 'outline'}
+                      onClick={() => void handleToggleCaptions(!captionsEnabled)}
+                      className={captionsEnabled ? 'bg-emerald-600 text-white hover:bg-emerald-700' : ''}
+                    >
+                      <Captions className="size-4" />
+                      {captionsEnabled ? t('captionsOn') : t('captionsOff')}
+                    </Button>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -5040,15 +5604,17 @@ export function LiveStreamPage() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant={allowAllStage ? 'primary' : 'outline'}
-              onClick={() => void handleToggleViewerStage({ all: true, allowed: !allowAllStage })}
-              className={allowAllStage ? 'bg-emerald-600 text-white hover:bg-emerald-700' : ''}
-            >
-              {allowAllStage ? <Mic className="size-4" /> : <MicOff className="size-4" />}
-              {allowAllStage ? t('followerStageAllOn') : t('followerStageAllOff')}
-            </Button>
+            {canModeratePortal && (
+              <Button
+                type="button"
+                variant={allowAllStage ? 'primary' : 'outline'}
+                onClick={() => void handleToggleViewerStage({ all: true, allowed: !allowAllStage })}
+                className={allowAllStage ? 'bg-emerald-600 text-white hover:bg-emerald-700' : ''}
+              >
+                {allowAllStage ? <Mic className="size-4" /> : <MicOff className="size-4" />}
+                {allowAllStage ? t('followerStageAllOn') : t('followerStageAllOff')}
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={toggleMic}>
               {micMuted ? <MicOff className="size-4 text-rose-600" /> : <Mic className="size-4" />}
               {micMuted ? t('unmuteMic') : t('muteMic')}
@@ -5220,7 +5786,7 @@ export function LiveStreamPage() {
                 </div>
               )}
           </div>
-        ) : !isLive ? (
+        ) : !effectiveIsLive ? (
           <div className="flex flex-col items-center justify-center bg-muted/30 px-6 py-16 text-center">
             <img
               src={CENTER_LOGO_URL}
@@ -5236,17 +5802,23 @@ export function LiveStreamPage() {
             </p>
             {canEdit && (
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                <Button disabled={busy} onClick={() => toggleStreamLive(true)}>
-                  <Play className="size-4 fill-current" />
-                  {t('startStreamNow')}
+                {isManager && effectiveRoomId === 'main' && (
+                  <Button disabled={busy} onClick={() => toggleStreamLive(true)}>
+                    <Play className="size-4 fill-current" />
+                    {t('startStreamNow')}
+                  </Button>
+                )}
+                <Button disabled={busy} onClick={() => void startBroadcast('screen')}>
+                  <MonitorUp className="size-4" />
+                  {lang === 'am' ? 'ስክሪን ሼር + እስክሪብቶ' : `${t('shareScreenLive')} + Pen`}
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => void startBroadcast('whiteboard')}>
+                  <PenTool className="size-4" />
+                  {lang === 'am' ? 'ነጭ ሰሌዳ + እስክሪብቶ' : 'Whiteboard + Pen'}
                 </Button>
                 <Button variant="outline" disabled={busy} onClick={() => void startBroadcast('camera')}>
                   <Video className="size-4" />
                   {t('broadcastFromHere')}
-                </Button>
-                <Button variant="outline" disabled={busy} onClick={() => void startBroadcast('audio')}>
-                  <Mic className="size-4" />
-                  {t('audioLiveFallback')}
                 </Button>
               </div>
             )}
@@ -5415,27 +5987,27 @@ export function LiveStreamPage() {
             </p>
             {canEdit && (
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                <Button disabled={busy} onClick={() => void startBroadcast('camera')}>
+                <Button disabled={busy} onClick={() => void startBroadcast('screen')}>
+                  <MonitorUp className="size-4" />
+                  {lang === 'am' ? 'ስክሪን ሼር + እስክሪብቶ' : `${t('shareScreenLive')} + Pen`}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void startBroadcast('whiteboard')}
+                  className="border-white/30 bg-white/10 text-white hover:bg-white/20"
+                >
+                  <PenTool className="size-4" />
+                  {lang === 'am' ? 'ነጭ ሰሌዳ + እስክሪብቶ' : 'Whiteboard + Pen'}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void startBroadcast('camera')}
+                  className="border-white/30 bg-white/10 text-white hover:bg-white/20"
+                >
                   <Video className="size-4" />
                   {t('broadcastFromHere')}
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void startBroadcast('audio')}
-                  className="border-white/30 bg-white/10 text-white hover:bg-white/20"
-                >
-                  <Mic className="size-4" />
-                  {t('audioLiveFallback')}
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void startBroadcast('screen')}
-                  className="border-white/30 bg-white/10 text-white hover:bg-white/20"
-                >
-                  <MonitorUp className="size-4" />
-                  {t('shareScreenLive')}
                 </Button>
               </div>
             )}
@@ -5443,7 +6015,7 @@ export function LiveStreamPage() {
         )}
       </Card>
 
-      {(captionState.active || captionState.entries.length > 0 || (canEdit && hostBroadcasting)) && (
+      {(captionState.active || captionState.entries.length > 0 || (canModeratePortal && hostBroadcasting)) && (
         <Card className="space-y-3 border-emerald-500/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -5459,7 +6031,7 @@ export function LiveStreamPage() {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {canEdit && hostBroadcasting && (
+              {canModeratePortal && hostBroadcasting && (
                 <Button
                   type="button"
                   variant={captionsEnabled ? 'primary' : 'outline'}
@@ -5703,9 +6275,9 @@ export function LiveStreamPage() {
         </Card>
       )}
 
-      {(canEdit || activePoll) && (
-        <div className={`grid gap-6 ${canEdit ? 'lg:grid-cols-2' : ''}`}>
-          {(canEdit || activePoll) && (
+      {(canModeratePortal || activePoll) && (
+        <div className={`grid gap-6 ${canModeratePortal ? 'lg:grid-cols-2' : ''}`}>
+          {(canModeratePortal || activePoll) && (
             <Card className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -5714,7 +6286,7 @@ export function LiveStreamPage() {
                     {t('livePollTitle')}
                   </h3>
                 </div>
-                {canEdit && activePoll && (
+                {canModeratePortal && activePoll && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       type="button"
@@ -5746,7 +6318,7 @@ export function LiveStreamPage() {
                       {!activePoll.isOpen ? ` · ${t('pollClosed')}` : ''}
                     </span>
                   </div>
-                  {viewerMuted && !canEdit && (
+                  {viewerMuted && !canModeratePortal && (
                     <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-700">
                       {t('mutedByAdminPollNote')}
                     </p>
@@ -5762,7 +6334,7 @@ export function LiveStreamPage() {
                         <button
                           key={opt.id}
                           type="button"
-                          disabled={pollBusy || !activePoll.isOpen || (viewerMuted && !canEdit)}
+                          disabled={pollBusy || !activePoll.isOpen || (viewerMuted && !canModeratePortal)}
                           onClick={() => void handleVotePoll(opt.id)}
                           className={`relative w-full overflow-hidden rounded-xl border px-3.5 py-2.5 text-left text-sm transition-colors ${
                             isMine
@@ -5794,7 +6366,7 @@ export function LiveStreamPage() {
                 </div>
               )}
 
-              {canEdit && (
+              {canModeratePortal && (
                 <form onSubmit={handleCreatePoll} className="space-y-3 border-t border-border pt-3">
                   <p className="text-xs font-semibold text-muted-foreground">{t('createPoll')}</p>
                   <Input
@@ -5855,7 +6427,7 @@ export function LiveStreamPage() {
             </Card>
           )}
 
-          {canEdit && (
+          {canModeratePortal && (
             <Card className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">

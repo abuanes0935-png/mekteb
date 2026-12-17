@@ -320,6 +320,10 @@ export function HomePage() {
               <Radio className="size-3.5 text-rose-500" />
               {t('navLive')}
             </Link>
+            <Link to="/classroom" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-semibold text-[#0F1D36] transition-colors hover:text-[#9A6D08]">
+              <GraduationCap className="size-3.5 text-[#0284C7]" />
+              {lang === 'am' ? 'ክፍሎች (Classroom)' : 'Classroom'}
+            </Link>
             <a href="#programs" className="shrink-0 whitespace-nowrap transition-colors hover:text-[#13223D]">
               {t('navSchedule')}
             </a>
@@ -368,6 +372,9 @@ export function HomePage() {
               </a>
               <Link to="/live" onClick={() => setMobileNavOpen(false)} className="rounded-lg px-2.5 py-1.5 text-[#9C6F0C] hover:bg-secondary">
                 {t('navLive')}
+              </Link>
+              <Link to="/classroom" onClick={() => setMobileNavOpen(false)} className="rounded-lg px-2.5 py-1.5 font-bold text-[#0284C7] hover:bg-secondary">
+                {lang === 'am' ? 'ክፍሎች (Classroom)' : 'Classroom'}
               </Link>
               <a href="#programs" onClick={() => setMobileNavOpen(false)} className="rounded-lg px-2.5 py-1.5 hover:bg-secondary hover:text-[#13223D]">
                 {t('navSchedule')}
@@ -459,6 +466,13 @@ export function HomePage() {
               >
                 <Radio className="size-4 text-white" />
                 {t('heroWatchLive')}
+              </Link>
+              <Link
+                to="/classroom"
+                className="col-span-2 inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#F0CE68]/60 bg-[#142342] px-4 text-sm font-semibold text-[#F6D77B] shadow-soft transition-colors hover:bg-[#1B2F56] sm:col-span-1"
+              >
+                <GraduationCap className="size-4 text-[#F6D77B]" />
+                {lang === 'am' ? 'Google Classroom ግባ' : 'Open Classroom'}
               </Link>
             </div>
           </div>

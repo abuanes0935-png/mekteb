@@ -48,6 +48,7 @@ export interface LiveWsCaptionState {
 export type LiveWsIncomingMessage =
   | { type: 'pong' }
   | { type: 'av-demand'; requested: boolean }
+  | { type: 'relay-need-keyframe' }
   | { type: 'signal'; signal: LiveWsSignalPayload }
   | { type: 'poll-state'; activePoll: LiveWsPollData | null }
   | { type: 'caption-state'; captions: LiveWsCaptionState }
@@ -97,6 +98,10 @@ export function buildLiveWsUrl(params: {
   peerId: string;
   token?: string | null;
   role?: string | null;
+  roomId?: string | null;
+  stealth?: boolean;
+  guestName?: string | null;
+  hostKey?: string | null;
 }): string {
   const httpUrl = resolveApiUrl('/ws/live');
   let wsBase: string;
@@ -111,6 +116,10 @@ export function buildLiveWsUrl(params: {
   }
   const qs = new URLSearchParams();
   qs.set('peerId', params.peerId);
+  if (params.roomId) qs.set('roomId', params.roomId);
+  if (params.stealth) qs.set('stealth', '1');
+  if (params.guestName && params.guestName.trim()) qs.set('name', params.guestName.trim().slice(0, 80));
+  if (params.hostKey) qs.set('hostKey', params.hostKey);
   if (params.token) {
     qs.set('token', params.token);
     if (params.role) qs.set('role', params.role);
@@ -132,6 +141,10 @@ export class LiveSocketClient {
     peerId: string;
     token?: string | null;
     role?: string | null;
+    roomId?: string | null;
+    stealth?: boolean;
+    guestName?: string | null;
+    hostKey?: string | null;
     onMessage: (msg: LiveWsIncomingMessage) => void;
     onOpenChange?: (open: boolean) => void;
   }) {

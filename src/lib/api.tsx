@@ -372,6 +372,10 @@ export function AppDataProvider({
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }
 
+export function useOptionalAppData(): AppDataCtx | null {
+  return useContext(AppDataContext);
+}
+
 export function useAppData(): AppDataCtx {
   const ctx = useContext(AppDataContext);
   if (!ctx) throw new Error('useAppData must be used inside AppDataProvider');

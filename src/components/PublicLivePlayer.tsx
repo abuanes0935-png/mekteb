@@ -131,12 +131,24 @@ export function PublicLivePlayer({
   compact = false,
   hideWhenOffline = false,
   fullViewTo = '/live',
+  roomId = 'main',
+  guestName = '',
+  titleOverride = '',
 }: {
   compact?: boolean;
   hideWhenOffline?: boolean;
   fullViewTo?: string;
+  roomId?: string;
+  guestName?: string;
+  titleOverride?: string;
 }) {
   const { t, lang } = useI18n();
+  const safeRoomId = (roomId || 'main').trim() || 'main';
+  const cleanGuestName = guestName.trim().slice(0, 80);
+  const roomIdRef = useRef(safeRoomId);
+  roomIdRef.current = safeRoomId;
+  const guestNameRef = useRef(cleanGuestName);
+  guestNameRef.current = cleanGuestName;
 
   const [streamMeta, setStreamMeta] = useState<PublicStreamMeta>({
     title_en: 'Al-Falah Direct Live Broadcast',
@@ -427,6 +439,8 @@ export function PublicLivePlayer({
           body: JSON.stringify({
             fromId: guestIdRef.current,
             toId: 'host',
+            roomId: roomIdRef.current,
+            name: guestNameRef.current || undefined,
             type: 'viewer-leave',
           }),
         }).catch(() => {});
@@ -435,7 +449,7 @@ export function PublicLivePlayer({
       stopUniversalRelay();
       cleanupViewerPeer();
     };
-  }, [cleanupViewerPeer, stopUniversalRelay, stopViewerRelay]);
+  }, [cleanupViewerPeer, safeRoomId, stopUniversalRelay, stopViewerRelay]);
 
   // Public live broadcast polling & WebRTC negotiation loop
   useEffect(() => {
@@ -459,6 +473,7 @@ export function PublicLivePlayer({
         ws.send({
           type: 'signal',
           toId: 'host',
+          roomId: roomIdRef.current,
           signalType: type,
           ...(payload !== undefined ? { payload } : {}),
         })
@@ -468,7 +483,14 @@ export function PublicLivePlayer({
       await fetch('/api/live/public/signal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fromId: guestId, toId: 'host', type, payload }),
+        body: JSON.stringify({
+          fromId: guestId,
+          toId: 'host',
+          roomId: roomIdRef.current,
+          name: guestNameRef.current || undefined,
+          type,
+          payload,
+        }),
       });
     };
 
@@ -589,9 +611,12 @@ export function PublicLivePlayer({
 
     const tick = async () => {
       try {
-        const resp = await fetch(
-          `/api/live/public/poll?peerId=${encodeURIComponent(guestId)}`
-        );
+        const pollQs = new URLSearchParams({
+          peerId: guestId,
+          roomId: roomIdRef.current,
+        });
+        if (guestNameRef.current) pollQs.set('name', guestNameRef.current);
+        const resp = await fetch(`/api/live/public/poll?${pollQs.toString()}`);
         if (!resp.ok) return;
         const res = (await resp.json()) as PublicPollResponse;
         if (cancelled) return;
@@ -743,6 +768,8 @@ export function PublicLivePlayer({
 
     const wsClient = new LiveSocketClient({
       peerId: guestId,
+      roomId: safeRoomId,
+      guestName: cleanGuestName || undefined,
       onMessage: (msg) => {
         if (cancelled) return;
         if (msg.type === 'signal' && msg.signal) {
@@ -844,7 +871,7 @@ export function PublicLivePlayer({
       wsClient.close();
       window.clearInterval(timer);
     };
-  }, [cleanupViewerPeer, stopUniversalRelay, stopViewerRelay]);
+  }, [cleanGuestName, cleanupViewerPeer, safeRoomId, stopUniversalRelay, stopViewerRelay]);
 
   // MSE Relay player
   useEffect(() => {
@@ -984,7 +1011,7 @@ export function PublicLivePlayer({
       try {
         const epochParam = activeEpoch >= 0 ? `&epoch=${activeEpoch}` : '';
         const resp = await fetch(
-          `/api/live/public/relay/pull?peerId=${encodeURIComponent(guestIdRef.current)}&sessionId=${encodeURIComponent(sessionId)}&afterSeq=${afterSeq}${epochParam}`
+          `/api/live/public/relay/pull?peerId=${encodeURIComponent(guestIdRef.current)}&roomId=${encodeURIComponent(roomIdRef.current)}&sessionId=${encodeURIComponent(sessionId)}&afterSeq=${afterSeq}${epochParam}`
         );
         if (!resp.ok) return;
         const res = (await resp.json()) as {
@@ -1021,7 +1048,7 @@ export function PublicLivePlayer({
 
         const el = remoteVideoRef.current;
         if (
-          Date.now() - mseStartedAt > 2800 &&
+          Date.now() - mseStartedAt > 4500 &&
           (!el || !el.buffered || el.buffered.length === 0)
         ) {
           mseFailedRef.current = true;
@@ -1039,7 +1066,7 @@ export function PublicLivePlayer({
       if (cancelled) return;
       const el = remoteVideoRef.current;
       if (
-        Date.now() - mseStartedAt > 1800 &&
+        Date.now() - mseStartedAt > 4500 &&
         (!el || !el.buffered || el.buffered.length === 0)
       ) {
         mseFailedRef.current = true;
@@ -1134,7 +1161,7 @@ export function PublicLivePlayer({
         const bytes = decodeBase64Bytes(b64);
         if (bytes.byteLength < 2) return;
         const sampleCount = Math.floor(bytes.byteLength / 2);
-        const int16 = new Int16Array(bytes.buffer, 0, sampleCount);
+        const int16 = new Int16Array(bytes.buffer, bytes.byteOffset, sampleCount);
         const safeRate =
           Number.isFinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 48000
             ? sampleRate
@@ -1192,7 +1219,7 @@ export function PublicLivePlayer({
       inFlight = true;
       try {
         const resp = await fetch(
-          `/api/live/public/relay/av?peerId=${encodeURIComponent(guestIdRef.current)}&sessionId=${encodeURIComponent(activeSession)}&afterFrameSeq=${afterFrameSeq}&afterAudioSeq=${afterAudioSeq}`
+          `/api/live/public/relay/av?peerId=${encodeURIComponent(guestIdRef.current)}&roomId=${encodeURIComponent(roomIdRef.current)}&sessionId=${encodeURIComponent(activeSession)}&afterFrameSeq=${afterFrameSeq}&afterAudioSeq=${afterAudioSeq}`
         );
         if (!resp.ok) return;
         const res = (await resp.json()) as {
@@ -1284,7 +1311,11 @@ export function PublicLivePlayer({
       const resp = await fetch('/api/live/public/poll-vote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ peerId: guestIdRef.current, optionId }),
+        body: JSON.stringify({
+          peerId: guestIdRef.current,
+          roomId: roomIdRef.current,
+          optionId,
+        }),
       });
       if (resp.ok) {
         const data = (await resp.json()) as { activePoll?: LiveWsPollData | null };
@@ -1356,13 +1387,14 @@ export function PublicLivePlayer({
     '';
 
   const title =
-    lang === 'am'
+    titleOverride.trim() ||
+    (lang === 'am'
       ? streamMeta.title_am
       : lang === 'ar'
       ? streamMeta.title_am === 'የአል-ፈላህ ቀጥታ ስርጭት ክፍል' || streamMeta.title_am === 'የአል-ፈውዝ ቀጥታ ስርጭት ክፍል'
         ? 'البث المباشر | مركز الفلاح'
         : streamMeta.title_en
-      : streamMeta.title_en;
+      : streamMeta.title_en);
 
   return (
     <Card className={compact ? 'overflow-hidden border-[#C89B26]/35 bg-card p-0 shadow-lift' : 'overflow-hidden border-[#C89B26]/25 bg-card p-0 shadow-soft'}>

@@ -17,7 +17,7 @@ import {
 import { apiFetch, formatDateTime, getClientLocalClock, useAppData, useToast } from '../lib/api.tsx';
 import { useFirebase } from '../lib/firebaseProvider.tsx';
 import { useI18n } from '../lib/i18n.tsx';
-import { isValidRole, perms } from '../shared/roles.ts';
+import { hasTab, isValidRole, perms } from '../shared/roles.ts';
 import type { LiveStreamConfig, StudentMeetingAssignment, UstazSlot } from '../shared/types.ts';
 
 interface EnrichedSlot extends UstazSlot {
@@ -423,13 +423,15 @@ export function MeetingsPage() {
         sub={activeRole === 'student' ? t('meetingsSubStudent') : t('meetingsSubStaff')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to={`/app/${activeRole}/workspace`}
-              className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#0284C7]/35 bg-card px-4 text-sm font-medium text-[#0F1D36] hover:border-[#0284C7]/70 hover:bg-[#E0F2FE]/65 hover:text-[#0369A1]"
-            >
-              <ExternalLink className="size-4" />
-              <span>{t('workspaceHub')}</span>
-            </Link>
+            {hasTab(activeRole, 'workspaceHub') && (
+              <Link
+                to={`/app/${activeRole}/workspace`}
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#0284C7]/35 bg-card px-4 text-sm font-medium text-[#0F1D36] hover:border-[#0284C7]/70 hover:bg-[#E0F2FE]/65 hover:text-[#0369A1]"
+              >
+                <ExternalLink className="size-4" />
+                <span>{t('workspaceHub')}</span>
+              </Link>
+            )}
             {canManage && (
               <Button onClick={openNewSlot}>
                 <Plus className="size-4" />

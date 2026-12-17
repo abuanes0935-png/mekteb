@@ -76,7 +76,14 @@ export function CenterVoiceAssistantBot() {
   const [listeningMic, setListeningMic] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [loadingTtsId, setLoadingTtsId] = useState<string | null>(null);
-  const [bundle, setBundle] = useState<PublicSiteBundle | null>(null);
+  const [bundle, setBundle] = useState<PublicSiteBundle | null>(() => {
+    try {
+      const raw = window.sessionStorage.getItem('alfalah_public_bundle_v1');
+      return raw ? (JSON.parse(raw) as PublicSiteBundle) : null;
+    } catch {
+      return null;
+    }
+  });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const msgsRef = useRef<HTMLDivElement | null>(null);
@@ -113,17 +120,34 @@ export function CenterVoiceAssistantBot() {
       .join('፣ ');
   }, [bundle?.courses, lang]);
 
-  // Load real center profile & active courses when widget opens
+  // Pre-warm center profile quietly in background or immediately when opened
   useEffect(() => {
-    if (!open || bundle) return;
+    if (bundle) return;
     let active = true;
-    apiFetch<PublicSiteBundle>('/api/public/site-bundle')
-      .then((res) => {
-        if (active && res) setBundle(res);
-      })
-      .catch(() => {});
+    const loadBundle = () => {
+      apiFetch<PublicSiteBundle>('/api/public/site-bundle')
+        .then((res) => {
+          if (active && res) {
+            setBundle(res);
+            try {
+              window.sessionStorage.setItem('alfalah_public_bundle_v1', JSON.stringify(res));
+            } catch {
+              // ignore
+            }
+          }
+        })
+        .catch(() => {});
+    };
+    if (open) {
+      loadBundle();
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setTimeout(loadBundle, 1200);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [bundle, open]);
 
@@ -202,7 +226,7 @@ export function CenterVoiceAssistantBot() {
 
       setLoadingTtsId(msgId);
       try {
-        const res = await apiFetch<{ audioBase64?: string; mimeType?: string }>(
+        const ttsReq = apiFetch<{ audioBase64?: string; mimeType?: string }>(
           '/api/quran/coach-tts',
           {
             method: 'POST',
@@ -213,6 +237,10 @@ export function CenterVoiceAssistantBot() {
             }),
           }
         );
+        const res = await Promise.race([
+          ttsReq,
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3200)),
+        ]);
         if (speechSeqRef.current !== mySeq) return;
         if (res?.audioBase64) {
           const dataUri = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
@@ -381,6 +409,78 @@ export function CenterVoiceAssistantBot() {
           route: '/live',
           actionLabel: lang === 'en' ? 'Watch Live' : 'ቀጥታ ስርጭት ክፈት',
         };
+      }
+
+      if (
+        t.includes('ክላስ') ||
+        t.includes('ጎግል') ||
+        t.includes('classroom') ||
+        t.includes('google') ||
+        t.includes('meet') ||
+        t.includes('ሊንክ')
+      ) {
+        const text =
+          lang === 'en'
+            ? 'Google Classroom & Live Teaching Rooms (/classroom) are open directly without Google login! Just enter your name and join your Ustaz or open Classroom links.'
+            : 'ጎግል ክላስ ሩም እና የቀጥታ መማሪያ ክፍሎች (/classroom) ያለ ምንም ሎጊን ለተማሪዎችና ለኡስታዞች ክፍት ናቸው። ስምዎን ብቻ በመጻፍ በቀጥታ መግባት ይችላሉ!';
+        return {
+          text,
+          spokenText: text,
+          route: '/classroom',
+          actionLabel: lang === 'en' ? 'Open Classroom' : 'ክላስ ሩም ክፈት',
+        };
+      }
+
+      if (
+        t.includes('ቁርአን') ||
+        t.includes('ተጅዊድ') ||
+        t.includes('አስጠኝ') ||
+        t.includes('quran') ||
+        t.includes('tajwid') ||
+        t.includes('tajweed')
+      ) {
+        const text =
+          lang === 'en'
+            ? 'Quran for All (/quran) features 604 color-coded Mushaf pages, 10 Qaris with 7x+ repeat, and a live AI Recitation Tutor that gently corrects Tajweed and skipped ayahs.'
+            : 'ቁርዓን ለሁሉም (/quran) 604 ከለር የተቀባ ሙስሐፍ፣ 10 ታዋቂ ቃሪኦች (7x+ መደጋገም) እና በፍቅር ስህተትን የሚያርም AI አስጠኝ ይዟል።';
+        return {
+          text,
+          spokenText: text,
+          route: '/quran',
+          actionLabel: lang === 'en' ? 'Open Quran Tutor' : 'ቁርዓን አስጠኝ ክፈት',
+        };
+      }
+
+      if (
+        t.includes('ስልክ') ||
+        t.includes('ዋትስአፕ') ||
+        t.includes('ቴሌግራም') ||
+        t.includes('አድራሻ') ||
+        t.includes('contact') ||
+        t.includes('phone') ||
+        t.includes('whatsapp') ||
+        t.includes('telegram')
+      ) {
+        const text =
+          lang === 'en'
+            ? `Direct Contact:\n• Phone / WhatsApp / IMO: ${phone}\n• Telegram: ${telegramUrl}\n• Email: ${email}`
+            : `የማዕከሉ ቀጥታ አድራሻ፦\n• ስልክ / ዋትስአፕ / ኢሞ፦ ${phone}\n• ቴሌግራም፦ ${telegramUrl}\n• ኢሜይል፦ ${email}`;
+        return { text, spokenText: text };
+      }
+
+      if (
+        t === 'ሰላም' ||
+        t.includes('አሰላሙ') ||
+        t === 'hello' ||
+        t === 'hi' ||
+        t.includes('assalamu') ||
+        t.includes('السلام')
+      ) {
+        const text =
+          lang === 'en'
+            ? `Wa Alaikum Assalam! How can I help you today? Ask about courses, schedules, live Classroom, Nooraniya, or Quran practice.`
+            : `ወዓለይኩሙ-ስሰላም ወራሕመቱላህ! በምን ልርዳዎት? ስለ ማዕከሉ ኮርሶች፣ ስለ ምዝገባ፣ ስለ ቁርዓን አስጠኝ ወይም ስለ ጎግል ክላስ ሩም ይጠይቁኝ።`;
+        return { text, spokenText: text };
       }
 
       return null;

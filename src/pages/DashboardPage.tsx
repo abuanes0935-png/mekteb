@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, Bell, Clock, ExternalLink, FileText, GraduationCap, Mail, Phone, Radio, UserCheck, Users, Video } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowRight, Banknote, Bell, Clock, ExternalLink, FileText, GraduationCap, Mail, Phone, Radio, UserCheck, Users, Video, Wallet } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PublicLivePlayer } from '../components/PublicLivePlayer.tsx';
+import {
+  SupervisorMonitoringHub,
+  UstazTodayHub,
+  type MonitoringPayload,
+} from '../components/StaffMobileHubs.tsx';
 import { Card, PageHeader, ROLE_ICONS, StatCard, StatusTag } from '../components/ui.tsx';
 import { apiFetch, formatDate, getClientLocalClock, useAppData } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
@@ -75,6 +80,25 @@ export function DashboardPage() {
   const [studentProfile, setStudentProfile] = useState<StudentDashProfile | null>(null);
   const [serverDate, setServerDate] = useState('');
   const [overviewStudents, setOverviewStudents] = useState<Student[]>([]);
+  const [monitorDate, setMonitorDate] = useState(() => getClientLocalClock().localDate);
+  const [monitorMonth, setMonitorMonth] = useState(() => getClientLocalClock().localDate.slice(0, 7));
+  const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
+
+  const loadMonitoring = useCallback(async () => {
+    if (!isValidRole(role) || !['ustaz', 'supervisor', 'admin', 'owner', 'qa', 'operator'].includes(role)) {
+      return;
+    }
+    try {
+      const { localDate } = getClientLocalClock();
+      const res = await apiFetch<MonitoringPayload>(
+        `/api/monitoring/today?date=${encodeURIComponent(monitorDate)}&month=${encodeURIComponent(monitorMonth)}&localDate=${encodeURIComponent(localDate)}`,
+        { role }
+      );
+      setMonitoring(res);
+    } catch {
+      // ignore transient monitoring load failure
+    }
+  }, [role, monitorDate, monitorMonth]);
 
   useEffect(() => {
     if (!data) return;
@@ -105,11 +129,13 @@ export function DashboardPage() {
         .then((res) => setOverviewStudents(Array.isArray(res?.students) ? res.students : []))
         .catch(() => {});
     }
-  }, [role, data]);
+    void loadMonitoring();
+  }, [role, data, loadMonitoring]);
 
   if (!isValidRole(role) || !data) return null;
 
   const { user, counts = {}, notifications = [] } = data;
+  const isSupervisorOrAdmin = role === 'supervisor' || role === 'admin' || role === 'owner';
 
   return (
     <div>
@@ -120,7 +146,31 @@ export function DashboardPage() {
         sub={t('youAreIn', { role: roleLabel(role) })}
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {role === 'ustaz' && (
+        <UstazTodayHub
+          payload={monitoring}
+          role={role}
+          onReload={() => {
+            void loadMonitoring();
+          }}
+        />
+      )}
+
+      {isSupervisorOrAdmin && (
+        <SupervisorMonitoringHub
+          payload={monitoring}
+          role={role}
+          selectedDate={monitorDate}
+          selectedMonth={monitorMonth}
+          onChangeDate={setMonitorDate}
+          onChangeMonth={setMonitorMonth}
+          onReload={() => {
+            void loadMonitoring();
+          }}
+        />
+      )}
+
+      <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
           label={t('unread')}
           value={counts.unread ?? 0}
@@ -182,6 +232,33 @@ export function DashboardPage() {
             onClick={() => navigate(`/app/${role}/students?status=approved`)}
           />
         )}
+        {perms.viewAllSalaries(role) && counts.tuitionApprovedEtb !== undefined && (
+          <StatCard
+            label={t('approvedTuitionRevenue')}
+            value={`${counts.tuitionApprovedEtb.toLocaleString()} ${t('birr')}`}
+            icon={Banknote}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/payroll?tab=tuition`)}
+          />
+        )}
+        {perms.viewAllSalaries(role) && counts.monthlyPayrollEtb !== undefined && (
+          <StatCard
+            label={t('monthlyBasePayroll')}
+            value={`${counts.monthlyPayrollEtb.toLocaleString()} ${t('birr')}`}
+            icon={Wallet}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/payroll`)}
+          />
+        )}
+        {perms.viewAllSalaries(role) && counts.pendingPayments !== undefined && (
+          <StatCard
+            label={t('pendingExamPayments')}
+            value={counts.pendingPayments}
+            icon={FileText}
+            hint={t('open')}
+            onClick={() => navigate(`/app/${role}/study/manage`)}
+          />
+        )}
       </div>
 
       {role === 'student' && (studentProfile || assignment) && (
@@ -224,7 +301,7 @@ export function DashboardPage() {
                     href={assignment.meeting_link}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-soft hover:opacity-95"
+                    className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-soft hover:opacity-95"
                   >
                     <ExternalLink className="size-4" />
                     {t('joinMeetingNow')}
@@ -232,7 +309,7 @@ export function DashboardPage() {
                 )}
                 <Link
                   to="/app/student/meetings"
-                  className="rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs font-medium text-foreground hover:bg-muted"
+                  className="inline-flex min-h-[48px] items-center rounded-xl border border-border bg-card px-4 text-xs font-medium text-foreground hover:bg-muted"
                 >
                   {t('meetings')}
                 </Link>
@@ -308,7 +385,7 @@ export function DashboardPage() {
             </div>
             <Link
               to="/app/ustaz/meetings"
-              className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-soft hover:opacity-95"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-soft hover:opacity-95 sm:w-auto"
             >
               <Clock className="size-4" />
               {t('fillMyAvailableHours')}
@@ -319,9 +396,10 @@ export function DashboardPage() {
       )}
 
       {perms.assignStudentSchedules(role) &&
+        !isSupervisorOrAdmin &&
         overviewStudents.length > 0 && (
           <Card className="mt-6">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
               <div>
                 <h2 className="text-lg font-semibold text-foreground">
                   {t('studentUstazSupervisorTitle')}
@@ -331,21 +409,48 @@ export function DashboardPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <Link
                   to={`/app/${role}/meetings`}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground shadow-soft hover:opacity-95"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground shadow-soft hover:opacity-95 sm:min-h-0"
                 >
                   <Clock className="size-3.5" />
                   {t('assignTimeShortcut')}
                 </Link>
                 <Link
                   to={`/app/${role}/students`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-primary hover:bg-muted"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-primary hover:bg-muted sm:min-h-0"
                 >
                   {t('viewAllStudents')}
                   <ArrowRight className="size-3.5" />
                 </Link>
               </div>
             </div>
-            <div className="overflow-x-auto">
+            <div className="space-y-2.5 md:hidden">
+              {overviewStudents.slice(0, 8).map((st) => {
+                const grp = (data.groups ?? []).find((g) => g.id === st.group_id);
+                return (
+                  <div key={st.id} className="rounded-xl border border-border bg-background/60 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-foreground">{st.full_name}</p>
+                        <p className="font-mono text-xs text-muted-foreground">{st.phone || '—'}</p>
+                      </div>
+                      <StatusTag status={st.status} />
+                    </div>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      {t('assignedUstazLabel')}:{' '}
+                      <span className="font-medium text-foreground">
+                        {st.status === 'pending'
+                          ? t('ustazPendingFinanceShort')
+                          : st.ustaz_id
+                            ? nameOf(st.ustaz_id)
+                            : t('notAssignedYet')}
+                      </span>
+                      {grp ? ` · ${grp.name}` : ''}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-border text-xs text-muted-foreground">
@@ -467,7 +572,7 @@ export function DashboardPage() {
         )}
 
       {(role === 'admin' || role === 'owner') && (
-        <section className="mt-10">
+        <section className="mt-10 hidden md:block">
           <h2 className="text-lg font-semibold text-foreground">{t('platformPortals')}</h2>
           <p className="mb-3 text-xs text-muted-foreground">{t('platformPortalsSub')}</p>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -493,17 +598,18 @@ export function DashboardPage() {
         </section>
       )}
 
-      <h2 className="mb-3 mt-10 text-lg font-semibold text-foreground">{t('quickLinks')}</h2>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <h2 className="mb-3 mt-8 text-lg font-semibold text-foreground">{t('quickLinks')}</h2>
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {(ROLE_TABS?.[role] ?? [])
           .filter((tab) => tab !== 'dashboard')
           .map((tab) => (
             <Link
               key={tab}
               to={`/app/${role}/${TAB_PATH?.[tab] ?? ''}`}
-              className="rounded-xl border border-border bg-card p-4 font-medium text-foreground shadow-soft transition-all hover:-translate-y-0.5 hover:border-primary/40"
+              className="flex min-h-[48px] items-center justify-between rounded-xl border border-border bg-card px-4 py-3 font-medium text-foreground shadow-soft transition-all hover:-translate-y-0.5 hover:border-primary/40"
             >
-              {t(tab)}
+              <span>{t(tab)}</span>
+              <ArrowRight className="size-4 text-muted-foreground" />
             </Link>
           ))}
       </div>

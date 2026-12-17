@@ -758,20 +758,12 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     []
   );
 
-  // Fast 4-lane non-blocking pre-warm for first & surrounding tiles right when lesson opens
+  // Gentle 2-lane deferred pre-warm for first 6 tiles when lesson opens (never blocks clicks or startup)
   useEffect(() => {
     let cancelled = false;
-    const items = activeLesson.items;
-    const curIdx = Math.max(0, items.findIndex((it) => it.id === selectedItemId));
-    const prioritySlice = [...items.slice(curIdx, curIdx + 16), ...items.slice(0, 10)];
-    const seenIds = new Set<string>();
-    const windowItems = prioritySlice.filter((it) => {
-      if (seenIds.has(it.id)) return false;
-      seenIds.add(it.id);
-      return true;
-    });
+    const windowItems = activeLesson.items.slice(0, 6);
 
-    const warmParallel = async () => {
+    const warmGentle = async () => {
       let nextIdx = 0;
       const runWorker = async () => {
         while (!cancelled && nextIdx < windowItems.length) {
@@ -779,7 +771,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           nextIdx += 1;
           while (interactiveFetchCountRef.current > 0) {
             if (cancelled) return;
-            await new Promise((r) => window.setTimeout(r, 45));
+            await new Promise((r) => window.setTimeout(r, 80));
           }
           const spoken = getSpokenTextForItem(item, readingMode).trim();
           const timingMode = getTimingModeForItem(item, lessonNumber, readingMode);
@@ -789,18 +781,21 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
           await fetchOrGetTileAudioSrc(spoken, reciterVoice, timingMode, { isPrewarm: true });
           if (cancelled) return;
           const elapsed = performance.now() - t0;
-          await new Promise((r) => window.setTimeout(r, elapsed < 80 ? 10 : 40));
+          await new Promise((r) => window.setTimeout(r, elapsed < 80 ? 15 : 80));
         }
       };
-      await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()]);
+      await Promise.all([runWorker(), runWorker()]);
     };
 
-    void warmParallel();
+    const timer = window.setTimeout(() => {
+      if (!cancelled) void warmGentle();
+    }, 450);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [activeLesson.items, fetchOrGetTileAudioSrc, getSpokenTextForItem, lessonNumber, readingMode, reciterVoice, selectedItemId]);
+  }, [activeLesson.items, fetchOrGetTileAudioSrc, getSpokenTextForItem, lessonNumber, readingMode, reciterVoice]);
 
   // Pre-warm next 3 upcoming items in parallel during sequential lesson playback
   const prewarmUpcomingItems = useCallback(
@@ -1015,21 +1010,23 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
     [playSingleItemOnce, playbackSpeed, stopAudio, stopCoachSpeech]
   );
 
-  const warmCoachPresets = useCallback(async (targetLang: 'am' | 'ar' | 'en') => {
+  const warmCoachPresets = useCallback(async (targetLang: 'am' | 'ar' | 'en', isCancelled?: () => boolean) => {
     const kinds = [
       'retry_please',
-      'listen_correct',
       'start_practice',
+      'listen_correct',
       'completed_next',
       'nooraniya_rule',
       'nooraniya_skipped',
-      'over3',
     ] as const;
     const browserCache = await openNooraniyaBrowserCache();
-    await Promise.all(
-      kinds.map(async (kind) => {
+    let idx = 0;
+    const worker = async () => {
+      while (idx < kinds.length) {
+        if (isCancelled?.()) return;
+        const kind = kinds[idx++];
         const key = `${targetLang}:${kind}:v6`;
-        if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) return;
+        if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) continue;
         coachPresetWarmingRef.current.add(key);
         const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=6`;
         try {
@@ -1039,12 +1036,12 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
               const blob = await hit.blob();
               if (blob.size > 100) {
                 coachPresetCacheRef.current.set(key, URL.createObjectURL(blob));
-                return;
+                continue;
               }
             }
           }
           const resp = await fetch(clipUrl);
-          if (resp.ok) {
+          if (resp.ok && !isCancelled?.()) {
             const blob = await resp.blob();
             if (blob.type.toLowerCase().startsWith('audio/') && blob.size > 100) {
               if (browserCache) {
@@ -1066,12 +1063,20 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
         } finally {
           coachPresetWarmingRef.current.delete(key);
         }
-      })
-    );
+      }
+    };
+    await Promise.all([worker(), worker()]);
   }, []);
 
   useEffect(() => {
-    void warmCoachPresets(lang);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) void warmCoachPresets(lang, () => cancelled);
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [lang, warmCoachPresets]);
 
   // Play crisp clear model correction for active (or overridden skipped) box & invoke onFinished when done

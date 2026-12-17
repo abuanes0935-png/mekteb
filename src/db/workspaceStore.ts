@@ -93,6 +93,46 @@ export async function listSavedWorkspaceData(uid: string) {
   }
 }
 
+export async function listPublicSavedWorkspaceCatalog() {
+  try {
+    const [classrooms, meetSpaces] = await Promise.all([
+      db
+        .select({
+          id: savedClassrooms.id,
+          courseId: savedClassrooms.courseId,
+          name: savedClassrooms.name,
+          section: savedClassrooms.section,
+          room: savedClassrooms.room,
+          enrollmentCode: savedClassrooms.enrollmentCode,
+          alternateLink: savedClassrooms.alternateLink,
+          courseState: savedClassrooms.courseState,
+          createdAt: savedClassrooms.createdAt,
+          updatedAt: savedClassrooms.updatedAt,
+        })
+        .from(savedClassrooms)
+        .orderBy(desc(savedClassrooms.updatedAt))
+        .limit(40),
+      db
+        .select({
+          id: savedMeetSpaces.id,
+          spaceName: savedMeetSpaces.spaceName,
+          meetingCode: savedMeetSpaces.meetingCode,
+          meetingUri: savedMeetSpaces.meetingUri,
+          title: savedMeetSpaces.title,
+          accessType: savedMeetSpaces.accessType,
+          createdAt: savedMeetSpaces.createdAt,
+        })
+        .from(savedMeetSpaces)
+        .orderBy(desc(savedMeetSpaces.createdAt))
+        .limit(40),
+    ]);
+    return { classrooms, meetSpaces };
+  } catch (err) {
+    console.warn('[cloudsql:listPublicSavedWorkspaceCatalog] falling back to empty catalog:', err);
+    return { classrooms: [], meetSpaces: [] };
+  }
+}
+
 export async function upsertSavedClassroom(
   uid: string,
   email: string,

@@ -63,10 +63,23 @@ import {
   deleteSavedMeetSpace,
   getOrCreateSqlUser,
   insertSavedMeetSpace,
+  listPublicSavedWorkspaceCatalog,
   listSavedWorkspaceData,
   upsertSavedClassroom,
   upsertSavedContact,
 } from './src/db/workspaceStore.ts';
+import {
+  deleteSqlTuitionRecord,
+  readSqlFinanceLedger,
+  resolveStudentTuitionEtb,
+  syncFinanceSnapshotToSql,
+  upsertSqlAdjustment,
+  upsertSqlExamPayment,
+  upsertSqlPayrollRun,
+  upsertSqlPayrollSettings,
+  upsertSqlSalary,
+  upsertSqlTuitionRecord,
+} from './src/db/financeStore.ts';
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
@@ -91,6 +104,9 @@ import type {
   CenterPresetImageKey,
   CenterProfile,
   Course,
+  DarsEvaluation,
+  DarsLog,
+  DarsSubject,
   E2eeEncryptedBackup,
   E2eeEnvelope,
   E2eePublicKeyRecord,
@@ -106,6 +122,7 @@ import type {
   StaffAttendanceStatus,
   StaffMessage,
   Student,
+  StudentDailyAttendanceStatus,
   StudentGroup,
   StudentLoginLinkRecord,
   StudentMeetingAssignment,
@@ -849,6 +866,16 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   next();
 }
 
+const PAYROLL_STAFF_ROLES: Role[] = [
+  'admin',
+  'finance',
+  'supervisor',
+  'operator',
+  'media_officer',
+  'qa',
+  'ustaz',
+];
+
 function getEffectiveSalary(db: ReturnType<typeof loadDb>, userId: string, upToMonth: string): number {
   const cutoff = `${upToMonth}-31`;
   const candidates = db.salaries
@@ -889,6 +916,41 @@ function isValidMeetingUrl(raw: string): boolean {
 
 function isLiveStreamManager(role?: Role | null): boolean {
   return role === 'admin' || role === 'owner' || role === 'media_officer';
+}
+
+function isStealthObserverRole(role?: Role | null): boolean {
+  return role === 'admin' || role === 'owner' || role === 'supervisor';
+}
+
+function normalizeLiveRoomId(raw: unknown): string {
+  const cleaned = typeof raw === 'string' ? raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
+  return cleaned || 'main';
+}
+
+function canHostLiveRoom(role: Role | undefined | null, _userId: string, roomId: string): boolean {
+  if (!role) return false;
+  if (isLiveStreamManager(role)) return true;
+  if (role === 'ustaz' && roomId !== 'main') return true;
+  return false;
+}
+
+const LIVE_HOST_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update(process.cwd() + ':alfalah-live-host').digest('hex');
+
+function computeLiveHostKey(roomId: string): string {
+  const cleanRoom = normalizeLiveRoomId(roomId);
+  return crypto.createHmac('sha256', LIVE_HOST_SECRET).update(`room:${cleanRoom}`).digest('hex').slice(0, 24);
+}
+
+function verifyLiveHostKey(roomId: string, candidate: unknown): boolean {
+  if (typeof candidate !== 'string' || candidate.length < 16) return false;
+  const expected = computeLiveHostKey(roomId);
+  try {
+    const a = Buffer.from(candidate.trim(), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 function hasActiveLiveManagerSession(db: ReturnType<typeof loadDb>): boolean {
@@ -962,72 +1024,6 @@ interface LivePollState {
   createdAt: string;
 }
 
-const liveBroadcast = {
-  active: false,
-  sessionId: '',
-  hostUserId: '',
-  hostName: '',
-  hostPubKey: null as JsonWebKey | null,
-  hostFingerprint: '',
-  mode: 'camera' as 'camera' | 'screen' | 'audio',
-  quality: 'hd' as 'sd' | 'hd' | 'fhd',
-  hostMicMuted: false,
-  startedAt: 0,
-  hostHeartbeat: 0,
-};
-
-const liveRelay = {
-  sessionId: '',
-  mimeType: '',
-  epoch: 0,
-  needKeyframe: false,
-  lastResetAt: 0,
-  initChunk: null as Buffer | null,
-  chunks: [] as Array<{ seq: number; data: Buffer; ts: number }>,
-};
-
-const liveUniversalRelay = {
-  sessionId: '',
-  frameSeq: 0,
-  frameB64: '',
-  frameMime: 'image/jpeg',
-  frameTs: 0,
-  audioSeq: 0,
-  audioChunks: [] as Array<{ seq: number; sampleRate: number; b64: string; ts: number }>,
-  requestedUntil: 0,
-};
-
-function clearLiveRelay(): void {
-  liveRelay.sessionId = '';
-  liveRelay.mimeType = '';
-  liveRelay.epoch = 0;
-  liveRelay.needKeyframe = false;
-  liveRelay.lastResetAt = 0;
-  liveRelay.initChunk = null;
-  liveRelay.chunks = [];
-  liveUniversalRelay.sessionId = '';
-  liveUniversalRelay.frameSeq = 0;
-  liveUniversalRelay.frameB64 = '';
-  liveUniversalRelay.frameMime = 'image/jpeg';
-  liveUniversalRelay.frameTs = 0;
-  liveUniversalRelay.audioSeq = 0;
-  liveUniversalRelay.audioChunks = [];
-  liveUniversalRelay.requestedUntil = 0;
-}
-
-const liveViewers = new Map<
-  string,
-  { id: string; userId: string; name: string; role: Role; lastSeen: number }
->();
-const liveSignals = new Map<string, LiveSignalMsg[]>();
-const liveAnnotations: LiveAnnotationStroke[] = [];
-let liveAnnotationRev = 0;
-let liveActivePoll: LivePollState | null = null;
-const liveMutedUserIds = new Set<string>();
-let liveMuteAllViewers = false;
-let liveAllowAllStage = false;
-const liveStageAllowedUserIds = new Set<string>();
-const liveStageDeniedUserIds = new Set<string>();
 
 interface LiveCaptionEntry {
   id: string;
@@ -1037,38 +1033,203 @@ interface LiveCaptionEntry {
 
 const ALLOWED_CAPTION_LANGS = new Set(['auto', 'am-ET', 'ar-SA', 'en-US']);
 
-const liveCaptions = {
-  active: false,
-  sessionId: '',
-  language: 'auto',
-  interimText: '',
-  entries: [] as LiveCaptionEntry[],
-  engine: null as 'gemini' | 'browser' | null,
-  session: null as LiveTranscriptionHandle | null,
-  sessionPromise: null as Promise<LiveTranscriptionHandle | null> | null,
-  lastFinalAt: 0,
-};
+interface WsLiveClient {
+  ws: WebSocket;
+  roomId: string;
+  peerId: string;
+  userId: string;
+  name: string;
+  role: Role;
+  isHost: boolean;
+  isPublic: boolean;
+  stealth: boolean;
+  avSubscribed: boolean;
+  lastRelayEpoch: number;
+}
+
+interface LiveViewerRecord {
+  id: string;
+  userId: string;
+  name: string;
+  role: Role;
+  lastSeen: number;
+  stealth?: boolean;
+}
+
+interface LiveRoomState {
+  roomId: string;
+  title: string;
+  broadcast: {
+    active: boolean;
+    sessionId: string;
+    hostUserId: string;
+    hostName: string;
+    hostPubKey: JsonWebKey | null;
+    hostFingerprint: string;
+    mode: 'camera' | 'screen' | 'audio';
+    quality: 'sd' | 'hd' | 'fhd';
+    hostMicMuted: boolean;
+    startedAt: number;
+    hostHeartbeat: number;
+  };
+  relay: {
+    sessionId: string;
+    mimeType: string;
+    epoch: number;
+    needKeyframe: boolean;
+    lastResetAt: number;
+    initChunk: Buffer | null;
+    chunks: Array<{ seq: number; data: Buffer; ts: number }>;
+  };
+  universalRelay: {
+    sessionId: string;
+    frameSeq: number;
+    frameB64: string;
+    frameMime: string;
+    frameTs: number;
+    audioSeq: number;
+    audioChunks: Array<{ seq: number; sampleRate: number; b64: string; ts: number }>;
+    requestedUntil: number;
+  };
+  viewers: Map<string, LiveViewerRecord>;
+  signals: Map<string, LiveSignalMsg[]>;
+  annotations: LiveAnnotationStroke[];
+  annotationRev: number;
+  activePoll: LivePollState | null;
+  mutedUserIds: Set<string>;
+  muteAllViewers: boolean;
+  allowAllStage: boolean;
+  stageAllowedUserIds: Set<string>;
+  stageDeniedUserIds: Set<string>;
+  captions: {
+    active: boolean;
+    sessionId: string;
+    language: string;
+    interimText: string;
+    entries: LiveCaptionEntry[];
+    engine: 'gemini' | 'browser' | null;
+    session: LiveTranscriptionHandle | null;
+    sessionPromise: Promise<LiveTranscriptionHandle | null> | null;
+    lastFinalAt: number;
+  };
+  wsClients: Set<WsLiveClient>;
+  wsByPeerId: Map<string, Set<WebSocket>>;
+}
+
+function createLiveRoomState(roomId: string): LiveRoomState {
+  return {
+    roomId,
+    title: roomId === 'main' ? 'Al-Falah Direct Live Broadcast' : `Live Class · ${roomId}`,
+    broadcast: {
+      active: false,
+      sessionId: '',
+      hostUserId: '',
+      hostName: '',
+      hostPubKey: null,
+      hostFingerprint: '',
+      mode: 'camera',
+      quality: 'hd',
+      hostMicMuted: false,
+      startedAt: 0,
+      hostHeartbeat: 0,
+    },
+    relay: {
+      sessionId: '',
+      mimeType: '',
+      epoch: 0,
+      needKeyframe: false,
+      lastResetAt: 0,
+      initChunk: null,
+      chunks: [],
+    },
+    universalRelay: {
+      sessionId: '',
+      frameSeq: 0,
+      frameB64: '',
+      frameMime: 'image/jpeg',
+      frameTs: 0,
+      audioSeq: 0,
+      audioChunks: [],
+      requestedUntil: 0,
+    },
+    viewers: new Map(),
+    signals: new Map(),
+    annotations: [],
+    annotationRev: 0,
+    activePoll: null,
+    mutedUserIds: new Set(),
+    muteAllViewers: false,
+    allowAllStage: false,
+    stageAllowedUserIds: new Set(),
+    stageDeniedUserIds: new Set(),
+    captions: {
+      active: false,
+      sessionId: '',
+      language: 'auto',
+      interimText: '',
+      entries: [],
+      engine: null,
+      session: null,
+      sessionPromise: null,
+      lastFinalAt: 0,
+    },
+    wsClients: new Set(),
+    wsByPeerId: new Map(),
+  };
+}
+
+const liveRooms = new Map<string, LiveRoomState>();
+
+function getLiveRoom(roomIdRaw?: unknown): LiveRoomState {
+  const roomId = normalizeLiveRoomId(roomIdRaw);
+  let room = liveRooms.get(roomId);
+  if (!room) {
+    room = createLiveRoomState(roomId);
+    liveRooms.set(roomId, room);
+  }
+  return room;
+}
+
+const wsLiveClients = new Map<WebSocket, WsLiveClient>();
+
+function clearLiveRelay(room: LiveRoomState): void {
+  room.relay.sessionId = '';
+  room.relay.mimeType = '';
+  room.relay.epoch = 0;
+  room.relay.needKeyframe = false;
+  room.relay.lastResetAt = 0;
+  room.relay.initChunk = null;
+  room.relay.chunks = [];
+  room.universalRelay.sessionId = '';
+  room.universalRelay.frameSeq = 0;
+  room.universalRelay.frameB64 = '';
+  room.universalRelay.frameMime = 'image/jpeg';
+  room.universalRelay.frameTs = 0;
+  room.universalRelay.audioSeq = 0;
+  room.universalRelay.audioChunks = [];
+  room.universalRelay.requestedUntil = 0;
+}
 
 function normalizeCaptionLang(raw: unknown): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
   return ALLOWED_CAPTION_LANGS.has(s) ? s : 'auto';
 }
 
-function serializeLiveCaptions() {
+function serializeLiveCaptions(room: LiveRoomState) {
   return {
-    active: liveCaptions.active,
-    language: liveCaptions.language,
-    interimText: liveCaptions.interimText,
-    entries: liveCaptions.entries.slice(-80),
-    engine: liveCaptions.engine,
+    active: room.captions.active,
+    language: room.captions.language,
+    interimText: room.captions.interimText,
+    entries: room.captions.entries.slice(-80),
+    engine: room.captions.engine,
   };
 }
 
-function isViewerStageAllowed(userId: string): boolean {
-  if (liveMuteAllViewers || liveMutedUserIds.has(userId) || liveStageDeniedUserIds.has(userId)) {
+function isViewerStageAllowed(room: LiveRoomState, userId: string): boolean {
+  if (room.muteAllViewers || room.mutedUserIds.has(userId) || room.stageDeniedUserIds.has(userId)) {
     return false;
   }
-  return liveAllowAllStage || liveStageAllowedUserIds.has(userId);
+  return room.allowAllStage || room.stageAllowedUserIds.has(userId);
 }
 
 function serializeLivePoll(poll: LivePollState | null, userId: string) {
@@ -1094,18 +1255,20 @@ function serializeLivePoll(poll: LivePollState | null, userId: string) {
   };
 }
 
-function getUniqueViewerRoster() {
+function getUniqueViewerRoster(room: LiveRoomState) {
   const byUser = new Map<
     string,
     { userId: string; name: string; role: Role; muted: boolean; stageAllowed: boolean }
   >();
-  for (const v of liveViewers.values()) {
+  for (const v of room.viewers.values()) {
+    // 100% stealth enforcement: silently observing Admin/Owner/Supervisor entries are NEVER returned to the Ustaz host
+    if (v.stealth) continue;
     byUser.set(v.userId, {
       userId: v.userId,
       name: v.name,
       role: v.role,
-      muted: liveMuteAllViewers || liveMutedUserIds.has(v.userId),
-      stageAllowed: isViewerStageAllowed(v.userId),
+      muted: room.muteAllViewers || room.mutedUserIds.has(v.userId),
+      stageAllowed: isViewerStageAllowed(room, v.userId),
     });
   }
   const viewers = [...byUser.values()];
@@ -1162,21 +1325,6 @@ function computeJwkFingerprint(pub: JsonWebKey): string {
   return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
 }
 
-interface WsLiveClient {
-  ws: WebSocket;
-  peerId: string;
-  userId: string;
-  name: string;
-  role: Role;
-  isHost: boolean;
-  isPublic: boolean;
-  avSubscribed: boolean;
-  lastRelayEpoch: number;
-}
-
-const wsLiveClients = new Map<WebSocket, WsLiveClient>();
-const wsLiveByPeerId = new Map<string, Set<WebSocket>>();
-
 function sendWsJson(ws: WebSocket, data: unknown): boolean {
   if (ws.readyState !== WebSocket.OPEN) return false;
   try {
@@ -1187,73 +1335,73 @@ function sendWsJson(ws: WebSocket, data: unknown): boolean {
   }
 }
 
-function broadcastToLiveViewers(data: unknown, opts?: { avOnly?: boolean }): void {
-  for (const client of wsLiveClients.values()) {
+function broadcastToLiveViewers(room: LiveRoomState, data: unknown, opts?: { avOnly?: boolean }): void {
+  for (const client of room.wsClients) {
     if (client.isHost) continue;
     if (opts?.avOnly && !client.avSubscribed) continue;
     sendWsJson(client.ws, data);
   }
 }
 
-function broadcastLivePollState(): void {
-  for (const client of wsLiveClients.values()) {
+function broadcastLivePollState(room: LiveRoomState): void {
+  for (const client of room.wsClients) {
     sendWsJson(client.ws, {
       type: 'poll-state',
-      activePoll: serializeLivePoll(liveActivePoll, client.userId),
+      activePoll: serializeLivePoll(room.activePoll, client.userId),
     });
   }
 }
 
-function broadcastLiveCaptions(): void {
+function broadcastLiveCaptions(room: LiveRoomState): void {
   const payload = {
     type: 'caption-state',
-    captions: serializeLiveCaptions(),
+    captions: serializeLiveCaptions(room),
   };
-  for (const client of wsLiveClients.values()) {
+  for (const client of room.wsClients) {
     sendWsJson(client.ws, payload);
   }
 }
 
-function notifyHostCaptionError(code: string, message: string): void {
-  const hostSockets = wsLiveByPeerId.get('host');
+function notifyHostCaptionError(room: LiveRoomState, code: string, message: string): void {
+  const hostSockets = room.wsByPeerId.get('host');
   if (!hostSockets) return;
   for (const sock of hostSockets) {
     sendWsJson(sock, { type: 'caption-error', code, message });
   }
 }
 
-function appendCaptionFinalText(raw: string): void {
+function appendCaptionFinalText(room: LiveRoomState, raw: string): void {
   const text = raw.replace(/\s+/g, ' ').trim();
-  liveCaptions.interimText = '';
+  room.captions.interimText = '';
   if (!text) return;
   const now = Date.now();
-  const prev = liveCaptions.entries[liveCaptions.entries.length - 1];
+  const prev = room.captions.entries[room.captions.entries.length - 1];
   const prevEndsSentence = prev ? /[.!?።؟\n]$/.test(prev.text) : true;
   if (
     prev &&
-    now - liveCaptions.lastFinalAt <= 4500 &&
+    now - room.captions.lastFinalAt <= 4500 &&
     !prevEndsSentence &&
     prev.text.length + 1 + text.length <= 160
   ) {
     prev.text = `${prev.text} ${text}`;
     prev.ts = now;
   } else {
-    liveCaptions.entries.push({
+    room.captions.entries.push({
       id: makeId('cap'),
       text: text.slice(0, 400),
       ts: now,
     });
-    if (liveCaptions.entries.length > 80) {
-      liveCaptions.entries.splice(0, liveCaptions.entries.length - 80);
+    if (room.captions.entries.length > 80) {
+      room.captions.entries.splice(0, room.captions.entries.length - 80);
     }
   }
-  liveCaptions.lastFinalAt = now;
+  room.captions.lastFinalAt = now;
 }
 
-function closeLiveCaptionAiSession(): void {
-  const cur = liveCaptions.session;
-  liveCaptions.session = null;
-  liveCaptions.sessionPromise = null;
+function closeLiveCaptionAiSession(room: LiveRoomState): void {
+  const cur = room.captions.session;
+  room.captions.session = null;
+  room.captions.sessionPromise = null;
   if (cur) {
     try {
       cur.close();
@@ -1263,98 +1411,106 @@ function closeLiveCaptionAiSession(): void {
   }
 }
 
-function stopLiveCaptionSession(keepEntries = true): void {
-  closeLiveCaptionAiSession();
-  liveCaptions.active = false;
-  liveCaptions.interimText = '';
-  liveCaptions.engine = null;
+function stopLiveCaptionSession(room: LiveRoomState, keepEntries = true): void {
+  closeLiveCaptionAiSession(room);
+  room.captions.active = false;
+  room.captions.interimText = '';
+  room.captions.engine = null;
   if (!keepEntries) {
-    liveCaptions.entries = [];
-    liveCaptions.lastFinalAt = 0;
+    room.captions.entries = [];
+    room.captions.lastFinalAt = 0;
   }
-  broadcastLiveCaptions();
+  broadcastLiveCaptions(room);
 }
 
-async function ensureLiveCaptionSession(language: string): Promise<LiveTranscriptionHandle | null> {
+async function ensureLiveCaptionSession(room: LiveRoomState, language: string): Promise<LiveTranscriptionHandle | null> {
   const cleanLang = normalizeCaptionLang(language);
-  if (liveCaptions.session && liveCaptions.language === cleanLang) {
-    return liveCaptions.session;
+  if (room.captions.session && room.captions.language === cleanLang) {
+    return room.captions.session;
   }
-  if (liveCaptions.session && liveCaptions.language !== cleanLang) {
-    closeLiveCaptionAiSession();
+  if (room.captions.session && room.captions.language !== cleanLang) {
+    closeLiveCaptionAiSession(room);
   }
-  liveCaptions.language = cleanLang;
+  room.captions.language = cleanLang;
   if (!hasGeminiApiKey()) {
-    notifyHostCaptionError('AI_CREDITS', 'GEMINI_API_KEY is not configured');
+    notifyHostCaptionError(room, 'AI_CREDITS', 'GEMINI_API_KEY is not configured');
     return null;
   }
-  if (liveCaptions.sessionPromise) {
-    return liveCaptions.sessionPromise;
+  if (room.captions.sessionPromise) {
+    return room.captions.sessionPromise;
   }
   const targetLang = cleanLang;
-  const targetSessionId = liveBroadcast.sessionId;
+  const targetSessionId = room.broadcast.sessionId;
   const promise = startLiveTranscriptionSession({
     languageCode: targetLang === 'auto' ? '' : targetLang,
     onInterim: (text) => {
-      if (!liveCaptions.active || liveBroadcast.sessionId !== targetSessionId) return;
-      liveCaptions.interimText = text.replace(/\s+/g, ' ').trim().slice(0, 260);
-      broadcastLiveCaptions();
+      if (!room.captions.active || room.broadcast.sessionId !== targetSessionId) return;
+      room.captions.interimText = text.replace(/\s+/g, ' ').trim().slice(0, 260);
+      broadcastLiveCaptions(room);
     },
     onFinal: (text) => {
-      if (!liveCaptions.active || liveBroadcast.sessionId !== targetSessionId) return;
-      appendCaptionFinalText(text);
-      broadcastLiveCaptions();
+      if (!room.captions.active || room.broadcast.sessionId !== targetSessionId) return;
+      appendCaptionFinalText(room, text);
+      broadcastLiveCaptions(room);
     },
     onError: (err) => {
-      closeLiveCaptionAiSession();
-      notifyHostCaptionError(err.code || 'CAPTION_FAILED', err.message || 'Live transcription error');
+      closeLiveCaptionAiSession(room);
+      notifyHostCaptionError(room, err.code || 'CAPTION_FAILED', err.message || 'Live transcription error');
     },
     onClose: () => {
-      liveCaptions.session = null;
-      liveCaptions.sessionPromise = null;
+      room.captions.session = null;
+      room.captions.sessionPromise = null;
     },
   })
     .then((handle) => {
-      liveCaptions.sessionPromise = null;
-      if (!liveCaptions.active || !liveBroadcast.active || liveBroadcast.sessionId !== targetSessionId) {
+      room.captions.sessionPromise = null;
+      if (!room.captions.active || !room.broadcast.active || room.broadcast.sessionId !== targetSessionId) {
         handle.close();
         return null;
       }
-      liveCaptions.session = handle;
-      liveCaptions.engine = 'gemini';
+      room.captions.session = handle;
+      room.captions.engine = 'gemini';
       return handle;
     })
     .catch((err: unknown) => {
-      liveCaptions.sessionPromise = null;
+      room.captions.sessionPromise = null;
       const e = err as Error & { code?: string };
-      notifyHostCaptionError(e?.code || 'CAPTION_FAILED', e?.message || 'Could not start live transcription');
+      notifyHostCaptionError(room, e?.code || 'CAPTION_FAILED', e?.message || 'Could not start live transcription');
       return null;
     });
-  liveCaptions.sessionPromise = promise;
+  room.captions.sessionPromise = promise;
   return promise;
 }
 
-function notifyHostAvDemand(): void {
-  const hostSockets = wsLiveByPeerId.get('host');
+function notifyHostAvDemand(room: LiveRoomState): void {
+  const hostSockets = room.wsByPeerId.get('host');
   if (!hostSockets) return;
   for (const sock of hostSockets) {
     sendWsJson(sock, { type: 'av-demand', requested: true });
   }
 }
 
-function pushRelayChunkToWsViewers(sessionId: string, seq: number, chunkBuf: Buffer): void {
+function notifyHostRelayNeedKeyframe(room: LiveRoomState): void {
+  const hostSockets = room.wsByPeerId.get('host');
+  if (!hostSockets) return;
+  for (const sock of hostSockets) {
+    sendWsJson(sock, { type: 'relay-need-keyframe' });
+  }
+}
+
+function pushRelayChunkToWsViewers(room: LiveRoomState, sessionId: string, seq: number, chunkBuf: Buffer): void {
   const chunkB64 = chunkBuf.toString('base64');
-  const initB64 = liveRelay.initChunk ? liveRelay.initChunk.toString('base64') : '';
-  for (const client of wsLiveClients.values()) {
+  const initB64 = room.relay.initChunk ? room.relay.initChunk.toString('base64') : '';
+  for (const client of room.wsClients) {
     if (client.isHost) continue;
-    const needsInit = seq === 0 || client.lastRelayEpoch !== liveRelay.epoch;
+    const needsInit = seq === 0 || client.lastRelayEpoch !== room.relay.epoch;
     if (needsInit && !initB64) continue;
-    client.lastRelayEpoch = liveRelay.epoch;
+    client.lastRelayEpoch = room.relay.epoch;
     sendWsJson(client.ws, {
       type: 'relay-chunk',
       sessionId,
-      epoch: liveRelay.epoch,
-      mimeType: liveRelay.mimeType,
+      epoch: room.relay.epoch,
+      mimeType: room.relay.mimeType,
       seq,
       ...(needsInit ? { initB64 } : {}),
       ...(seq > 0 ? { b64: chunkB64 } : {}),
@@ -1362,13 +1518,13 @@ function pushRelayChunkToWsViewers(sessionId: string, seq: number, chunkBuf: Buf
   }
 }
 
-function enqueueLiveSignal(toId: string, msg: Omit<LiveSignalMsg, 'id' | 'ts'>): void {
+function enqueueLiveSignal(room: LiveRoomState, toId: string, msg: Omit<LiveSignalMsg, 'id' | 'ts'>): void {
   const full: LiveSignalMsg = {
     ...msg,
     id: makeId('sig'),
     ts: Date.now(),
   };
-  const targetSockets = wsLiveByPeerId.get(toId);
+  const targetSockets = room.wsByPeerId.get(toId);
   let deliveredOverWs = 0;
   if (targetSockets && targetSockets.size > 0) {
     for (const sock of targetSockets) {
@@ -1380,47 +1536,47 @@ function enqueueLiveSignal(toId: string, msg: Omit<LiveSignalMsg, 'id' | 'ts'>):
   if (deliveredOverWs > 0) {
     return;
   }
-  const list = liveSignals.get(toId) ?? [];
+  const list = room.signals.get(toId) ?? [];
   list.push(full);
   if (list.length > 200) list.splice(0, list.length - 200);
-  liveSignals.set(toId, list);
+  room.signals.set(toId, list);
 }
 
-function stopNativeBroadcast(): void {
-  if (liveBroadcast.active) {
-    for (const viewerId of liveViewers.keys()) {
-      enqueueLiveSignal(viewerId, {
+function stopNativeBroadcast(room: LiveRoomState = getLiveRoom('main')): void {
+  if (room.broadcast.active) {
+    for (const viewerId of room.viewers.keys()) {
+      enqueueLiveSignal(room, viewerId, {
         fromId: 'host',
-        fromName: liveBroadcast.hostName || 'Admin',
+        fromName: room.broadcast.hostName || 'Admin',
         type: 'host-stopped',
       });
     }
   }
-  broadcastToLiveViewers({ type: 'host-state', hostActive: false, sessionId: '' });
-  liveBroadcast.active = false;
-  liveBroadcast.sessionId = '';
-  liveBroadcast.hostUserId = '';
-  liveBroadcast.hostPubKey = null;
-  liveBroadcast.hostFingerprint = '';
-  liveBroadcast.hostMicMuted = false;
-  liveSignals.delete('host');
-  clearLiveRelay();
-  stopLiveCaptionSession(true);
-  liveAnnotations.length = 0;
-  liveAnnotationRev += 1;
-  liveAllowAllStage = false;
-  liveStageAllowedUserIds.clear();
-  liveStageDeniedUserIds.clear();
+  broadcastToLiveViewers(room, { type: 'host-state', hostActive: false, sessionId: '' });
+  room.broadcast.active = false;
+  room.broadcast.sessionId = '';
+  room.broadcast.hostUserId = '';
+  room.broadcast.hostPubKey = null;
+  room.broadcast.hostFingerprint = '';
+  room.broadcast.hostMicMuted = false;
+  room.signals.delete('host');
+  clearLiveRelay(room);
+  stopLiveCaptionSession(room, true);
+  room.annotations.length = 0;
+  room.annotationRev += 1;
+  room.allowAllStage = false;
+  room.stageAllowedUserIds.clear();
+  room.stageDeniedUserIds.clear();
 }
 
-function pruneLiveBroadcastState(): void {
+function pruneLiveBroadcastState(room: LiveRoomState = getLiveRoom('main')): void {
   const now = Date.now();
-  for (const [vid, v] of liveViewers.entries()) {
+  for (const [vid, v] of room.viewers.entries()) {
     if (now - v.lastSeen > 45_000) {
-      liveViewers.delete(vid);
-      liveSignals.delete(vid);
-      if (liveBroadcast.active) {
-        enqueueLiveSignal('host', {
+      room.viewers.delete(vid);
+      room.signals.delete(vid);
+      if (room.broadcast.active && !v.stealth) {
+        enqueueLiveSignal(room, 'host', {
           fromId: vid,
           fromName: v.name,
           type: 'viewer-leave',
@@ -1428,14 +1584,24 @@ function pruneLiveBroadcastState(): void {
       }
     }
   }
-  if (liveBroadcast.active && now - liveBroadcast.hostHeartbeat > 180_000) {
-    stopNativeBroadcast();
+  if (room.broadcast.active && now - room.broadcast.hostHeartbeat > 180_000) {
+    stopNativeBroadcast(room);
   }
-  for (const [pid, list] of liveSignals.entries()) {
+  for (const [pid, list] of room.signals.entries()) {
     const fresh = list.filter((m) => now - m.ts < 30_000);
-    if (fresh.length === 0) liveSignals.delete(pid);
-    else liveSignals.set(pid, fresh);
+    if (fresh.length === 0) room.signals.delete(pid);
+    else room.signals.set(pid, fresh);
   }
+}
+
+function pruneAllLiveRooms(): void {
+  for (const room of liveRooms.values()) {
+    pruneLiveBroadcastState(room);
+  }
+}
+
+function isRoomLiveFlagActive(db: ReturnType<typeof loadDb>, room: LiveRoomState): boolean {
+  return room.roomId === 'main' ? Boolean(db.liveStream.is_live) : Boolean(room.broadcast.active);
 }
 
 function getLocalTimeInfo(localTime?: string, localDate?: string): { time: string; date: string; minutes: number } {
@@ -1867,11 +2033,12 @@ async function startServer() {
 
   app.get('/api/live-stream', requireAuth, (req: AuthedRequest, res) => {
     const db = loadDb();
-    pruneLiveBroadcastState();
+    const mainRoom = getLiveRoom('main');
+    pruneLiveBroadcastState(mainRoom);
     res.json({
       liveStream: sanitizeLiveStreamForRole(db, req.activeRole!),
-      liveHostActive: liveBroadcast.active,
-      liveHostMode: liveBroadcast.mode,
+      liveHostActive: mainRoom.broadcast.active,
+      liveHostMode: mainRoom.broadcast.mode,
     });
   });
 
@@ -2678,13 +2845,27 @@ async function startServer() {
     if (role === 'owner' || role === 'admin' || role === 'finance' || role === 'supervisor') {
       counts.active = scopedStudents.filter((s) => s.status === 'approved').length;
     }
+    if (perms.viewAllSalaries(role)) {
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      counts.pendingPayments = db.studyExamPayments.filter((p) => p.status === 'pending').length;
+      counts.tuitionApprovedEtb = db.students
+        .filter((s) => s.status === 'approved')
+        .reduce((sum, s) => sum + resolveStudentTuitionEtb(s, db.courses), 0);
+      counts.tuitionPendingEtb = db.students
+        .filter((s) => s.status === 'pending')
+        .reduce((sum, s) => sum + resolveStudentTuitionEtb(s, db.courses), 0);
+      counts.monthlyPayrollEtb = db.accounts
+        .filter((a) => a.is_active && a.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)))
+        .reduce((sum, a) => sum + getEffectiveSalary(db, a.id, currentMonth), 0);
+    }
 
     const activeUstazIds = new Set(
       db.accounts.filter((a) => a.is_active && a.roles.includes('ustaz')).map((a) => a.id)
     );
     const ustazSlots = db.ustazSlots.filter((s) => s.is_active && activeUstazIds.has(s.ustaz_id));
 
-    pruneLiveBroadcastState();
+    const mainRoom = getLiveRoom('main');
+    pruneLiveBroadcastState(mainRoom);
     res.json({
       user: sanitizeAccount(user, { maskExclusiveEmail: isAdminOrOwnerRole(role) }),
       people: db.accounts.map((a) => sanitizeAccount(a, { maskExclusiveEmail: true })),
@@ -2696,8 +2877,8 @@ async function startServer() {
       counts,
       publicAppUrl: getServerPublicAppUrl(db, req),
       liveStream: sanitizeLiveStreamForRole(db, role),
-      liveHostActive: liveBroadcast.active,
-      liveHostMode: liveBroadcast.mode,
+      liveHostActive: mainRoom.broadcast.active,
+      liveHostMode: mainRoom.broadcast.mode,
     });
   });
 
@@ -2966,9 +3147,11 @@ async function startServer() {
       updated_at: new Date().toISOString(),
     };
     db.e2eeKeys[user.id] = record;
-    if (liveBroadcast.active && liveBroadcast.hostUserId === user.id) {
-      liveBroadcast.hostPubKey = cleanPub;
-      liveBroadcast.hostFingerprint = fingerprint;
+    for (const room of liveRooms.values()) {
+      if (room.broadcast.active && room.broadcast.hostUserId === user.id) {
+        room.broadcast.hostPubKey = cleanPub;
+        room.broadcast.hostFingerprint = fingerprint;
+      }
     }
     saveDb();
     res.json({ key: record });
@@ -3623,6 +3806,9 @@ async function startServer() {
       link: '/students',
     });
     saveDb();
+    void upsertSqlTuitionRecord(student, db.courses, user.id).catch((err) =>
+      console.error('[cloudsql:finance:student-create]', err)
+    );
     res.json({ student });
   });
 
@@ -3746,6 +3932,9 @@ async function startServer() {
               created_at: new Date().toISOString(),
             };
             db.payrollAdjustments.unshift(adj);
+            void upsertSqlAdjustment(adj).catch((err) =>
+              console.error('[cloudsql:finance:referral-adj]', err)
+            );
             pushNotification(db, {
               user_id: st.referrer_id,
               title_en: `Referral bonus (${amount} ETB) added for ${st.full_name}`,
@@ -3764,7 +3953,7 @@ async function startServer() {
         const group = db.groups.find((g) => g.id === st.group_id);
         if (reason?.counts_penalty && group?.supervisor_id && db.payrollSettings.supervisor_penalty > 0) {
           const penaltyAmount = db.payrollSettings.supervisor_penalty;
-          db.payrollAdjustments.unshift({
+          const penaltyAdj: PayrollAdjustment = {
             id: makeId('adj'),
             user_id: group.supervisor_id,
             month: st.left_at.slice(0, 7),
@@ -3776,7 +3965,11 @@ async function startServer() {
             waived: false,
             created_by: user.id,
             created_at: new Date().toISOString(),
-          });
+          };
+          db.payrollAdjustments.unshift(penaltyAdj);
+          void upsertSqlAdjustment(penaltyAdj).catch((err) =>
+            console.error('[cloudsql:finance:penalty-adj]', err)
+          );
           pushNotification(db, {
             user_id: group.supervisor_id,
             title_en: `Supervisor penalty (${penaltyAmount} ETB) recorded for ${st.full_name}`,
@@ -3874,6 +4067,9 @@ async function startServer() {
       revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
     }
     saveDb();
+    void upsertSqlTuitionRecord(st, db.courses, user.id).catch((err) =>
+      console.error('[cloudsql:finance:student-patch]', err)
+    );
     res.json({ student: st });
   });
 
@@ -3897,6 +4093,9 @@ async function startServer() {
     }
     db.students = db.students.filter((s) => s.id !== st.id);
     saveDb();
+    void deleteSqlTuitionRecord(st.id).catch((err) =>
+      console.error('[cloudsql:finance:student-delete]', err)
+    );
     res.json({ ok: true });
   });
 
@@ -4668,10 +4867,20 @@ async function startServer() {
     }
 
     const staffUsers = db.accounts
-      .filter((a) => a.roles.some((r) => ['admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa'].includes(r)))
+      .filter((a) => a.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)))
       .map((a) => sanitizeAccount(a, { maskExclusiveEmail: true }));
 
     if (canViewAll) {
+      void syncFinanceSnapshotToSql({
+        salaries: db.salaries,
+        adjustments: db.payrollAdjustments,
+        runs: db.payrollRuns,
+        settings: db.payrollSettings,
+        students: db.students,
+        examPayments: db.studyExamPayments,
+        courses: db.courses,
+      }).catch((err) => console.error('[cloudsql:finance:payroll-sync]', err));
+
       res.json({
         staffUsers,
         salaries: db.salaries,
@@ -4694,6 +4903,123 @@ async function startServer() {
     });
   });
 
+  app.get('/api/finance/overview', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!perms.viewAllSalaries(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    try {
+      await syncFinanceSnapshotToSql({
+        salaries: db.salaries,
+        adjustments: db.payrollAdjustments,
+        runs: db.payrollRuns,
+        settings: db.payrollSettings,
+        students: db.students,
+        examPayments: db.studyExamPayments,
+        courses: db.courses,
+      });
+    } catch (err) {
+      console.error('[cloudsql:finance:overview-sync]', err);
+    }
+
+    let sqlLedger: Awaited<ReturnType<typeof readSqlFinanceLedger>> | null = null;
+    try {
+      sqlLedger = await readSqlFinanceLedger();
+    } catch (err) {
+      console.error('[cloudsql:finance:overview-read]', err);
+    }
+
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    const salariesList = sqlLedger?.salaries.length ? sqlLedger.salaries : db.salaries;
+    const runsList = sqlLedger?.runs.length ? sqlLedger.runs : db.payrollRuns;
+    const examPaymentsList = sqlLedger?.examPayments.length
+      ? sqlLedger.examPayments
+      : db.studyExamPayments;
+
+    const effectiveMonthlySalaryOf = (userId: string) => {
+      const cutoff = `${currentMonth}-31`;
+      const matches = salariesList
+        .filter((s) => s.user_id === userId && s.effective_from <= cutoff)
+        .sort((a, b) => (a.effective_from < b.effective_from ? 1 : -1));
+      return matches[0]?.monthly_salary ?? 0;
+    };
+
+    const activePayrollStaff = db.accounts.filter(
+      (a) => a.is_active && a.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r))
+    );
+    const monthlyBasePayrollEtb = activePayrollStaff.reduce(
+      (sum, a) => sum + effectiveMonthlySalaryOf(a.id),
+      0
+    );
+
+    const currentRun = runsList.find((r) => r.month === currentMonth) ?? null;
+    const currentMonthRunStatus = currentRun?.status ?? 'not_prepared';
+    const currentMonthNetPayrollEtb = currentRun
+      ? currentRun.lines.reduce((sum, l) => sum + l.net, 0)
+      : monthlyBasePayrollEtb;
+
+    const lastPaidRun = runsList
+      .filter((r) => r.status === 'paid')
+      .sort((a, b) => (a.month < b.month ? 1 : -1))[0];
+    const lastPaidRunTotalEtb = lastPaidRun
+      ? lastPaidRun.lines.reduce((sum, l) => sum + l.net, 0)
+      : 0;
+
+    const courseById = new Map(db.courses.map((c) => [c.id, c]));
+    const students = db.students.map((st) => {
+      const resolvedFee = resolveStudentTuitionEtb(st, db.courses);
+      const course = st.course_id ? courseById.get(st.course_id) : undefined;
+      return {
+        id: st.id,
+        full_name: st.full_name,
+        phone: st.phone,
+        course_id: st.course_id ?? null,
+        course_title: course?.title ?? null,
+        enrollment_type: st.enrollment_type ?? 'regular',
+        paid_months: st.paid_months ?? (st.enrollment_type === 'trial' ? 0 : 1),
+        fee_amount_etb: st.fee_amount_etb ?? resolvedFee,
+        resolved_fee_etb: resolvedFee,
+        status: st.status,
+        start_date: st.start_date ?? null,
+        created_at: st.created_at,
+      };
+    });
+
+    const tuitionApprovedEtb = students
+      .filter((s) => s.status === 'approved')
+      .reduce((sum, s) => sum + s.resolved_fee_etb, 0);
+    const tuitionPendingEtb = students
+      .filter((s) => s.status === 'pending')
+      .reduce((sum, s) => sum + s.resolved_fee_etb, 0);
+
+    const examPaymentsApproved = examPaymentsList.filter((p) => p.status === 'approved');
+    const examPaymentsPending = examPaymentsList.filter((p) => p.status === 'pending');
+    const examPaymentsApprovedEtb = examPaymentsApproved.reduce((sum, p) => sum + p.amount, 0);
+
+    res.json({
+      currentMonth,
+      monthlyBasePayrollEtb,
+      activePayrollStaffCount: activePayrollStaff.length,
+      currentMonthRunStatus,
+      currentMonthNetPayrollEtb,
+      lastPaidRunMonth: lastPaidRun?.month ?? null,
+      lastPaidRunTotalEtb,
+      tuitionApprovedEtb,
+      tuitionPendingEtb,
+      examPaymentsApprovedEtb,
+      examPaymentsPendingCount: examPaymentsPending.length,
+      examPaymentsApprovedCount: examPaymentsApproved.length,
+      pendingStudentsCount: students.filter((s) => s.status === 'pending').length,
+      activeStudentsCount: students.filter((s) => s.status === 'approved').length,
+      trialStudentsCount: students.filter(
+        (s) => s.status === 'approved' && s.enrollment_type === 'trial'
+      ).length,
+      students,
+    });
+  });
+
   app.post('/api/payroll/salaries', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.setSalariesBonusesPenalties(req.activeRole!)) {
       res.status(403).json({ error: 'Forbidden' });
@@ -4705,7 +5031,14 @@ async function startServer() {
       monthly_salary?: number;
       effective_from?: string;
     };
-    if (!user_id || !monthly_salary || Number(monthly_salary) < 0 || !effective_from) {
+    if (
+      !user_id ||
+      monthly_salary === undefined ||
+      monthly_salary === null ||
+      !Number.isFinite(Number(monthly_salary)) ||
+      Number(monthly_salary) < 0 ||
+      !effective_from
+    ) {
       res.status(400).json({ error: 'Staff member, salary, and effective date are required' });
       return;
     }
@@ -4719,6 +5052,7 @@ async function startServer() {
     };
     db.salaries.unshift(rec);
     saveDb();
+    void upsertSqlSalary(rec).catch((err) => console.error('[cloudsql:finance:salary]', err));
     res.json({ salary: rec });
   });
 
@@ -4753,6 +5087,9 @@ async function startServer() {
     };
     db.payrollAdjustments.unshift(adj);
     saveDb();
+    void upsertSqlAdjustment(adj).catch((err) =>
+      console.error('[cloudsql:finance:adjustment]', err)
+    );
     res.json({ adjustment: adj });
   });
 
@@ -4777,6 +5114,9 @@ async function startServer() {
     adj.waived_by = req.authUser!.id;
     adj.waived_at = new Date().toISOString();
     saveDb();
+    void upsertSqlAdjustment(adj).catch((err) =>
+      console.error('[cloudsql:finance:adjustment-waive]', err)
+    );
     res.json({ adjustment: adj });
   });
 
@@ -4797,6 +5137,9 @@ async function startServer() {
       supervisor_penalty: Number(supervisor_penalty ?? db.payrollSettings.supervisor_penalty),
     };
     saveDb();
+    void upsertSqlPayrollSettings(db.payrollSettings).catch((err) =>
+      console.error('[cloudsql:finance:settings]', err)
+    );
     res.json({ settings: db.payrollSettings });
   });
 
@@ -4819,7 +5162,7 @@ async function startServer() {
     const staffAccounts = db.accounts.filter(
       (a) =>
         a.is_active &&
-        a.roles.some((r) => ['admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa'].includes(r))
+        a.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r))
     );
     const lines: PayrollRunLine[] = staffAccounts.map((acc) => {
       const base = getEffectiveSalary(db, acc.id, month);
@@ -4847,6 +5190,9 @@ async function startServer() {
       existing.prepared_by = req.authUser!.id;
       existing.prepared_at = now;
       saveDb();
+      void upsertSqlPayrollRun(existing).catch((err) =>
+        console.error('[cloudsql:finance:run-reprepare]', err)
+      );
       res.json({ run: existing });
       return;
     }
@@ -4866,6 +5212,9 @@ async function startServer() {
       link: '/payroll',
     });
     saveDb();
+    void upsertSqlPayrollRun(run).catch((err) =>
+      console.error('[cloudsql:finance:run-prepare]', err)
+    );
     res.json({ run });
   });
 
@@ -4890,6 +5239,9 @@ async function startServer() {
       link: '/payroll',
     });
     saveDb();
+    void upsertSqlPayrollRun(run).catch((err) =>
+      console.error('[cloudsql:finance:run-approve]', err)
+    );
     res.json({ run });
   });
 
@@ -4919,6 +5271,9 @@ async function startServer() {
       });
     }
     saveDb();
+    void upsertSqlPayrollRun(run).catch((err) =>
+      console.error('[cloudsql:finance:run-pay]', err)
+    );
     res.json({ run });
   });
 
@@ -5278,7 +5633,7 @@ async function startServer() {
   app.get('/api/reports', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
-    const allAccess = perms.viewAllAutoReports(role);
+    const allAccess = perms.viewAllAutoReports(role) || perms.viewBonusPenaltyReports(role);
     const ownAccess = perms.viewOwnGroupAutoReports(role);
     if (!allAccess && !ownAccess) {
       res.status(403).json({ error: 'Forbidden' });
@@ -5678,6 +6033,9 @@ async function startServer() {
       link: '/study/manage',
     });
     saveDb();
+    void upsertSqlExamPayment(payment).catch((err) =>
+      console.error('[cloudsql:finance:exam-payment-create]', err)
+    );
     res.json({ payment });
   });
 
@@ -5708,6 +6066,9 @@ async function startServer() {
       link: '/study/quiz',
     });
     saveDb();
+    void upsertSqlExamPayment(payment).catch((err) =>
+      console.error('[cloudsql:finance:exam-payment-patch]', err)
+    );
     res.json({ payment });
   });
 
@@ -6483,26 +6844,117 @@ async function startServer() {
     res.json({ iceServers: buildIceServers() });
   });
 
+  app.get('/api/live/rooms', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    const db = loadDb();
+    pruneAllLiveRooms();
+    const rooms: Array<{
+      roomId: string;
+      title: string;
+      hostActive: boolean;
+      hostName: string;
+      hostUserId: string;
+      mode: 'camera' | 'screen' | 'audio';
+      startedAt: number;
+      viewerCount: number;
+      hostKey?: string;
+    }> = [];
+
+    const canSeeAll = isStealthObserverRole(role) || isLiveStreamManager(role);
+    const ownRoomId = role === 'ustaz' ? `ustaz-${user.id}` : 'main';
+    // Ensure main room is included if active or if user is live manager / observer
+    getLiveRoom('main');
+    if (role === 'ustaz') {
+      getLiveRoom(ownRoomId);
+    }
+
+    for (const room of liveRooms.values()) {
+      const isVisible =
+        canSeeAll ||
+        room.roomId === ownRoomId ||
+        room.broadcast.hostUserId === user.id ||
+        room.broadcast.active;
+      if (!isVisible) continue;
+      const roster = getUniqueViewerRoster(room);
+      const canHostThis = canHostLiveRoom(role, user.id, room.roomId);
+      rooms.push({
+        roomId: room.roomId,
+        title: room.roomId === 'main' ? (db.liveStream.title_am || room.title) : room.title,
+        hostActive: room.broadcast.active,
+        hostName: room.broadcast.hostName,
+        hostUserId: room.broadcast.hostUserId,
+        mode: room.broadcast.mode,
+        startedAt: room.broadcast.startedAt,
+        viewerCount: roster.count,
+        ...(canHostThis ? { hostKey: computeLiveHostKey(room.roomId) } : {}),
+      });
+    }
+    res.json({ rooms });
+  });
+
+  app.post('/api/live/rooms/create-link', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!isLiveStreamManager(role) && !isStealthObserverRole(role) && role !== 'ustaz') {
+      res.status(403).json({ error: 'Only teachers and academy staff can create class links' });
+      return;
+    }
+    const body = (req.body ?? {}) as { roomId?: unknown; title?: unknown };
+    const rawId = typeof body.roomId === 'string' && body.roomId.trim()
+      ? body.roomId.trim()
+      : role === 'ustaz'
+        ? `ustaz-${user.id}`
+        : `class-${Date.now().toString(36)}`;
+    let roomId = normalizeLiveRoomId(rawId);
+    if (roomId === 'main' && !isLiveStreamManager(role)) {
+      roomId = `ustaz-${user.id}`;
+    }
+    const room = getLiveRoom(roomId);
+    if (typeof body.title === 'string' && body.title.trim()) {
+      room.title = body.title.trim().slice(0, 140);
+    }
+    const hostKey = computeLiveHostKey(roomId);
+    const db = loadDb();
+    const origin = getServerPublicAppUrl(db, req);
+    res.json({
+      roomId,
+      title: room.title,
+      hostKey,
+      studentPath: `/class/${encodeURIComponent(roomId)}`,
+      studentUrl: `${origin}/class/${encodeURIComponent(roomId)}`,
+      ustazPath: `/class/${encodeURIComponent(roomId)}?teach=1&k=${encodeURIComponent(hostKey)}`,
+      ustazUrl: `${origin}/class/${encodeURIComponent(roomId)}?teach=1&k=${encodeURIComponent(hostKey)}`,
+    });
+  });
+
   app.post('/api/live/host/state', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
-    if (!isLiveStreamManager(role)) {
-      res.status(403).json({ error: 'Only Admin, Owner, or Media Officer can broadcast live' });
-      return;
-    }
-    const { active, mode, quality, hostMicMuted, hostPubKey, sessionReset } = req.body as {
+    const { active, mode, quality, hostMicMuted, hostPubKey, sessionReset, roomId: bodyRoomId, title } = req.body as {
       active?: boolean;
       mode?: 'camera' | 'screen' | 'audio';
       quality?: 'sd' | 'hd' | 'fhd';
       hostMicMuted?: boolean;
       hostPubKey?: unknown;
       sessionReset?: boolean;
+      roomId?: unknown;
+      title?: unknown;
     };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (!canHostLiveRoom(role, user.id, roomId)) {
+      res.status(403).json({ error: 'Only Admin, Owner, Media Officer, or Ustaz (teaching room) can broadcast live' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
+    if (typeof title === 'string' && title.trim()) {
+      room.title = title.trim().slice(0, 140);
+    }
     const db = loadDb();
     if (active) {
-      const wasHostActive = liveBroadcast.active;
+      const wasHostActive = room.broadcast.active;
       const wasLiveFlag = db.liveStream.is_live;
-      const isNewSession = !wasHostActive || Boolean(sessionReset) || !liveBroadcast.sessionId;
+      const isNewSession = !wasHostActive || Boolean(sessionReset) || !room.broadcast.sessionId;
       const hasExplicitPubKey = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'hostPubKey');
       const validPub = isValidEcPublicJwk(hostPubKey)
         ? sanitizeEcPublicJwk(hostPubKey)
@@ -6510,75 +6962,175 @@ async function startServer() {
           ? null
           : undefined;
       if (isNewSession) {
-        liveSignals.delete('host');
-        for (const vid of liveViewers.keys()) {
-          liveSignals.delete(vid);
+        room.signals.delete('host');
+        for (const vid of room.viewers.keys()) {
+          room.signals.delete(vid);
         }
-        clearLiveRelay();
-        stopLiveCaptionSession(false);
-        liveBroadcast.sessionId = makeId('lsess');
-        liveBroadcast.startedAt = Date.now();
+        clearLiveRelay(room);
+        stopLiveCaptionSession(room, false);
+        room.broadcast.sessionId = makeId('lsess');
+        room.broadcast.startedAt = Date.now();
       }
-      liveBroadcast.active = true;
-      liveBroadcast.hostUserId = user.id;
-      liveBroadcast.hostName = user.full_name || role;
+      room.broadcast.active = true;
+      room.broadcast.hostUserId = user.id;
+      room.broadcast.hostName = user.full_name || role;
       if (validPub !== undefined) {
-        liveBroadcast.hostPubKey = validPub;
-        liveBroadcast.hostFingerprint = validPub ? computeJwkFingerprint(validPub) : '';
+        room.broadcast.hostPubKey = validPub;
+        room.broadcast.hostFingerprint = validPub ? computeJwkFingerprint(validPub) : '';
       } else if (isNewSession) {
         const storedPub = db.e2eeKeys?.[user.id]?.public_key ?? null;
-        liveBroadcast.hostPubKey = storedPub;
-        liveBroadcast.hostFingerprint = storedPub ? computeJwkFingerprint(storedPub) : '';
+        room.broadcast.hostPubKey = storedPub;
+        room.broadcast.hostFingerprint = storedPub ? computeJwkFingerprint(storedPub) : '';
       }
       if (mode) {
-        liveBroadcast.mode = mode === 'screen' ? 'screen' : mode === 'audio' ? 'audio' : 'camera';
+        room.broadcast.mode = mode === 'screen' ? 'screen' : mode === 'audio' ? 'audio' : 'camera';
       }
       if (quality === 'sd' || quality === 'hd' || quality === 'fhd') {
-        liveBroadcast.quality = quality;
+        room.broadcast.quality = quality;
       }
       if (typeof hostMicMuted === 'boolean') {
-        liveBroadcast.hostMicMuted = hostMicMuted;
+        room.broadcast.hostMicMuted = hostMicMuted;
       } else if (!wasHostActive) {
-        liveBroadcast.hostMicMuted = false;
+        room.broadcast.hostMicMuted = false;
       }
-      liveBroadcast.hostHeartbeat = Date.now();
-      if (!wasLiveFlag) {
-        activateLiveStreamForManager(db, user, role);
-        saveDb();
-      } else if (!wasHostActive) {
-        pushNotification(db, {
-          target_role: null,
-          title_en: `Live broadcast started now (${liveBroadcast.mode}): ${db.liveStream.title_en}`,
-          title_am: `ቀጥታ ስርጭት አሁን ተጀምሯል፦ ${db.liveStream.title_am}`,
-          link: '/live',
-        });
-        saveDb();
+      room.broadcast.hostHeartbeat = Date.now();
+      if (roomId === 'main') {
+        if (!wasLiveFlag) {
+          activateLiveStreamForManager(db, user, role);
+          saveDb();
+        } else if (!wasHostActive) {
+          pushNotification(db, {
+            target_role: null,
+            title_en: `Live broadcast started now (${room.broadcast.mode}): ${db.liveStream.title_en}`,
+            title_am: `ቀጥታ ስርጭት አሁን ተጀምሯል፦ ${db.liveStream.title_am}`,
+            link: '/live',
+          });
+          saveDb();
+        }
       }
-      broadcastToLiveViewers({
+      broadcastToLiveViewers(room, {
         type: 'host-state',
         hostActive: true,
-        sessionId: liveBroadcast.sessionId,
-        mode: liveBroadcast.mode,
-        hostName: liveBroadcast.hostName,
-        hostPubKey: liveBroadcast.hostPubKey,
-        hostFingerprint: liveBroadcast.hostFingerprint,
-        hostMicMuted: liveBroadcast.hostMicMuted,
-        startedAt: liveBroadcast.startedAt,
+        sessionId: room.broadcast.sessionId,
+        mode: room.broadcast.mode,
+        hostName: room.broadcast.hostName,
+        hostPubKey: room.broadcast.hostPubKey,
+        hostFingerprint: room.broadcast.hostFingerprint,
+        hostMicMuted: room.broadcast.hostMicMuted,
+        startedAt: room.broadcast.startedAt,
       });
     } else {
-      stopNativeBroadcast();
+      stopNativeBroadcast(room);
     }
-    pruneLiveBroadcastState();
-    const roster = getUniqueViewerRoster();
+    pruneLiveBroadcastState(room);
+    const roster = getUniqueViewerRoster(room);
     res.json({
-      hostActive: liveBroadcast.active,
-      sessionId: liveBroadcast.sessionId,
-      startedAt: liveBroadcast.startedAt,
-      mode: liveBroadcast.mode,
-      quality: liveBroadcast.quality,
-      hostMicMuted: liveBroadcast.hostMicMuted,
+      roomId,
+      hostActive: room.broadcast.active,
+      sessionId: room.broadcast.sessionId,
+      startedAt: room.broadcast.startedAt,
+      mode: room.broadcast.mode,
+      quality: room.broadcast.quality,
+      hostMicMuted: room.broadcast.hostMicMuted,
       viewerCount: roster.count,
-      hostFingerprint: liveBroadcast.hostFingerprint,
+      hostFingerprint: room.broadcast.hostFingerprint,
+    });
+  });
+
+  // Zero-login signed host state endpoint (for Ustaz link with ?k=hostKey)
+  app.post('/api/live/public/host/state', (req, res) => {
+    const {
+      roomId: bodyRoomId,
+      hostKey,
+      hostName,
+      active,
+      mode,
+      quality,
+      hostMicMuted,
+      hostPubKey,
+      sessionReset,
+      title,
+    } = (req.body ?? {}) as {
+      roomId?: unknown;
+      hostKey?: unknown;
+      hostName?: unknown;
+      active?: boolean;
+      mode?: 'camera' | 'screen' | 'audio';
+      quality?: 'sd' | 'hd' | 'fhd';
+      hostMicMuted?: boolean;
+      hostPubKey?: unknown;
+      sessionReset?: boolean;
+      title?: unknown;
+    };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (roomId === 'main' || !verifyLiveHostKey(roomId, hostKey)) {
+      res.status(403).json({ error: 'Invalid class host key' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
+    if (typeof title === 'string' && title.trim()) {
+      room.title = title.trim().slice(0, 140);
+    }
+    const cleanHostName = typeof hostName === 'string' && hostName.trim() ? hostName.trim().slice(0, 80) : 'Ustaz';
+    if (active) {
+      const wasHostActive = room.broadcast.active;
+      const isNewSession = !wasHostActive || Boolean(sessionReset) || !room.broadcast.sessionId;
+      const validPub = isValidEcPublicJwk(hostPubKey) ? sanitizeEcPublicJwk(hostPubKey) : undefined;
+      if (isNewSession) {
+        room.signals.delete('host');
+        for (const vid of room.viewers.keys()) {
+          room.signals.delete(vid);
+        }
+        clearLiveRelay(room);
+        stopLiveCaptionSession(room, false);
+        room.broadcast.sessionId = makeId('lsess');
+        room.broadcast.startedAt = Date.now();
+      }
+      room.broadcast.active = true;
+      room.broadcast.hostUserId = `keyhost-${roomId}`;
+      room.broadcast.hostName = cleanHostName;
+      if (validPub !== undefined) {
+        room.broadcast.hostPubKey = validPub;
+        room.broadcast.hostFingerprint = computeJwkFingerprint(validPub);
+      }
+      if (mode) {
+        room.broadcast.mode = mode === 'screen' ? 'screen' : mode === 'audio' ? 'audio' : 'camera';
+      }
+      if (quality === 'sd' || quality === 'hd' || quality === 'fhd') {
+        room.broadcast.quality = quality;
+      }
+      if (typeof hostMicMuted === 'boolean') {
+        room.broadcast.hostMicMuted = hostMicMuted;
+      } else if (!wasHostActive) {
+        room.broadcast.hostMicMuted = false;
+      }
+      room.broadcast.hostHeartbeat = Date.now();
+      broadcastToLiveViewers(room, {
+        type: 'host-state',
+        hostActive: true,
+        sessionId: room.broadcast.sessionId,
+        mode: room.broadcast.mode,
+        hostName: room.broadcast.hostName,
+        hostPubKey: room.broadcast.hostPubKey,
+        hostFingerprint: room.broadcast.hostFingerprint,
+        hostMicMuted: room.broadcast.hostMicMuted,
+        startedAt: room.broadcast.startedAt,
+      });
+    } else {
+      stopNativeBroadcast(room);
+    }
+    pruneLiveBroadcastState(room);
+    const roster = getUniqueViewerRoster(room);
+    res.json({
+      roomId,
+      hostActive: room.broadcast.active,
+      sessionId: room.broadcast.sessionId,
+      startedAt: room.broadcast.startedAt,
+      mode: room.broadcast.mode,
+      quality: room.broadcast.quality,
+      hostMicMuted: room.broadcast.hostMicMuted,
+      viewerCount: roster.count,
+      hostFingerprint: room.broadcast.hostFingerprint,
     });
   });
 
@@ -6588,18 +7140,21 @@ async function startServer() {
     express.raw({ type: 'application/octet-stream', limit: '8mb' }),
     (req: AuthedRequest, res) => {
       const role = req.activeRole!;
-      if (!isLiveStreamManager(role)) {
-        res.status(403).json({ error: 'Only Admin or Owner can upload live relay chunks' });
+      const user = req.authUser!;
+      const roomId = normalizeLiveRoomId(req.query.roomId);
+      if (!canHostLiveRoom(role, user.id, roomId)) {
+        res.status(403).json({ error: 'Not authorized to upload live relay chunks in this room' });
         return;
       }
-      if (!liveBroadcast.active) {
+      const room = getLiveRoom(roomId);
+      if (!room.broadcast.active) {
         res.status(409).json({ error: 'Broadcast is not active' });
         return;
       }
       const sessionId = String(req.query.sessionId ?? '').trim();
       const seq = Number(req.query.seq);
       const mimeType = String(req.query.mimeType ?? 'video/webm').trim().slice(0, 120);
-      if (!sessionId || sessionId !== liveBroadcast.sessionId) {
+      if (!sessionId || sessionId !== room.broadcast.sessionId) {
         res.status(409).json({ error: 'Stale relay session' });
         return;
       }
@@ -6612,35 +7167,38 @@ async function startServer() {
         res.status(400).json({ error: 'Empty chunk' });
         return;
       }
-      liveBroadcast.hostHeartbeat = Date.now();
-      if (liveRelay.sessionId !== sessionId || seq === 0) {
-        liveRelay.sessionId = sessionId;
-        liveRelay.mimeType = mimeType;
+      room.broadcast.hostHeartbeat = Date.now();
+      if (room.relay.sessionId !== sessionId || seq === 0) {
+        room.relay.sessionId = sessionId;
+        room.relay.mimeType = mimeType;
         if (seq === 0) {
-          liveRelay.initChunk = bodyBuf;
-          liveRelay.chunks = [];
-          liveRelay.epoch += 1;
-          liveRelay.needKeyframe = false;
-          liveRelay.lastResetAt = Date.now();
+          room.relay.initChunk = bodyBuf;
+          room.relay.chunks = [];
+          room.relay.epoch += 1;
+          room.relay.needKeyframe = false;
+          room.relay.lastResetAt = Date.now();
         }
       }
       if (seq > 0) {
-        liveRelay.chunks.push({ seq, data: bodyBuf, ts: Date.now() });
-        if (liveRelay.chunks.length > 12) {
-          liveRelay.chunks.splice(0, liveRelay.chunks.length - 12);
+        room.relay.chunks.push({ seq, data: bodyBuf, ts: Date.now() });
+        if (room.relay.chunks.length > 12) {
+          room.relay.chunks.splice(0, room.relay.chunks.length - 12);
         }
       }
-      pushRelayChunkToWsViewers(sessionId, seq, bodyBuf);
-      res.json({ ok: true, seq, epoch: liveRelay.epoch, buffered: liveRelay.chunks.length });
+      pushRelayChunkToWsViewers(room, sessionId, seq, bodyBuf);
+      res.json({ ok: true, seq, epoch: room.relay.epoch, buffered: room.relay.chunks.length });
     }
   );
 
   app.get('/api/live/relay/pull', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
+    const roomId = normalizeLiveRoomId(req.query.roomId);
+    const isStealth = req.query.stealth === '1' && isStealthObserverRole(role);
+    const room = getLiveRoom(roomId);
     const db = loadDb();
-    pruneLiveBroadcastState();
-    if (!db.liveStream.is_live || !liveBroadcast.active || !liveRelay.initChunk) {
+    pruneLiveBroadcastState(room);
+    if (!isRoomLiveFlagActive(db, room) || !room.broadcast.active || !room.relay.initChunk) {
       res.json({
         active: false,
         sessionId: '',
@@ -6654,58 +7212,60 @@ async function startServer() {
     }
     const peerId = String(req.query.peerId ?? '').trim();
     if (peerId && peerId !== 'host') {
-      liveViewers.set(peerId, {
+      room.viewers.set(peerId, {
         id: peerId,
         userId: user.id,
         name: user.full_name || user.email,
         role,
         lastSeen: Date.now(),
+        stealth: isStealth,
       });
     }
     const reqSession = String(req.query.sessionId ?? '').trim();
     const afterSeq = Number(req.query.afterSeq ?? -1);
     const reqEpochRaw = req.query.epoch !== undefined ? Number(req.query.epoch) : -1;
     const epochMismatch =
-      Number.isFinite(reqEpochRaw) && reqEpochRaw >= 0 && reqEpochRaw !== liveRelay.epoch;
+      Number.isFinite(reqEpochRaw) && reqEpochRaw >= 0 && reqEpochRaw !== room.relay.epoch;
     const isFreshStart =
       !Number.isFinite(afterSeq) ||
       afterSeq < 0 ||
-      reqSession !== liveRelay.sessionId ||
+      reqSession !== room.relay.sessionId ||
       epochMismatch;
-    const latestSeq = liveRelay.chunks.length > 0 ? liveRelay.chunks[liveRelay.chunks.length - 1].seq : 0;
+    const latestSeq = room.relay.chunks.length > 0 ? room.relay.chunks[room.relay.chunks.length - 1].seq : 0;
 
     if (isFreshStart) {
-      if (liveRelay.chunks.length > 3 && Date.now() - liveRelay.lastResetAt > 4000) {
-        liveRelay.needKeyframe = true;
+      if (room.relay.chunks.length > 3 && Date.now() - room.relay.lastResetAt > 4000) {
+        room.relay.needKeyframe = true;
+        notifyHostRelayNeedKeyframe(room);
       }
-      const tailChunks = liveRelay.chunks.slice(-1).map((c) => ({
+      const tailChunks = room.relay.chunks.slice(-1).map((c) => ({
         seq: c.seq,
         b64: c.data.toString('base64'),
       }));
       res.json({
         active: true,
-        sessionId: liveRelay.sessionId,
-        epoch: liveRelay.epoch,
-        mimeType: liveRelay.mimeType,
+        sessionId: room.relay.sessionId,
+        epoch: room.relay.epoch,
+        mimeType: room.relay.mimeType,
         latestSeq,
-        needKeyframe: liveRelay.needKeyframe,
-        initB64: liveRelay.initChunk.toString('base64'),
+        needKeyframe: room.relay.needKeyframe,
+        initB64: room.relay.initChunk.toString('base64'),
         chunks: tailChunks,
       });
       return;
     }
 
-    const nextChunks = liveRelay.chunks
+    const nextChunks = room.relay.chunks
       .filter((c) => c.seq > afterSeq)
       .map((c) => ({ seq: c.seq, b64: c.data.toString('base64') }));
 
     res.json({
       active: true,
-      sessionId: liveRelay.sessionId,
-      epoch: liveRelay.epoch,
-      mimeType: liveRelay.mimeType,
+      sessionId: room.relay.sessionId,
+      epoch: room.relay.epoch,
+      mimeType: room.relay.mimeType,
       latestSeq,
-      needKeyframe: liveRelay.needKeyframe,
+      needKeyframe: room.relay.needKeyframe,
       chunks: nextChunks,
     });
   });
@@ -6716,36 +7276,40 @@ async function startServer() {
     express.json({ limit: '4mb' }),
     (req: AuthedRequest, res) => {
       const role = req.activeRole!;
-      if (!isLiveStreamManager(role)) {
-        res.status(403).json({ error: 'Only Admin or Owner can upload live AV relay frames' });
-        return;
-      }
-      if (!liveBroadcast.active) {
-        res.status(409).json({ error: 'Broadcast is not active' });
-        return;
-      }
-      const { sessionId, frameB64, frameMime, audioPcmB64, sampleRate } = (req.body ?? {}) as {
+      const user = req.authUser!;
+      const { sessionId, frameB64, frameMime, audioPcmB64, sampleRate, roomId: bodyRoomId } = (req.body ?? {}) as {
         sessionId?: unknown;
         frameB64?: unknown;
         frameMime?: unknown;
         audioPcmB64?: unknown;
         sampleRate?: unknown;
+        roomId?: unknown;
       };
+      const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+      if (!canHostLiveRoom(role, user.id, roomId)) {
+        res.status(403).json({ error: 'Not authorized to upload live AV relay frames' });
+        return;
+      }
+      const room = getLiveRoom(roomId);
+      if (!room.broadcast.active) {
+        res.status(409).json({ error: 'Broadcast is not active' });
+        return;
+      }
       const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
-      if (!sid || sid !== liveBroadcast.sessionId) {
+      if (!sid || sid !== room.broadcast.sessionId) {
         res.status(409).json({ error: 'Stale AV relay session' });
         return;
       }
-      if (liveUniversalRelay.sessionId !== sid) {
-        liveUniversalRelay.sessionId = sid;
-        liveUniversalRelay.frameSeq = 0;
-        liveUniversalRelay.frameB64 = '';
-        liveUniversalRelay.frameMime = 'image/jpeg';
-        liveUniversalRelay.frameTs = 0;
-        liveUniversalRelay.audioSeq = 0;
-        liveUniversalRelay.audioChunks = [];
+      if (room.universalRelay.sessionId !== sid) {
+        room.universalRelay.sessionId = sid;
+        room.universalRelay.frameSeq = 0;
+        room.universalRelay.frameB64 = '';
+        room.universalRelay.frameMime = 'image/jpeg';
+        room.universalRelay.frameTs = 0;
+        room.universalRelay.audioSeq = 0;
+        room.universalRelay.audioChunks = [];
       }
-      liveBroadcast.hostHeartbeat = Date.now();
+      room.broadcast.hostHeartbeat = Date.now();
       const b64Regex = /^[A-Za-z0-9+/=]+$/;
 
       if (typeof frameB64 === 'string' && frameB64.length > 0) {
@@ -6755,10 +7319,10 @@ async function startServer() {
         }
         const allowedMime =
           frameMime === 'image/webp' || frameMime === 'image/png' ? frameMime : 'image/jpeg';
-        liveUniversalRelay.frameSeq += 1;
-        liveUniversalRelay.frameB64 = frameB64;
-        liveUniversalRelay.frameMime = allowedMime;
-        liveUniversalRelay.frameTs = Date.now();
+        room.universalRelay.frameSeq += 1;
+        room.universalRelay.frameB64 = frameB64;
+        room.universalRelay.frameMime = allowedMime;
+        room.universalRelay.frameTs = Date.now();
       }
 
       if (typeof audioPcmB64 === 'string' && audioPcmB64.length > 0) {
@@ -6769,31 +7333,32 @@ async function startServer() {
         const srNum = Number(sampleRate);
         const safeRate =
           Number.isFinite(srNum) && srNum >= 8000 && srNum <= 48000 ? Math.round(srNum) : 16000;
-        liveUniversalRelay.audioSeq += 1;
-        liveUniversalRelay.audioChunks.push({
-          seq: liveUniversalRelay.audioSeq,
+        room.universalRelay.audioSeq += 1;
+        room.universalRelay.audioChunks.push({
+          seq: room.universalRelay.audioSeq,
           sampleRate: safeRate,
           b64: audioPcmB64,
           ts: Date.now(),
         });
-        if (liveUniversalRelay.audioChunks.length > 10) {
-          liveUniversalRelay.audioChunks.splice(0, liveUniversalRelay.audioChunks.length - 10);
+        if (room.universalRelay.audioChunks.length > 10) {
+          room.universalRelay.audioChunks.splice(0, room.universalRelay.audioChunks.length - 10);
         }
       }
 
       const latestAudio =
         typeof audioPcmB64 === 'string' && audioPcmB64.length > 0
-          ? liveUniversalRelay.audioChunks[liveUniversalRelay.audioChunks.length - 1]
+          ? room.universalRelay.audioChunks[room.universalRelay.audioChunks.length - 1]
           : undefined;
       broadcastToLiveViewers(
+        room,
         {
           type: 'av-frame',
           sessionId: sid,
-          mode: liveBroadcast.mode,
-          frameSeq: liveUniversalRelay.frameSeq,
-          frameMime: liveUniversalRelay.frameMime,
+          mode: room.broadcast.mode,
+          frameSeq: room.universalRelay.frameSeq,
+          frameMime: room.universalRelay.frameMime,
           ...(typeof frameB64 === 'string' && frameB64.length > 0 ? { frameB64 } : {}),
-          latestAudioSeq: liveUniversalRelay.audioSeq,
+          latestAudioSeq: room.universalRelay.audioSeq,
           ...(latestAudio
             ? {
                 audioChunk: {
@@ -6809,8 +7374,8 @@ async function startServer() {
 
       res.json({
         ok: true,
-        frameSeq: liveUniversalRelay.frameSeq,
-        audioSeq: liveUniversalRelay.audioSeq,
+        frameSeq: room.universalRelay.frameSeq,
+        audioSeq: room.universalRelay.audioSeq,
       });
     }
   );
@@ -6818,9 +7383,12 @@ async function startServer() {
   app.get('/api/live/relay/av', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
+    const roomId = normalizeLiveRoomId(req.query.roomId);
+    const isStealth = req.query.stealth === '1' && isStealthObserverRole(role);
+    const room = getLiveRoom(roomId);
     const db = loadDb();
-    pruneLiveBroadcastState();
-    if (!db.liveStream.is_live || !liveBroadcast.active) {
+    pruneLiveBroadcastState(room);
+    if (!isRoomLiveFlagActive(db, room) || !room.broadcast.active) {
       res.json({
         active: false,
         sessionId: '',
@@ -6834,65 +7402,70 @@ async function startServer() {
     }
     const peerId = String(req.query.peerId ?? '').trim();
     if (peerId && peerId !== 'host') {
-      liveViewers.set(peerId, {
+      room.viewers.set(peerId, {
         id: peerId,
         userId: user.id,
         name: user.full_name || user.email,
         role,
         lastSeen: Date.now(),
+        stealth: isStealth,
       });
     }
-    liveUniversalRelay.requestedUntil = Date.now() + 12_000;
-    notifyHostAvDemand();
+    room.universalRelay.requestedUntil = Date.now() + 12_000;
+    notifyHostAvDemand(room);
     const reqSession = String(req.query.sessionId ?? '').trim();
     const afterFrameSeq = Number(req.query.afterFrameSeq ?? 0);
     const afterAudioSeq = Number(req.query.afterAudioSeq ?? -1);
-    const sid = liveUniversalRelay.sessionId || liveBroadcast.sessionId;
+    const sid = room.universalRelay.sessionId || room.broadcast.sessionId;
     const isFreshSession = reqSession !== sid;
     const sendFrame =
-      Boolean(liveUniversalRelay.frameB64) &&
-      (isFreshSession || !Number.isFinite(afterFrameSeq) || liveUniversalRelay.frameSeq > afterFrameSeq);
+      Boolean(room.universalRelay.frameB64) &&
+      (isFreshSession || !Number.isFinite(afterFrameSeq) || room.universalRelay.frameSeq > afterFrameSeq);
     const isFreshAudio =
       isFreshSession || !Number.isFinite(afterAudioSeq) || afterAudioSeq < 0;
     const audioChunks = (
       isFreshAudio
-        ? liveUniversalRelay.audioChunks.slice(-1)
-        : liveUniversalRelay.audioChunks.filter((c) => c.seq > afterAudioSeq)
+        ? room.universalRelay.audioChunks.slice(-1)
+        : room.universalRelay.audioChunks.filter((c) => c.seq > afterAudioSeq)
     ).map((c) => ({ seq: c.seq, sampleRate: c.sampleRate, b64: c.b64 }));
 
     res.json({
       active: true,
       sessionId: sid,
-      mode: liveBroadcast.mode,
-      frameSeq: liveUniversalRelay.frameSeq,
-      frameMime: liveUniversalRelay.frameMime,
-      ...(sendFrame ? { frameB64: liveUniversalRelay.frameB64 } : {}),
-      latestAudioSeq: liveUniversalRelay.audioSeq,
+      mode: room.broadcast.mode,
+      frameSeq: room.universalRelay.frameSeq,
+      frameMime: room.universalRelay.frameMime,
+      ...(sendFrame ? { frameB64: room.universalRelay.frameB64 } : {}),
+      latestAudioSeq: room.universalRelay.audioSeq,
       audioChunks,
     });
   });
 
   app.post('/api/live/annotations', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
-    if (!isLiveStreamManager(role)) {
-      res.status(403).json({ error: 'Only Admin or Owner can annotate live' });
-      return;
-    }
-    const { action, stroke } = req.body as {
+    const user = req.authUser!;
+    const { action, stroke, roomId: bodyRoomId } = req.body as {
       action?: 'add' | 'undo' | 'clear';
       stroke?: Partial<LiveAnnotationStroke>;
+      roomId?: unknown;
     };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (!canHostLiveRoom(role, user.id, roomId)) {
+      res.status(403).json({ error: 'Only authorized hosts can annotate live' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
     if (action === 'clear') {
-      liveAnnotations.length = 0;
-      liveAnnotationRev += 1;
+      room.annotations.length = 0;
+      room.annotationRev += 1;
     } else if (action === 'undo') {
-      if (liveAnnotations.length > 0) {
-        liveAnnotations.pop();
-        liveAnnotationRev += 1;
+      if (room.annotations.length > 0) {
+        room.annotations.pop();
+        room.annotationRev += 1;
       }
     } else if (action === 'add' && stroke && Array.isArray(stroke.points) && stroke.points.length > 0) {
       const id = typeof stroke.id === 'string' && stroke.id.trim() ? stroke.id.trim() : makeId('ann');
-      if (!liveAnnotations.some((s) => s.id === id)) {
+      if (!room.annotations.some((s) => s.id === id)) {
         const cleanPoints = stroke.points
           .slice(0, 2000)
           .filter((p) => p && typeof p.x === 'number' && typeof p.y === 'number')
@@ -6901,7 +7474,7 @@ async function startServer() {
             y: Math.max(0, Math.min(1, p.y)),
           }));
         if (cleanPoints.length > 0) {
-          liveAnnotations.push({
+          room.annotations.push({
             id,
             color: typeof stroke.color === 'string' ? stroke.color.slice(0, 24) : '#ef4444',
             width:
@@ -6910,43 +7483,106 @@ async function startServer() {
                 : 0.005,
             points: cleanPoints,
           });
-          if (liveAnnotations.length > 200) {
-            liveAnnotations.splice(0, liveAnnotations.length - 200);
+          if (room.annotations.length > 200) {
+            room.annotations.splice(0, room.annotations.length - 200);
           }
-          liveAnnotationRev += 1;
+          room.annotationRev += 1;
         }
       }
     }
-    broadcastToLiveViewers({
+    broadcastToLiveViewers(room, {
       type: 'annotations',
-      revision: liveAnnotationRev,
-      annotations: liveAnnotations,
+      revision: room.annotationRev,
+      annotations: room.annotations,
     });
     res.json({
       ok: true,
-      revision: liveAnnotationRev,
-      annotations: liveAnnotations,
+      revision: room.annotationRev,
+      annotations: room.annotations,
+    });
+  });
+
+  app.post('/api/live/public/annotations', (req, res) => {
+    const { action, stroke, roomId: bodyRoomId, hostKey } = (req.body ?? {}) as {
+      action?: 'add' | 'undo' | 'clear';
+      stroke?: Partial<LiveAnnotationStroke>;
+      roomId?: unknown;
+      hostKey?: unknown;
+    };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (roomId === 'main' || !verifyLiveHostKey(roomId, hostKey)) {
+      res.status(403).json({ error: 'Invalid class host key' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
+    if (action === 'clear') {
+      room.annotations.length = 0;
+      room.annotationRev += 1;
+    } else if (action === 'undo') {
+      if (room.annotations.length > 0) {
+        room.annotations.pop();
+        room.annotationRev += 1;
+      }
+    } else if (action === 'add' && stroke && Array.isArray(stroke.points) && stroke.points.length > 0) {
+      const id = typeof stroke.id === 'string' && stroke.id.trim() ? stroke.id.trim() : makeId('ann');
+      if (!room.annotations.some((s) => s.id === id)) {
+        const cleanPoints = stroke.points
+          .slice(0, 2000)
+          .filter((p) => p && typeof p.x === 'number' && typeof p.y === 'number')
+          .map((p) => ({
+            x: Math.max(0, Math.min(1, p.x)),
+            y: Math.max(0, Math.min(1, p.y)),
+          }));
+        if (cleanPoints.length > 0) {
+          room.annotations.push({
+            id,
+            color: typeof stroke.color === 'string' ? stroke.color.slice(0, 24) : '#ef4444',
+            width:
+              typeof stroke.width === 'number' && stroke.width > 0 && stroke.width <= 0.05
+                ? stroke.width
+                : 0.005,
+            points: cleanPoints,
+          });
+          if (room.annotations.length > 200) {
+            room.annotations.splice(0, room.annotations.length - 200);
+          }
+          room.annotationRev += 1;
+        }
+      }
+    }
+    broadcastToLiveViewers(room, {
+      type: 'annotations',
+      revision: room.annotationRev,
+      annotations: room.annotations,
+    });
+    res.json({
+      ok: true,
+      revision: room.annotationRev,
+      annotations: room.annotations,
     });
   });
 
   app.post('/api/live/poll-manage', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
-    if (!isLiveStreamManager(role)) {
-      res.status(403).json({ error: 'Only Admin or Owner can manage live polls' });
-      return;
-    }
-    const { action, question, options } = req.body as {
+    const { action, question, options, roomId: bodyRoomId } = req.body as {
       action?: 'create' | 'close' | 'reopen' | 'clear';
       question?: string;
       options?: string[];
+      roomId?: unknown;
     };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (!canHostLiveRoom(role, user.id, roomId)) {
+      res.status(403).json({ error: 'Only authorized hosts can manage live polls' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
     if (action === 'clear') {
-      liveActivePoll = null;
+      room.activePoll = null;
     } else if (action === 'close') {
-      if (liveActivePoll) liveActivePoll.isOpen = false;
+      if (room.activePoll) room.activePoll.isOpen = false;
     } else if (action === 'reopen') {
-      if (liveActivePoll) liveActivePoll.isOpen = true;
+      if (room.activePoll) room.activePoll.isOpen = true;
     } else if (action === 'create') {
       const q = typeof question === 'string' ? question.trim().slice(0, 240) : '';
       const cleanOpts = Array.isArray(options)
@@ -6959,7 +7595,7 @@ async function startServer() {
         res.status(400).json({ error: 'Poll question and at least 2 options are required' });
         return;
       }
-      liveActivePoll = {
+      room.activePoll = {
         id: makeId('lpoll'),
         question: q,
         options: cleanOpts.map((text, idx) => ({ id: `opt-${idx + 1}`, text })),
@@ -6971,122 +7607,132 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid poll action' });
       return;
     }
-    broadcastLivePollState();
-    res.json({ ok: true, activePoll: serializeLivePoll(liveActivePoll, user.id) });
+    broadcastLivePollState(room);
+    res.json({ ok: true, activePoll: serializeLivePoll(room.activePoll, user.id) });
   });
 
   app.post('/api/live/poll-vote', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    if (liveMuteAllViewers || liveMutedUserIds.has(user.id)) {
-      res.status(403).json({ error: 'Muted by Admin' });
+    const { optionId, roomId: bodyRoomId } = req.body as { optionId?: string; roomId?: unknown };
+    const room = getLiveRoom(bodyRoomId ?? req.query.roomId);
+    if (room.muteAllViewers || room.mutedUserIds.has(user.id)) {
+      res.status(403).json({ error: 'Muted by Host' });
       return;
     }
-    if (!liveActivePoll || !liveActivePoll.isOpen) {
+    if (!room.activePoll || !room.activePoll.isOpen) {
       res.status(400).json({ error: 'No open poll' });
       return;
     }
-    const { optionId } = req.body as { optionId?: string };
-    if (!optionId || !liveActivePoll.options.some((o) => o.id === optionId)) {
+    if (!optionId || !room.activePoll.options.some((o) => o.id === optionId)) {
       res.status(400).json({ error: 'Valid poll option required' });
       return;
     }
-    liveActivePoll.votesByUser[user.id] = optionId;
-    broadcastLivePollState();
-    res.json({ ok: true, activePoll: serializeLivePoll(liveActivePoll, user.id) });
+    room.activePoll.votesByUser[user.id] = optionId;
+    broadcastLivePollState(room);
+    res.json({ ok: true, activePoll: serializeLivePoll(room.activePoll, user.id) });
   });
 
   app.post('/api/live/public/poll-vote', (req, res) => {
-    const { peerId, optionId } = (req.body ?? {}) as { peerId?: string; optionId?: string };
+    const { peerId, optionId, roomId: bodyRoomId } = (req.body ?? {}) as {
+      peerId?: string;
+      optionId?: string;
+      roomId?: unknown;
+    };
     const cleanPeer = typeof peerId === 'string' ? peerId.trim() : '';
     if (!isGuestPeerId(cleanPeer)) {
       res.status(400).json({ error: 'Invalid guest peerId' });
       return;
     }
-    if (liveMuteAllViewers) {
-      res.status(403).json({ error: 'Muted by Admin' });
+    const room = getLiveRoom(bodyRoomId ?? req.query.roomId);
+    if (room.muteAllViewers) {
+      res.status(403).json({ error: 'Muted by Host' });
       return;
     }
-    if (!liveActivePoll || !liveActivePoll.isOpen) {
+    if (!room.activePoll || !room.activePoll.isOpen) {
       res.status(400).json({ error: 'No open poll' });
       return;
     }
-    if (!optionId || !liveActivePoll.options.some((o) => o.id === optionId)) {
+    if (!optionId || !room.activePoll.options.some((o) => o.id === optionId)) {
       res.status(400).json({ error: 'Valid poll option required' });
       return;
     }
-    liveActivePoll.votesByUser[cleanPeer] = optionId;
-    broadcastLivePollState();
-    res.json({ ok: true, activePoll: serializeLivePoll(liveActivePoll, cleanPeer) });
+    room.activePoll.votesByUser[cleanPeer] = optionId;
+    broadcastLivePollState(room);
+    res.json({ ok: true, activePoll: serializeLivePoll(room.activePoll, cleanPeer) });
   });
 
   app.post('/api/live/captions', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.activeRole!;
-    if (!isLiveStreamManager(role)) {
-      res.status(403).json({ error: 'Only Admin or Owner can manage live captions' });
-      return;
-    }
-    const { action, language, interimText, finalText, mode } = (req.body ?? {}) as {
+    const user = req.authUser!;
+    const { action, language, interimText, finalText, mode, roomId: bodyRoomId } = (req.body ?? {}) as {
       action?: 'start' | 'stop' | 'clear' | 'push';
       language?: string;
       interimText?: string;
       finalText?: string;
       mode?: 'gemini' | 'browser';
+      roomId?: unknown;
     };
-    const nextLang = language ? normalizeCaptionLang(language) : liveCaptions.language;
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (!canHostLiveRoom(role, user.id, roomId)) {
+      res.status(403).json({ error: 'Only authorized hosts can manage live captions' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
+    const nextLang = language ? normalizeCaptionLang(language) : room.captions.language;
     if (action === 'clear') {
-      liveCaptions.interimText = '';
-      liveCaptions.entries = [];
-      liveCaptions.lastFinalAt = 0;
-      broadcastLiveCaptions();
-      res.json({ ok: true, captions: serializeLiveCaptions() });
+      room.captions.interimText = '';
+      room.captions.entries = [];
+      room.captions.lastFinalAt = 0;
+      broadcastLiveCaptions(room);
+      res.json({ ok: true, captions: serializeLiveCaptions(room) });
       return;
     }
     if (action === 'stop') {
-      stopLiveCaptionSession(true);
-      res.json({ ok: true, captions: serializeLiveCaptions() });
+      stopLiveCaptionSession(room, true);
+      res.json({ ok: true, captions: serializeLiveCaptions(room) });
       return;
     }
     if (action === 'start') {
-      if (!liveBroadcast.active) {
+      if (!room.broadcast.active) {
         res.status(409).json({ error: 'Broadcast is not active' });
         return;
       }
-      liveCaptions.active = true;
-      liveCaptions.sessionId = liveBroadcast.sessionId;
-      liveCaptions.language = nextLang;
+      room.captions.active = true;
+      room.captions.sessionId = room.broadcast.sessionId;
+      room.captions.language = nextLang;
       if (mode === 'browser') {
-        closeLiveCaptionAiSession();
-        liveCaptions.engine = 'browser';
+        closeLiveCaptionAiSession(room);
+        room.captions.engine = 'browser';
       } else {
-        await ensureLiveCaptionSession(nextLang);
+        await ensureLiveCaptionSession(room, nextLang);
       }
-      broadcastLiveCaptions();
+      broadcastLiveCaptions(room);
       res.json({
         ok: true,
-        captions: serializeLiveCaptions(),
+        captions: serializeLiveCaptions(room),
         hasGeminiKey: hasGeminiApiKey(),
       });
       return;
     }
     if (action === 'push') {
-      if (!liveBroadcast.active) {
+      if (!room.broadcast.active) {
         res.status(409).json({ error: 'Broadcast is not active' });
         return;
       }
-      liveCaptions.active = true;
-      liveCaptions.sessionId = liveBroadcast.sessionId;
-      liveCaptions.language = nextLang;
-      if (!liveCaptions.engine) {
-        liveCaptions.engine = 'browser';
+      room.captions.active = true;
+      room.captions.sessionId = room.broadcast.sessionId;
+      room.captions.language = nextLang;
+      if (!room.captions.engine) {
+        room.captions.engine = 'browser';
       }
       if (typeof interimText === 'string') {
-        liveCaptions.interimText = interimText.replace(/\s+/g, ' ').trim().slice(0, 260);
+        room.captions.interimText = interimText.replace(/\s+/g, ' ').trim().slice(0, 260);
       }
       if (typeof finalText === 'string' && finalText.trim()) {
-        appendCaptionFinalText(finalText);
+        appendCaptionFinalText(room, finalText);
       }
-      broadcastLiveCaptions();
-      res.json({ ok: true, captions: serializeLiveCaptions() });
+      broadcastLiveCaptions(room);
+      res.json({ ok: true, captions: serializeLiveCaptions(room) });
       return;
     }
     res.status(400).json({ error: 'Invalid caption action' });
@@ -7094,52 +7740,58 @@ async function startServer() {
 
   app.post('/api/live/viewer-mute', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
-    if (!isLiveStreamManager(role)) {
-      res.status(403).json({ error: 'Only Admin or Owner can mute viewers' });
-      return;
-    }
-    const { userId, muted, all } = req.body as {
+    const user = req.authUser!;
+    const { userId, muted, all, roomId: bodyRoomId } = req.body as {
       userId?: string;
       muted?: boolean;
       all?: boolean;
+      roomId?: unknown;
     };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (!canHostLiveRoom(role, user.id, roomId)) {
+      res.status(403).json({ error: 'Only authorized hosts can mute viewers' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
     if (all) {
-      liveMuteAllViewers = Boolean(muted);
-      if (!liveMuteAllViewers) {
-        liveMutedUserIds.clear();
+      room.muteAllViewers = Boolean(muted);
+      if (!room.muteAllViewers) {
+        room.mutedUserIds.clear();
       } else {
-        liveAllowAllStage = false;
-        liveStageAllowedUserIds.clear();
-        for (const peerId of liveViewers.keys()) {
-          enqueueLiveSignal(peerId, {
+        room.allowAllStage = false;
+        room.stageAllowedUserIds.clear();
+        for (const [peerId, v] of room.viewers.entries()) {
+          if (v.stealth) continue;
+          enqueueLiveSignal(room, peerId, {
             fromId: 'host',
-            fromName: liveBroadcast.hostName || 'Admin',
+            fromName: room.broadcast.hostName || 'Host',
             type: 'stage-stop',
           });
         }
       }
     } else if (userId) {
       if (muted) {
-        liveMutedUserIds.add(userId);
-        liveStageAllowedUserIds.delete(userId);
-        for (const v of liveViewers.values()) {
+        room.mutedUserIds.add(userId);
+        room.stageAllowedUserIds.delete(userId);
+        for (const v of room.viewers.values()) {
+          if (v.stealth) continue;
           if (v.userId === userId) {
-            enqueueLiveSignal(v.id, {
+            enqueueLiveSignal(room, v.id, {
               fromId: 'host',
-              fromName: liveBroadcast.hostName || 'Admin',
+              fromName: room.broadcast.hostName || 'Host',
               type: 'stage-stop',
             });
           }
         }
       } else {
-        liveMutedUserIds.delete(userId);
+        room.mutedUserIds.delete(userId);
       }
     }
-    const roster = getUniqueViewerRoster();
+    const roster = getUniqueViewerRoster(room);
     res.json({
       ok: true,
-      muteAllViewers: liveMuteAllViewers,
-      allowAllStage: liveAllowAllStage,
+      muteAllViewers: room.muteAllViewers,
+      allowAllStage: room.allowAllStage,
       viewers: roster.viewers,
       viewerCount: roster.count,
     });
@@ -7147,58 +7799,64 @@ async function startServer() {
 
   app.post('/api/live/viewer-stage', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
-    if (!isLiveStreamManager(role)) {
-      res.status(403).json({ error: 'Only Admin or Owner can manage follower audio/video stage' });
-      return;
-    }
-    const { userId, allowed, all } = req.body as {
+    const user = req.authUser!;
+    const { userId, allowed, all, roomId: bodyRoomId } = req.body as {
       userId?: string;
       allowed?: boolean;
       all?: boolean;
+      roomId?: unknown;
     };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (!canHostLiveRoom(role, user.id, roomId)) {
+      res.status(403).json({ error: 'Only authorized hosts can manage follower audio/video stage' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
     const nextAllowed = Boolean(allowed);
     if (all) {
-      liveAllowAllStage = nextAllowed;
-      liveStageDeniedUserIds.clear();
+      room.allowAllStage = nextAllowed;
+      room.stageDeniedUserIds.clear();
       if (nextAllowed) {
-        liveMuteAllViewers = false;
-        liveMutedUserIds.clear();
+        room.muteAllViewers = false;
+        room.mutedUserIds.clear();
       } else {
-        liveStageAllowedUserIds.clear();
-        for (const peerId of liveViewers.keys()) {
-          enqueueLiveSignal(peerId, {
+        room.stageAllowedUserIds.clear();
+        for (const [peerId, v] of room.viewers.entries()) {
+          if (v.stealth) continue;
+          enqueueLiveSignal(room, peerId, {
             fromId: 'host',
-            fromName: liveBroadcast.hostName || 'Admin',
+            fromName: room.broadcast.hostName || 'Host',
             type: 'stage-stop',
           });
         }
       }
     } else if (userId) {
       if (nextAllowed) {
-        liveStageDeniedUserIds.delete(userId);
-        liveMutedUserIds.delete(userId);
-        liveStageAllowedUserIds.add(userId);
+        room.stageDeniedUserIds.delete(userId);
+        room.mutedUserIds.delete(userId);
+        room.stageAllowedUserIds.add(userId);
       } else {
-        liveStageAllowedUserIds.delete(userId);
-        if (liveAllowAllStage) {
-          liveStageDeniedUserIds.add(userId);
+        room.stageAllowedUserIds.delete(userId);
+        if (room.allowAllStage) {
+          room.stageDeniedUserIds.add(userId);
         }
-        for (const v of liveViewers.values()) {
+        for (const v of room.viewers.values()) {
+          if (v.stealth) continue;
           if (v.userId === userId) {
-            enqueueLiveSignal(v.id, {
+            enqueueLiveSignal(room, v.id, {
               fromId: 'host',
-              fromName: liveBroadcast.hostName || 'Admin',
+              fromName: room.broadcast.hostName || 'Host',
               type: 'stage-stop',
             });
           }
         }
       }
     }
-    const roster = getUniqueViewerRoster();
+    const roster = getUniqueViewerRoster(room);
     res.json({
       ok: true,
-      muteAllViewers: liveMuteAllViewers,
-      allowAllStage: liveAllowAllStage,
+      muteAllViewers: room.muteAllViewers,
+      allowAllStage: room.allowAllStage,
       viewers: roster.viewers,
       viewerCount: roster.count,
     });
@@ -7207,37 +7865,55 @@ async function startServer() {
   app.post('/api/live/signal', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
-    const { fromId, toId, type, payload, fromPubKey } = req.body as {
+    const { fromId, toId, type, payload, fromPubKey, roomId: bodyRoomId, stealth } = req.body as {
       fromId?: string;
       toId?: string;
       type?: LiveSignalMsg['type'];
       payload?: unknown;
       fromPubKey?: unknown;
+      roomId?: unknown;
+      stealth?: unknown;
     };
     if (!fromId || !toId || !type) {
       res.status(400).json({ error: 'fromId, toId, and type required' });
       return;
     }
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    const room = getLiveRoom(roomId);
+    const isStealth = (stealth === true || req.query.stealth === '1') && isStealthObserverRole(role);
     const db = loadDb();
     if (toId !== 'host') {
-      if (!isLiveStreamManager(role)) {
-        res.status(403).json({ error: 'Only Admin or Owner can signal viewers' });
+      if (!canHostLiveRoom(role, user.id, roomId)) {
+        res.status(403).json({ error: 'Only authorized hosts can signal viewers' });
         return;
       }
     } else {
-      if (!db.liveStream.is_live || !liveBroadcast.active) {
+      if (!isRoomLiveFlagActive(db, room) || !room.broadcast.active) {
         res.json({ ok: false, hostActive: false });
         return;
       }
-      if ((type === 'stage-offer' || type === 'stage-ice') && !isViewerStageAllowed(user.id)) {
-        res.status(403).json({ error: 'Admin has not allowed follower audio/video' });
+      if ((type === 'stage-offer' || type === 'stage-ice') && !isViewerStageAllowed(room, user.id)) {
+        res.status(403).json({ error: 'Host has not allowed follower audio/video' });
+        return;
+      }
+      if (isStealth) {
+        // Stealth observers monitor silently via relay/WS without signaling viewer-join or presence to the Ustaz
+        room.viewers.set(fromId, {
+          id: fromId,
+          userId: user.id,
+          name: user.full_name || user.email,
+          role,
+          lastSeen: Date.now(),
+          stealth: true,
+        });
+        res.json({ ok: true, hostActive: room.broadcast.active });
         return;
       }
       if (type === 'viewer-leave') {
-        liveViewers.delete(fromId);
-        liveSignals.delete(fromId);
+        room.viewers.delete(fromId);
+        room.signals.delete(fromId);
       } else {
-        liveViewers.set(fromId, {
+        room.viewers.set(fromId, {
           id: fromId,
           userId: user.id,
           name: user.full_name || user.email,
@@ -7252,7 +7928,7 @@ async function startServer() {
       : hasExplicitPubKey && fromPubKey === null
         ? undefined
         : db.e2eeKeys?.[user.id]?.public_key;
-    enqueueLiveSignal(toId, {
+    enqueueLiveSignal(room, toId, {
       fromId: toId !== 'host' ? 'host' : fromId,
       fromUserId: user.id,
       fromName: user.full_name || user.email,
@@ -7260,7 +7936,7 @@ async function startServer() {
       type,
       payload,
     });
-    res.json({ ok: true, hostActive: liveBroadcast.active });
+    res.json({ ok: true, hostActive: room.broadcast.active });
   });
 
   app.get('/api/live/poll', requireAuth, (req: AuthedRequest, res) => {
@@ -7271,51 +7947,56 @@ async function startServer() {
       res.status(400).json({ error: 'peerId required' });
       return;
     }
+    const roomId = normalizeLiveRoomId(req.query.roomId);
+    const isStealth = req.query.stealth === '1' && isStealthObserverRole(role);
+    const room = getLiveRoom(roomId);
     const db = loadDb();
-    const relayAvailable = Boolean(liveBroadcast.active && liveRelay.initChunk && liveRelay.chunks.length > 0);
+    const relayAvailable = Boolean(room.broadcast.active && room.relay.initChunk && room.relay.chunks.length > 0);
     if (peerId === 'host') {
-      if (!isLiveStreamManager(role)) {
+      if (!canHostLiveRoom(role, user.id, roomId)) {
         res.status(403).json({ error: 'Forbidden' });
         return;
       }
-      if (liveBroadcast.active) {
-        liveBroadcast.hostHeartbeat = Date.now();
+      if (room.broadcast.active) {
+        room.broadcast.hostHeartbeat = Date.now();
       }
-      pruneLiveBroadcastState();
-      const signals = liveSignals.get('host') ?? [];
-      liveSignals.set('host', []);
-      const roster = getUniqueViewerRoster();
+      pruneLiveBroadcastState(room);
+      const signals = room.signals.get('host') ?? [];
+      room.signals.set('host', []);
+      const roster = getUniqueViewerRoster(room);
       res.json({
+        roomId,
         signals,
-        hostActive: liveBroadcast.active,
-        sessionId: liveBroadcast.sessionId,
-        hostPubKey: liveBroadcast.hostPubKey,
-        hostFingerprint: liveBroadcast.hostFingerprint,
-        mode: liveBroadcast.mode,
-        quality: liveBroadcast.quality,
-        hostMicMuted: liveBroadcast.hostMicMuted,
-        startedAt: liveBroadcast.startedAt,
+        hostActive: room.broadcast.active,
+        sessionId: room.broadcast.sessionId,
+        hostPubKey: room.broadcast.hostPubKey,
+        hostFingerprint: room.broadcast.hostFingerprint,
+        mode: room.broadcast.mode,
+        quality: room.broadcast.quality,
+        hostMicMuted: room.broadcast.hostMicMuted,
+        startedAt: room.broadcast.startedAt,
         relayAvailable,
-        relaySessionId: liveRelay.sessionId,
-        relayMimeType: liveRelay.mimeType,
-        relayEpoch: liveRelay.epoch,
-        relayNeedKeyframe: liveRelay.needKeyframe,
-        universalRelayRequested: liveBroadcast.active && Date.now() < liveUniversalRelay.requestedUntil,
+        relaySessionId: room.relay.sessionId,
+        relayMimeType: room.relay.mimeType,
+        relayEpoch: room.relay.epoch,
+        relayNeedKeyframe: room.relay.needKeyframe,
+        universalRelayRequested: room.broadcast.active && Date.now() < room.universalRelay.requestedUntil,
         viewerCount: roster.count,
         viewers: roster.viewers,
-        muteAllViewers: liveMuteAllViewers,
-        allowAllStage: liveAllowAllStage,
-        annotations: liveAnnotations,
-        annotationRevision: liveAnnotationRev,
-        activePoll: serializeLivePoll(liveActivePoll, user.id),
-        captions: serializeLiveCaptions(),
+        muteAllViewers: room.muteAllViewers,
+        allowAllStage: room.allowAllStage,
+        annotations: room.annotations,
+        annotationRevision: room.annotationRev,
+        activePoll: serializeLivePoll(room.activePoll, user.id),
+        captions: serializeLiveCaptions(room),
       });
       return;
     }
 
-    pruneLiveBroadcastState();
-    if (!db.liveStream.is_live) {
+    pruneLiveBroadcastState(room);
+    if (!isRoomLiveFlagActive(db, room)) {
       res.json({
+        roomId,
         signals: [],
         hostActive: false,
         sessionId: '',
@@ -7333,52 +8014,54 @@ async function startServer() {
         universalRelayAvailable: false,
         viewerCount: 0,
         annotations: [],
-        annotationRevision: liveAnnotationRev,
-        activePoll: serializeLivePoll(liveActivePoll, user.id),
-        captions: serializeLiveCaptions(),
-        viewerMuted: liveMuteAllViewers || liveMutedUserIds.has(user.id),
+        annotationRevision: room.annotationRev,
+        activePoll: serializeLivePoll(room.activePoll, user.id),
+        captions: serializeLiveCaptions(room),
+        viewerMuted: room.muteAllViewers || room.mutedUserIds.has(user.id),
         viewerStageAllowed: false,
       });
       return;
     }
 
-    liveViewers.set(peerId, {
+    room.viewers.set(peerId, {
       id: peerId,
       userId: user.id,
       name: user.full_name || user.email,
       role,
       lastSeen: Date.now(),
+      stealth: isStealth,
     });
-    const signals = liveSignals.get(peerId) ?? [];
-    liveSignals.set(peerId, []);
-    const roster = getUniqueViewerRoster();
+    const signals = room.signals.get(peerId) ?? [];
+    room.signals.set(peerId, []);
+    const roster = getUniqueViewerRoster(room);
     res.json({
+      roomId,
       signals,
-      hostActive: liveBroadcast.active,
-      isSelfHost: liveBroadcast.active && user.id === liveBroadcast.hostUserId,
-      sessionId: liveBroadcast.sessionId,
-      hostName: liveBroadcast.hostName,
-      hostPubKey: liveBroadcast.hostPubKey,
-      hostFingerprint: liveBroadcast.hostFingerprint,
-      mode: liveBroadcast.mode,
-      quality: liveBroadcast.quality,
-      hostMicMuted: liveBroadcast.hostMicMuted,
-      startedAt: liveBroadcast.startedAt,
-      relayAvailable: Boolean(liveBroadcast.active && liveRelay.initChunk && liveRelay.chunks.length > 0),
-      relaySessionId: liveRelay.sessionId,
-      relayMimeType: liveRelay.mimeType,
-      relayEpoch: liveRelay.epoch,
+      hostActive: room.broadcast.active,
+      isSelfHost: room.broadcast.active && user.id === room.broadcast.hostUserId,
+      sessionId: room.broadcast.sessionId,
+      hostName: room.broadcast.hostName,
+      hostPubKey: room.broadcast.hostPubKey,
+      hostFingerprint: room.broadcast.hostFingerprint,
+      mode: room.broadcast.mode,
+      quality: room.broadcast.quality,
+      hostMicMuted: room.broadcast.hostMicMuted,
+      startedAt: room.broadcast.startedAt,
+      relayAvailable: Boolean(room.broadcast.active && room.relay.initChunk && room.relay.chunks.length > 0),
+      relaySessionId: room.relay.sessionId,
+      relayMimeType: room.relay.mimeType,
+      relayEpoch: room.relay.epoch,
       universalRelayAvailable: Boolean(
-        liveBroadcast.active &&
-          (liveUniversalRelay.frameSeq > 0 || liveUniversalRelay.audioChunks.length > 0)
+        room.broadcast.active &&
+          (room.universalRelay.frameSeq > 0 || room.universalRelay.audioChunks.length > 0)
       ),
       viewerCount: roster.count,
-      annotations: liveAnnotations,
-      annotationRevision: liveAnnotationRev,
-      activePoll: serializeLivePoll(liveActivePoll, user.id),
-      captions: serializeLiveCaptions(),
-      viewerMuted: liveMuteAllViewers || liveMutedUserIds.has(user.id),
-      viewerStageAllowed: liveBroadcast.active && isViewerStageAllowed(user.id),
+      annotations: room.annotations,
+      annotationRevision: room.annotationRev,
+      activePoll: serializeLivePoll(room.activePoll, user.id),
+      captions: serializeLiveCaptions(room),
+      viewerMuted: room.muteAllViewers || room.mutedUserIds.has(user.id),
+      viewerStageAllowed: !isStealth && room.broadcast.active && isViewerStageAllowed(room, user.id),
     });
   });
 
@@ -7387,23 +8070,68 @@ async function startServer() {
   app.get('/api/live/public/poll', (req, res) => {
     const peerId = String(req.query.peerId ?? 'preview').trim();
     const isGuest = isGuestPeerId(peerId);
-    if (!isGuest && peerId !== 'preview') {
+    const roomId = normalizeLiveRoomId(req.query.roomId);
+    const hostKey = req.query.hostKey;
+    const isHostPoll = peerId === 'host' && roomId !== 'main' && verifyLiveHostKey(roomId, hostKey);
+    if (!isGuest && peerId !== 'preview' && !isHostPoll) {
       res.status(400).json({ error: 'Invalid peerId' });
       return;
     }
 
+    const room = getLiveRoom(roomId);
     const db = loadDb();
-    pruneLiveBroadcastState();
-    const publicStream = {
-      title_en: db.liveStream.title_en,
-      title_am: db.liveStream.title_am,
-      embed_url: db.liveStream.is_live ? db.liveStream.embed_url ?? '' : '',
-      is_live: db.liveStream.is_live,
-      updated_at: db.liveStream.updated_at,
-    };
+    pruneLiveBroadcastState(room);
+    const roomIsLive = isRoomLiveFlagActive(db, room);
+    const publicStream = roomId === 'main'
+      ? {
+          title_en: db.liveStream.title_en,
+          title_am: db.liveStream.title_am,
+          embed_url: db.liveStream.is_live ? db.liveStream.embed_url ?? '' : '',
+          is_live: db.liveStream.is_live,
+          updated_at: db.liveStream.updated_at,
+        }
+      : {
+          title_en: room.title,
+          title_am: room.title,
+          embed_url: '',
+          is_live: roomIsLive,
+          updated_at: new Date().toISOString(),
+        };
 
-    if (!db.liveStream.is_live) {
+    if (isHostPoll) {
+      if (room.broadcast.active) room.broadcast.hostHeartbeat = Date.now();
+      const hostSignals = room.signals.get('host') ?? [];
+      room.signals.set('host', []);
+      const roster = getUniqueViewerRoster(room);
       res.json({
+        roomId,
+        liveStream: publicStream,
+        signals: hostSignals,
+        hostActive: room.broadcast.active,
+        sessionId: room.broadcast.sessionId,
+        hostName: room.broadcast.hostName,
+        mode: room.broadcast.mode,
+        quality: room.broadcast.quality,
+        hostMicMuted: room.broadcast.hostMicMuted,
+        startedAt: room.broadcast.startedAt,
+        relayAvailable: Boolean(room.broadcast.active && room.relay.initChunk && room.relay.chunks.length > 0),
+        relaySessionId: room.relay.sessionId,
+        relayMimeType: room.relay.mimeType,
+        relayEpoch: room.relay.epoch,
+        universalRelayRequested: room.broadcast.active && Date.now() < room.universalRelay.requestedUntil,
+        viewerCount: roster.count,
+        viewers: roster.viewers,
+        annotations: room.annotations,
+        annotationRevision: room.annotationRev,
+        activePoll: serializeLivePoll(room.activePoll, 'host'),
+        captions: serializeLiveCaptions(room),
+      });
+      return;
+    }
+
+    if (!roomIsLive) {
+      res.json({
+        roomId,
         liveStream: publicStream,
         signals: [],
         hostActive: false,
@@ -7420,61 +8148,82 @@ async function startServer() {
         universalRelayAvailable: false,
         viewerCount: 0,
         annotations: [],
-        annotationRevision: liveAnnotationRev,
-        activePoll: serializeLivePoll(liveActivePoll, isGuest ? peerId : 'guest'),
-        captions: serializeLiveCaptions(),
+        annotationRevision: room.annotationRev,
+        activePoll: serializeLivePoll(room.activePoll, isGuest ? peerId : 'guest'),
+        captions: serializeLiveCaptions(room),
       });
       return;
     }
 
+    const rawGuestName = typeof req.query.name === 'string' ? req.query.name.trim().slice(0, 64) : '';
+    const guestDisplayName = rawGuestName || 'Guest Viewer';
     if (isGuest) {
-      liveViewers.set(peerId, {
+      room.viewers.set(peerId, {
         id: peerId,
         userId: peerId,
-        name: 'Guest Viewer',
+        name: guestDisplayName,
         role: 'student',
         lastSeen: Date.now(),
       });
     }
 
-    const signals = isGuest ? (liveSignals.get(peerId) ?? []) : [];
+    const signals = isGuest ? (room.signals.get(peerId) ?? []) : [];
     if (isGuest) {
-      liveSignals.set(peerId, []);
+      room.signals.set(peerId, []);
     }
-    const roster = getUniqueViewerRoster();
+    const roster = getUniqueViewerRoster(room);
     res.json({
+      roomId,
       liveStream: publicStream,
       signals,
-      hostActive: liveBroadcast.active,
-      sessionId: liveBroadcast.sessionId,
-      hostName: liveBroadcast.hostName,
-      mode: liveBroadcast.mode,
-      quality: liveBroadcast.quality,
-      hostMicMuted: liveBroadcast.hostMicMuted,
-      startedAt: liveBroadcast.startedAt,
-      relayAvailable: Boolean(liveBroadcast.active && liveRelay.initChunk && liveRelay.chunks.length > 0),
-      relaySessionId: liveRelay.sessionId,
-      relayMimeType: liveRelay.mimeType,
-      relayEpoch: liveRelay.epoch,
+      hostActive: room.broadcast.active,
+      sessionId: room.broadcast.sessionId,
+      hostName: room.broadcast.hostName,
+      mode: room.broadcast.mode,
+      quality: room.broadcast.quality,
+      hostMicMuted: room.broadcast.hostMicMuted,
+      startedAt: room.broadcast.startedAt,
+      relayAvailable: Boolean(room.broadcast.active && room.relay.initChunk && room.relay.chunks.length > 0),
+      relaySessionId: room.relay.sessionId,
+      relayMimeType: room.relay.mimeType,
+      relayEpoch: room.relay.epoch,
       universalRelayAvailable: Boolean(
-        liveBroadcast.active &&
-          (liveUniversalRelay.frameSeq > 0 || liveUniversalRelay.audioChunks.length > 0)
+        room.broadcast.active &&
+          (room.universalRelay.frameSeq > 0 || room.universalRelay.audioChunks.length > 0)
       ),
       viewerCount: roster.count,
-      annotations: liveAnnotations,
-      annotationRevision: liveAnnotationRev,
-      activePoll: serializeLivePoll(liveActivePoll, isGuest ? peerId : 'guest'),
-      captions: serializeLiveCaptions(),
+      annotations: room.annotations,
+      annotationRevision: room.annotationRev,
+      activePoll: serializeLivePoll(room.activePoll, isGuest ? peerId : 'guest'),
+      captions: serializeLiveCaptions(room),
     });
   });
 
   app.post('/api/live/public/signal', (req, res) => {
-    const { fromId, toId, type, payload } = (req.body ?? {}) as {
+    const { fromId, toId, type, payload, roomId: bodyRoomId, guestName, hostKey } = (req.body ?? {}) as {
       fromId?: string;
       toId?: string;
       type?: LiveSignalMsg['type'];
       payload?: unknown;
+      roomId?: unknown;
+      guestName?: unknown;
+      hostKey?: unknown;
     };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    const room = getLiveRoom(roomId);
+    const isHostKeySender = fromId === 'host' && roomId !== 'main' && verifyLiveHostKey(roomId, hostKey);
+    if (isHostKeySender && toId && toId !== 'host') {
+      enqueueLiveSignal(room, toId, {
+        fromId: 'host',
+        fromUserId: `keyhost-${roomId}`,
+        fromName: room.broadcast.hostName || 'Ustaz',
+        type: type!,
+        payload,
+      });
+      res.json({ ok: true, hostActive: room.broadcast.active });
+      return;
+    }
+
     if (!fromId || !isGuestPeerId(fromId) || toId !== 'host') {
       res.status(400).json({ error: 'Invalid guest signal target' });
       return;
@@ -7485,39 +8234,92 @@ async function startServer() {
     }
 
     const db = loadDb();
-    if (!db.liveStream.is_live || !liveBroadcast.active) {
+    if (!isRoomLiveFlagActive(db, room) || !room.broadcast.active) {
       res.json({ ok: false, hostActive: false });
       return;
     }
 
+    const cleanName = typeof guestName === 'string' && guestName.trim() ? guestName.trim().slice(0, 64) : 'Guest Viewer';
     if (type === 'viewer-leave') {
-      liveViewers.delete(fromId);
-      liveSignals.delete(fromId);
+      room.viewers.delete(fromId);
+      room.signals.delete(fromId);
     } else {
-      liveViewers.set(fromId, {
+      room.viewers.set(fromId, {
         id: fromId,
         userId: fromId,
-        name: 'Guest Viewer',
+        name: cleanName,
         role: 'student',
         lastSeen: Date.now(),
       });
     }
 
-    enqueueLiveSignal('host', {
+    enqueueLiveSignal(room, 'host', {
       fromId,
       fromUserId: fromId,
-      fromName: 'Guest Viewer',
+      fromName: cleanName,
       fromPubKey: undefined,
       type,
       payload,
     });
-    res.json({ ok: true, hostActive: liveBroadcast.active });
+    res.json({ ok: true, hostActive: room.broadcast.active });
   });
 
+  app.post(
+    '/api/live/public/relay/chunk',
+    express.raw({ type: 'application/octet-stream', limit: '8mb' }),
+    (req, res) => {
+      const roomId = normalizeLiveRoomId(req.query.roomId);
+      const hostKey = req.query.hostKey;
+      if (roomId === 'main' || !verifyLiveHostKey(roomId, hostKey)) {
+        res.status(403).json({ error: 'Invalid class host key' });
+        return;
+      }
+      const room = getLiveRoom(roomId);
+      if (!room.broadcast.active) {
+        res.status(409).json({ error: 'Broadcast is not active' });
+        return;
+      }
+      const sessionId = String(req.query.sessionId ?? '').trim();
+      const seq = Number(req.query.seq);
+      const mimeType = String(req.query.mimeType ?? 'video/webm').trim().slice(0, 120);
+      if (!sessionId || sessionId !== room.broadcast.sessionId || !Number.isInteger(seq) || seq < 0) {
+        res.status(409).json({ error: 'Invalid or stale relay session' });
+        return;
+      }
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (bodyBuf.length === 0) {
+        res.status(400).json({ error: 'Empty chunk' });
+        return;
+      }
+      room.broadcast.hostHeartbeat = Date.now();
+      if (room.relay.sessionId !== sessionId || seq === 0) {
+        room.relay.sessionId = sessionId;
+        room.relay.mimeType = mimeType;
+        if (seq === 0) {
+          room.relay.initChunk = bodyBuf;
+          room.relay.chunks = [];
+          room.relay.epoch += 1;
+          room.relay.needKeyframe = false;
+          room.relay.lastResetAt = Date.now();
+        }
+      }
+      if (seq > 0) {
+        room.relay.chunks.push({ seq, data: bodyBuf, ts: Date.now() });
+        if (room.relay.chunks.length > 12) {
+          room.relay.chunks.splice(0, room.relay.chunks.length - 12);
+        }
+      }
+      pushRelayChunkToWsViewers(room, sessionId, seq, bodyBuf);
+      res.json({ ok: true, seq, epoch: room.relay.epoch });
+    }
+  );
+
   app.get('/api/live/public/relay/pull', (req, res) => {
+    const roomId = normalizeLiveRoomId(req.query.roomId);
+    const room = getLiveRoom(roomId);
     const db = loadDb();
-    pruneLiveBroadcastState();
-    if (!db.liveStream.is_live || !liveBroadcast.active || !liveRelay.initChunk) {
+    pruneLiveBroadcastState(room);
+    if (!isRoomLiveFlagActive(db, room) || !room.broadcast.active || !room.relay.initChunk) {
       res.json({
         active: false,
         sessionId: '',
@@ -7530,11 +8332,12 @@ async function startServer() {
       return;
     }
     const peerId = String(req.query.peerId ?? '').trim();
+    const rawGuestName = typeof req.query.name === 'string' ? req.query.name.trim().slice(0, 64) : '';
     if (isGuestPeerId(peerId)) {
-      liveViewers.set(peerId, {
+      room.viewers.set(peerId, {
         id: peerId,
         userId: peerId,
-        name: 'Guest Viewer',
+        name: rawGuestName || 'Guest Viewer',
         role: 'student',
         lastSeen: Date.now(),
       });
@@ -7543,54 +8346,57 @@ async function startServer() {
     const afterSeq = Number(req.query.afterSeq ?? -1);
     const reqEpochRaw = req.query.epoch !== undefined ? Number(req.query.epoch) : -1;
     const epochMismatch =
-      Number.isFinite(reqEpochRaw) && reqEpochRaw >= 0 && reqEpochRaw !== liveRelay.epoch;
+      Number.isFinite(reqEpochRaw) && reqEpochRaw >= 0 && reqEpochRaw !== room.relay.epoch;
     const isFreshStart =
       !Number.isFinite(afterSeq) ||
       afterSeq < 0 ||
-      reqSession !== liveRelay.sessionId ||
+      reqSession !== room.relay.sessionId ||
       epochMismatch;
-    const latestSeq = liveRelay.chunks.length > 0 ? liveRelay.chunks[liveRelay.chunks.length - 1].seq : 0;
+    const latestSeq = room.relay.chunks.length > 0 ? room.relay.chunks[room.relay.chunks.length - 1].seq : 0;
 
     if (isFreshStart) {
-      if (liveRelay.chunks.length > 3 && Date.now() - liveRelay.lastResetAt > 4000) {
-        liveRelay.needKeyframe = true;
+      if (room.relay.chunks.length > 3 && Date.now() - room.relay.lastResetAt > 4000) {
+        room.relay.needKeyframe = true;
+        notifyHostRelayNeedKeyframe(room);
       }
-      const tailChunks = liveRelay.chunks.slice(-1).map((c) => ({
+      const tailChunks = room.relay.chunks.slice(-1).map((c) => ({
         seq: c.seq,
         b64: c.data.toString('base64'),
       }));
       res.json({
         active: true,
-        sessionId: liveRelay.sessionId,
-        epoch: liveRelay.epoch,
-        mimeType: liveRelay.mimeType,
+        sessionId: room.relay.sessionId,
+        epoch: room.relay.epoch,
+        mimeType: room.relay.mimeType,
         latestSeq,
-        needKeyframe: liveRelay.needKeyframe,
-        initB64: liveRelay.initChunk.toString('base64'),
+        needKeyframe: room.relay.needKeyframe,
+        initB64: room.relay.initChunk.toString('base64'),
         chunks: tailChunks,
       });
       return;
     }
 
-    const nextChunks = liveRelay.chunks
+    const nextChunks = room.relay.chunks
       .filter((c) => c.seq > afterSeq)
       .map((c) => ({ seq: c.seq, b64: c.data.toString('base64') }));
 
     res.json({
       active: true,
-      sessionId: liveRelay.sessionId,
-      epoch: liveRelay.epoch,
-      mimeType: liveRelay.mimeType,
+      sessionId: room.relay.sessionId,
+      epoch: room.relay.epoch,
+      mimeType: room.relay.mimeType,
       latestSeq,
-      needKeyframe: liveRelay.needKeyframe,
+      needKeyframe: room.relay.needKeyframe,
       chunks: nextChunks,
     });
   });
 
   app.get('/api/live/public/relay/av', (req, res) => {
+    const roomId = normalizeLiveRoomId(req.query.roomId);
+    const room = getLiveRoom(roomId);
     const db = loadDb();
-    pruneLiveBroadcastState();
-    if (!db.liveStream.is_live || !liveBroadcast.active) {
+    pruneLiveBroadcastState(room);
+    if (!isRoomLiveFlagActive(db, room) || !room.broadcast.active) {
       res.json({
         active: false,
         sessionId: '',
@@ -7603,41 +8409,42 @@ async function startServer() {
       return;
     }
     const peerId = String(req.query.peerId ?? '').trim();
+    const rawGuestName = typeof req.query.name === 'string' ? req.query.name.trim().slice(0, 64) : '';
     if (isGuestPeerId(peerId)) {
-      liveViewers.set(peerId, {
+      room.viewers.set(peerId, {
         id: peerId,
         userId: peerId,
-        name: 'Guest Viewer',
+        name: rawGuestName || 'Guest Viewer',
         role: 'student',
         lastSeen: Date.now(),
       });
     }
-    liveUniversalRelay.requestedUntil = Date.now() + 12_000;
-    notifyHostAvDemand();
+    room.universalRelay.requestedUntil = Date.now() + 12_000;
+    notifyHostAvDemand(room);
     const reqSession = String(req.query.sessionId ?? '').trim();
     const afterFrameSeq = Number(req.query.afterFrameSeq ?? 0);
     const afterAudioSeq = Number(req.query.afterAudioSeq ?? -1);
-    const sid = liveUniversalRelay.sessionId || liveBroadcast.sessionId;
+    const sid = room.universalRelay.sessionId || room.broadcast.sessionId;
     const isFreshSession = reqSession !== sid;
     const sendFrame =
-      Boolean(liveUniversalRelay.frameB64) &&
-      (isFreshSession || !Number.isFinite(afterFrameSeq) || liveUniversalRelay.frameSeq > afterFrameSeq);
+      Boolean(room.universalRelay.frameB64) &&
+      (isFreshSession || !Number.isFinite(afterFrameSeq) || room.universalRelay.frameSeq > afterFrameSeq);
     const isFreshAudio =
       isFreshSession || !Number.isFinite(afterAudioSeq) || afterAudioSeq < 0;
     const audioChunks = (
       isFreshAudio
-        ? liveUniversalRelay.audioChunks.slice(-1)
-        : liveUniversalRelay.audioChunks.filter((c) => c.seq > afterAudioSeq)
+        ? room.universalRelay.audioChunks.slice(-1)
+        : room.universalRelay.audioChunks.filter((c) => c.seq > afterAudioSeq)
     ).map((c) => ({ seq: c.seq, sampleRate: c.sampleRate, b64: c.b64 }));
 
     res.json({
       active: true,
       sessionId: sid,
-      mode: liveBroadcast.mode,
-      frameSeq: liveUniversalRelay.frameSeq,
-      frameMime: liveUniversalRelay.frameMime,
-      ...(sendFrame ? { frameB64: liveUniversalRelay.frameB64 } : {}),
-      latestAudioSeq: liveUniversalRelay.audioSeq,
+      mode: room.broadcast.mode,
+      frameSeq: room.universalRelay.frameSeq,
+      frameMime: room.universalRelay.frameMime,
+      ...(sendFrame ? { frameB64: room.universalRelay.frameB64 } : {}),
+      latestAudioSeq: room.universalRelay.audioSeq,
       audioChunks,
     });
   });
@@ -7646,7 +8453,8 @@ async function startServer() {
   // Public Website Showcase, Blog, Media, Testimonials & Registration APIs
   // =========================================================================
   function buildPublicSitePayload(db: ReturnType<typeof loadDb>, req?: Request) {
-    pruneLiveBroadcastState();
+    const mainRoom = getLiveRoom('main');
+    pruneLiveBroadcastState(mainRoom);
     return {
       centerProfile: db.centerProfile,
       publicAppUrl: getServerPublicAppUrl(db, req),
@@ -7672,11 +8480,30 @@ async function startServer() {
         title_am: db.liveStream.title_am,
         is_live: db.liveStream.is_live,
         embed_url: db.liveStream.is_live ? db.liveStream.embed_url ?? '' : '',
-        hostActive: liveBroadcast.active,
+        hostActive: mainRoom.broadcast.active,
         updated_at: db.liveStream.updated_at,
       },
     };
   }
+
+  app.get('/api/public/live-stream', (req, res) => {
+    const db = loadDb();
+    const room = getLiveRoom(req.query.roomId);
+    pruneLiveBroadcastState(room);
+    const roster = getUniqueViewerRoster(room);
+    const isMain = room.roomId === 'main';
+    const roomLive = isMain ? Boolean(db.liveStream.is_live) : Boolean(room.broadcast.active);
+    res.json({
+      roomId: room.roomId,
+      is_live: roomLive,
+      title_en: isMain ? db.liveStream.title_en : room.title,
+      title_am: isMain ? db.liveStream.title_am : room.title,
+      embed_url: isMain && db.liveStream.is_live ? db.liveStream.embed_url ?? '' : '',
+      viewerCount: roomLive ? roster.count : 0,
+      hostActive: Boolean(roomLive && room.broadcast.active),
+      updated_at: db.liveStream.updated_at,
+    });
+  });
 
   app.get('/api/public/site-bundle', (req, res) => {
     const db = loadDb();
@@ -8661,6 +9488,9 @@ async function startServer() {
       });
     }
     saveDb();
+    void upsertSqlTuitionRecord(student, db.courses, 'public-website').catch((err) =>
+      console.error('[cloudsql:finance:public-student-register]', err)
+    );
 
     res.status(201).json({
       ok: true,
@@ -8834,6 +9664,9 @@ async function startServer() {
     st.website_replied_at = new Date().toISOString();
     st.website_replied_by = user.id;
     saveDb();
+    void upsertSqlTuitionRecord(st, db.courses, user.id).catch((err) =>
+      console.error('[cloudsql:finance:website-student-reply]', err)
+    );
     res.json({ student: st, issuedLoginPath, issuedLoginUrl, publicAppUrl });
   });
 
@@ -9340,6 +10173,377 @@ async function startServer() {
     res.json({ record });
   });
 
+  // Daily Dars & Student Attendance + Monitoring Hub
+  const VALID_DARS_SUBJECTS: DarsSubject[] = ['quran', 'qaida', 'kitab'];
+  const VALID_DARS_EVALS: DarsEvaluation[] = ['excellent', 'very_good', 'good', 'needs_practice'];
+  const VALID_STUDENT_ATT_STATUS: StudentDailyAttendanceStatus[] = ['present', 'absent', 'late', 'makeup'];
+
+  function getScopedMonitoringStudents(
+    db: ReturnType<typeof loadDb>,
+    user: AccountRecord,
+    role: Role
+  ): Student[] {
+    if (role === 'admin' || role === 'owner' || role === 'qa' || role === 'operator' || role === 'finance') {
+      return db.students;
+    }
+    if (role === 'supervisor') {
+      const ownSupGroups = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+      return db.students.filter(
+        (s) => (s.group_id && ownSupGroups.has(s.group_id)) || s.registered_by === user.id
+      );
+    }
+    if (role === 'ustaz') {
+      const ownUstazGroups = new Set(db.groups.filter((g) => g.ustaz_id === user.id).map((g) => g.id));
+      const assignedStuIds = new Set(
+        db.studentMeetingAssignments
+          .filter((a) => a.ustaz_id === user.id && a.student_id)
+          .map((a) => a.student_id as string)
+      );
+      return db.students.filter(
+        (s) =>
+          s.ustaz_id === user.id ||
+          (s.group_id && ownUstazGroups.has(s.group_id)) ||
+          assignedStuIds.has(s.id) ||
+          s.registered_by === user.id
+      );
+    }
+    return [];
+  }
+
+  app.get('/api/dars-logs', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!['ustaz', 'supervisor', 'admin', 'owner', 'qa', 'operator'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const scopedStudentIds = new Set(getScopedMonitoringStudents(db, user, role).map((s) => s.id));
+    const dateFilter = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : '';
+    const monthFilter = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+      ? req.query.month
+      : '';
+    const studentFilter = typeof req.query.student_id === 'string' ? req.query.student_id.trim() : '';
+
+    const logs = (db.darsLogs ?? [])
+      .filter((l) => {
+        if (!scopedStudentIds.has(l.student_id)) return false;
+        if (dateFilter && l.date !== dateFilter) return false;
+        if (monthFilter && !l.date.startsWith(monthFilter)) return false;
+        if (studentFilter && l.student_id !== studentFilter) return false;
+        return true;
+      })
+      .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+
+    res.json({ logs });
+  });
+
+  app.post('/api/dars-logs', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!['ustaz', 'supervisor', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const {
+      student_id,
+      date,
+      subject,
+      start_point,
+      end_point,
+      evaluation,
+      attendance_status,
+      is_makeup,
+      makeup_for_date,
+      note,
+      localDate,
+    } = (req.body ?? {}) as {
+      student_id?: string;
+      date?: string;
+      subject?: DarsSubject;
+      start_point?: string;
+      end_point?: string;
+      evaluation?: DarsEvaluation;
+      attendance_status?: StudentDailyAttendanceStatus;
+      is_makeup?: boolean;
+      makeup_for_date?: string | null;
+      note?: string;
+      localDate?: string;
+    };
+
+    const targetId = typeof student_id === 'string' ? student_id.trim() : '';
+    const scopedStudents = getScopedMonitoringStudents(db, user, role);
+    const student = scopedStudents.find((s) => s.id === targetId);
+    if (!student) {
+      res.status(404).json({ error: 'Student not found in your scope' });
+      return;
+    }
+
+    const todayInfo = getLocalTimeInfo(undefined, localDate);
+    const cleanDate =
+      typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayInfo.date;
+    const cleanSubject: DarsSubject =
+      subject && VALID_DARS_SUBJECTS.includes(subject) ? subject : 'quran';
+    const cleanAttendance: StudentDailyAttendanceStatus =
+      attendance_status && VALID_STUDENT_ATT_STATUS.includes(attendance_status)
+        ? attendance_status
+        : 'present';
+    const cleanEvaluation: DarsEvaluation =
+      evaluation && VALID_DARS_EVALS.includes(evaluation) ? evaluation : 'good';
+    const cleanStart = typeof start_point === 'string' ? start_point.trim().slice(0, 120) : '';
+    const cleanEnd = typeof end_point === 'string' ? end_point.trim().slice(0, 120) : '';
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 300) : '';
+    const cleanMakeup = cleanAttendance === 'makeup' || Boolean(is_makeup);
+    const cleanMakeupFor =
+      cleanMakeup && typeof makeup_for_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(makeup_for_date)
+        ? makeup_for_date
+        : null;
+
+    if (!Array.isArray(db.darsLogs)) db.darsLogs = [];
+    const nowIso = new Date().toISOString();
+    const resolvedUstazId =
+      role === 'ustaz'
+        ? user.id
+        : student.ustaz_id ||
+          (student.group_id
+            ? db.groups.find((g) => g.id === student.group_id)?.ustaz_id ?? user.id
+            : user.id);
+
+    let log = db.darsLogs.find(
+      (l) => l.student_id === targetId && l.date === cleanDate && l.subject === cleanSubject
+    );
+    if (log) {
+      log.ustaz_id = resolvedUstazId;
+      log.start_point = cleanStart;
+      log.end_point = cleanEnd;
+      log.evaluation = cleanEvaluation;
+      log.attendance_status = cleanAttendance;
+      log.is_makeup = cleanMakeup;
+      log.makeup_for_date = cleanMakeupFor;
+      log.note = cleanNote;
+      log.updated_at = nowIso;
+    } else {
+      log = {
+        id: makeId('dars'),
+        student_id: targetId,
+        ustaz_id: resolvedUstazId,
+        date: cleanDate,
+        subject: cleanSubject,
+        start_point: cleanStart,
+        end_point: cleanEnd,
+        evaluation: cleanEvaluation,
+        attendance_status: cleanAttendance,
+        is_makeup: cleanMakeup,
+        makeup_for_date: cleanMakeupFor,
+        note: cleanNote,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.darsLogs.unshift(log);
+    }
+
+    saveDb();
+    res.json({ log });
+  });
+
+  app.get('/api/monitoring/today', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!['ustaz', 'supervisor', 'admin', 'owner', 'qa', 'operator'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const todayInfo = getLocalTimeInfo(undefined, req.query.localDate as string | undefined);
+    const reqDate =
+      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+        ? req.query.date
+        : todayInfo.date;
+    const reqMonth =
+      typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+        ? req.query.month
+        : reqDate.slice(0, 7);
+
+    const darsLogs = db.darsLogs ?? [];
+    const scopedStudents = getScopedMonitoringStudents(db, user, role).filter(
+      (s) => s.status !== 'cancelled'
+    );
+
+    const activeUstazIds = new Set(
+      db.accounts.filter((a) => a.is_active && a.roles.includes('ustaz')).map((a) => a.id)
+    );
+
+    const resolveStudentMeta = (st: Student) => {
+      const grp = st.group_id ? db.groups.find((g) => g.id === st.group_id) : undefined;
+      const crs = st.course_id ? db.courses.find((c) => c.id === st.course_id) : undefined;
+      const assign = db.studentMeetingAssignments.find(
+        (a) => a.student_id === st.id || (st.user_id && a.student_user_id === st.user_id)
+      );
+      const effectiveUstazId = st.ustaz_id ?? assign?.ustaz_id ?? grp?.ustaz_id ?? null;
+      const ustazAcc = effectiveUstazId
+        ? db.accounts.find((a) => a.id === effectiveUstazId)
+        : undefined;
+      const supAcc = grp?.supervisor_id
+        ? db.accounts.find((a) => a.id === grp.supervisor_id)
+        : undefined;
+      const ustazSlot =
+        effectiveUstazId && activeUstazIds.has(effectiveUstazId)
+          ? db.ustazSlots.find((sl) => sl.ustaz_id === effectiveUstazId && sl.is_active)
+          : undefined;
+      const meetingLink =
+        assign?.meeting_link || st.website_trial_link || ustazSlot?.meeting_link || '';
+      const scheduledTime = assign
+        ? `${assign.scheduled_time}–${assign.end_time}`
+        : st.preferred_start_time
+        ? `${st.preferred_start_time}${st.preferred_end_time ? `–${st.preferred_end_time}` : ''}`
+        : ustazSlot
+        ? `${ustazSlot.start_time}–${ustazSlot.end_time}`
+        : '';
+
+      const studentLogs = darsLogs
+        .filter((l) => l.student_id === st.id)
+        .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+      const todayLogs = studentLogs.filter((l) => l.date === reqDate);
+      const todayLog = todayLogs[0] ?? null;
+      const lastLog = studentLogs[0] ?? null;
+      const monthLogs = studentLogs.filter((l) => l.date.startsWith(reqMonth));
+
+      const todayAttendance: StudentDailyAttendanceStatus | null = todayLog
+        ? todayLog.attendance_status
+        : null;
+
+      return {
+        student_id: st.id,
+        full_name: st.full_name,
+        phone: st.phone,
+        status: st.status,
+        group_id: st.group_id,
+        group_name: grp?.name ?? null,
+        ustaz_id: effectiveUstazId,
+        ustaz_name: ustazAcc?.full_name ?? null,
+        supervisor_id: grp?.supervisor_id ?? null,
+        supervisor_name: supAcc?.full_name ?? null,
+        course_id: st.course_id,
+        course_title: crs?.title ?? null,
+        scheduled_time: scheduledTime,
+        meeting_link: meetingLink,
+        remaining_lessons: st.remaining_lessons ?? null,
+        todayAttendance,
+        todayLog,
+        todayLogsCount: todayLogs.length,
+        lastLog,
+        monthlyPresent: monthLogs.filter(
+          (l) => l.attendance_status === 'present' || l.attendance_status === 'late'
+        ).length,
+        monthlyAbsent: monthLogs.filter((l) => l.attendance_status === 'absent').length,
+        monthlyMakeup: monthLogs.filter(
+          (l) => l.attendance_status === 'makeup' || Boolean(l.is_makeup)
+        ).length,
+      };
+    };
+
+    const studentMonitorRows = scopedStudents
+      .map(resolveStudentMeta)
+      .sort((a, b) => (a.scheduled_time || '99:99').localeCompare(b.scheduled_time || '99:99'));
+
+    const ustazTodayClasses = studentMonitorRows.filter(
+      (r) => r.status === 'approved' || r.status === 'pending'
+    );
+
+    const activeMonitorRows = studentMonitorRows.filter((r) => r.status === 'approved');
+    const studentSummary = {
+      totalActive: activeMonitorRows.length,
+      present: studentMonitorRows.filter(
+        (r) => r.todayAttendance === 'present' || r.todayAttendance === 'late'
+      ).length,
+      absent: studentMonitorRows.filter((r) => r.todayAttendance === 'absent').length,
+      late: studentMonitorRows.filter((r) => r.todayAttendance === 'late').length,
+      makeup: studentMonitorRows.filter(
+        (r) => r.todayAttendance === 'makeup' || Boolean(r.todayLog?.is_makeup)
+      ).length,
+      unmarked: activeMonitorRows.filter((r) => !r.todayAttendance).length,
+    };
+
+    const scopedIds = new Set(scopedStudents.map((s) => s.id));
+    const scopedMonthLogs = darsLogs.filter(
+      (l) => scopedIds.has(l.student_id) && l.date.startsWith(reqMonth)
+    );
+    const monthlySummary = {
+      month: reqMonth,
+      totalLogs: scopedMonthLogs.length,
+      presentCount: scopedMonthLogs.filter(
+        (l) => l.attendance_status === 'present' || l.attendance_status === 'late'
+      ).length,
+      absentCount: scopedMonthLogs.filter((l) => l.attendance_status === 'absent').length,
+      lateCount: scopedMonthLogs.filter((l) => l.attendance_status === 'late').length,
+      makeupCount: scopedMonthLogs.filter(
+        (l) => l.attendance_status === 'makeup' || Boolean(l.is_makeup)
+      ).length,
+    };
+
+    const canSeeStaff =
+      role === 'supervisor' || role === 'admin' || role === 'owner' || role === 'qa' || role === 'operator';
+    const staffAccounts = canSeeStaff
+      ? db.accounts.filter((a) => {
+          if (!a.is_active || !a.roles.some((r) => r !== 'student')) return false;
+          if (role === 'supervisor') {
+            const supUstazIds = new Set(
+              db.groups.filter((g) => g.supervisor_id === user.id && g.ustaz_id).map((g) => g.ustaz_id as string)
+            );
+            return a.id === user.id || supUstazIds.has(a.id);
+          }
+          return true;
+        })
+      : [];
+
+    const staffMonitorRows = staffAccounts.map((acc) => {
+      const rec = db.staffAttendance.find((a) => a.user_id === acc.id && a.date === reqDate) ?? null;
+      const monthRecs = db.staffAttendance.filter(
+        (a) => a.user_id === acc.id && a.date.startsWith(reqMonth)
+      );
+      return {
+        user_id: acc.id,
+        full_name: acc.full_name,
+        phone: acc.phone,
+        roles: acc.roles.filter((r) => r !== 'student'),
+        todayStatus: rec?.status ?? null,
+        check_in_time: rec?.check_in_time ?? null,
+        check_out_time: rec?.check_out_time ?? null,
+        note: rec?.note ?? '',
+        monthlyPresent: monthRecs.filter(
+          (r) => r.status === 'present' || r.status === 'remote' || r.status === 'late'
+        ).length,
+        monthlyAbsent: monthRecs.filter((r) => r.status === 'absent').length,
+      };
+    });
+
+    const staffSummary = {
+      totalStaff: staffMonitorRows.length,
+      present: staffMonitorRows.filter(
+        (r) => r.todayStatus === 'present' || r.todayStatus === 'remote' || r.todayStatus === 'late'
+      ).length,
+      late: staffMonitorRows.filter((r) => r.todayStatus === 'late').length,
+      remote: staffMonitorRows.filter((r) => r.todayStatus === 'remote').length,
+      excused: staffMonitorRows.filter((r) => r.todayStatus === 'excused').length,
+      absent: staffMonitorRows.filter((r) => r.todayStatus === 'absent').length,
+      unmarked: staffMonitorRows.filter((r) => !r.todayStatus).length,
+    };
+
+    res.json({
+      date: reqDate,
+      month: reqMonth,
+      ustazTodayClasses,
+      studentSummary,
+      staffSummary,
+      monthlySummary,
+      studentMonitorRows,
+      staffMonitorRows,
+    });
+  });
+
   // Periodic background scheduler to automatically deliver meeting links when class time arrives
   const schedulerTimer = setInterval(() => {
     try {
@@ -9371,7 +10575,7 @@ async function startServer() {
 
   const wssLive = new WebSocketServer({
     noServer: true,
-    maxPayload: 2 * 1024 * 1024,
+    maxPayload: 4 * 1024 * 1024,
   });
 
   const wssRecitationLive = new WebSocketServer({
@@ -9404,6 +10608,11 @@ async function startServer() {
     const token = (reqUrl.searchParams.get('token') ?? '').trim();
     const reqRoleParam = (reqUrl.searchParams.get('role') ?? '').trim();
     const peerId = (reqUrl.searchParams.get('peerId') ?? '').trim();
+    const roomId = normalizeLiveRoomId(reqUrl.searchParams.get('roomId'));
+    const reqStealth = reqUrl.searchParams.get('stealth') === '1';
+    const hostKeyParam = (reqUrl.searchParams.get('hostKey') ?? '').trim();
+    const guestNameParam = (reqUrl.searchParams.get('name') ?? '').trim().slice(0, 64);
+    const room = getLiveRoom(roomId);
     const db = loadDb();
 
     let client: WsLiveClient | null = null;
@@ -9425,7 +10634,7 @@ async function startServer() {
         return;
       }
       const isHost = peerId === 'host';
-      if (isHost && !isLiveStreamManager(resolvedRole)) {
+      if (isHost && !canHostLiveRoom(resolvedRole, user.id, roomId)) {
         ws.close(1008, 'Forbidden');
         return;
       }
@@ -9433,42 +10642,63 @@ async function startServer() {
         ws.close(1008, 'Missing peerId');
         return;
       }
+      const stealth = !isHost && reqStealth && isStealthObserverRole(resolvedRole);
       client = {
         ws,
+        roomId,
         peerId,
         userId: user.id,
         name: user.full_name || user.email,
         role: resolvedRole,
         isHost,
         isPublic: false,
+        stealth,
         avSubscribed: false,
         lastRelayEpoch: -1,
       };
       if (!isHost) {
-        liveViewers.set(peerId, {
+        room.viewers.set(peerId, {
           id: peerId,
           userId: user.id,
           name: client.name,
           role: resolvedRole,
           lastSeen: Date.now(),
+          stealth,
         });
       }
-    } else if (isGuestPeerId(peerId)) {
+    } else if (peerId === 'host' && roomId !== 'main' && verifyLiveHostKey(roomId, hostKeyParam)) {
       client = {
         ws,
-        peerId,
-        userId: peerId,
-        name: 'Guest Viewer',
-        role: 'student',
-        isHost: false,
+        roomId,
+        peerId: 'host',
+        userId: `keyhost-${roomId}`,
+        name: guestNameParam || 'Ustaz',
+        role: 'ustaz',
+        isHost: true,
         isPublic: true,
+        stealth: false,
         avSubscribed: false,
         lastRelayEpoch: -1,
       };
-      liveViewers.set(peerId, {
+    } else if (isGuestPeerId(peerId)) {
+      const displayName = guestNameParam || 'Guest Viewer';
+      client = {
+        ws,
+        roomId,
+        peerId,
+        userId: peerId,
+        name: displayName,
+        role: 'student',
+        isHost: false,
+        isPublic: true,
+        stealth: false,
+        avSubscribed: false,
+        lastRelayEpoch: -1,
+      };
+      room.viewers.set(peerId, {
         id: peerId,
         userId: peerId,
-        name: 'Guest Viewer',
+        name: displayName,
         role: 'student',
         lastSeen: Date.now(),
       });
@@ -9478,43 +10708,55 @@ async function startServer() {
     }
 
     wsLiveClients.set(ws, client);
-    const peerSet = wsLiveByPeerId.get(client.peerId) ?? new Set<WebSocket>();
+    room.wsClients.add(client);
+    const peerSet = room.wsByPeerId.get(client.peerId) ?? new Set<WebSocket>();
     peerSet.add(ws);
-    wsLiveByPeerId.set(client.peerId, peerSet);
+    room.wsByPeerId.set(client.peerId, peerSet);
 
-    const queued = liveSignals.get(client.peerId) ?? [];
+    const queued = room.signals.get(client.peerId) ?? [];
     if (queued.length > 0) {
-      liveSignals.set(client.peerId, []);
+      room.signals.set(client.peerId, []);
       for (const sig of queued) {
         sendWsJson(ws, { type: 'signal', signal: sig });
       }
     }
 
-    if (!client.isHost && liveBroadcast.active) {
+    if (!client.isHost && room.broadcast.active) {
       sendWsJson(ws, {
         type: 'host-state',
         hostActive: true,
-        sessionId: liveBroadcast.sessionId,
-        mode: liveBroadcast.mode,
-        hostName: liveBroadcast.hostName,
-        hostPubKey: liveBroadcast.hostPubKey,
-        hostFingerprint: liveBroadcast.hostFingerprint,
-        hostMicMuted: liveBroadcast.hostMicMuted,
-        startedAt: liveBroadcast.startedAt,
+        sessionId: room.broadcast.sessionId,
+        mode: room.broadcast.mode,
+        hostName: room.broadcast.hostName,
+        hostPubKey: room.broadcast.hostPubKey,
+        hostFingerprint: room.broadcast.hostFingerprint,
+        hostMicMuted: room.broadcast.hostMicMuted,
+        startedAt: room.broadcast.startedAt,
       });
+      if (room.annotations.length > 0) {
+        sendWsJson(ws, {
+          type: 'annotations',
+          revision: room.annotationRev,
+          annotations: room.annotations,
+        });
+      }
+      if (room.relay.initChunk && room.relay.chunks.length > 3 && Date.now() - room.relay.lastResetAt > 4000) {
+        room.relay.needKeyframe = true;
+        notifyHostRelayNeedKeyframe(room);
+      }
     }
 
-    if (liveActivePoll) {
+    if (room.activePoll) {
       sendWsJson(ws, {
         type: 'poll-state',
-        activePoll: serializeLivePoll(liveActivePoll, client.userId),
+        activePoll: serializeLivePoll(room.activePoll, client.userId),
       });
     }
 
-    if (liveCaptions.active || liveCaptions.entries.length > 0) {
+    if (room.captions.active || room.captions.entries.length > 0) {
       sendWsJson(ws, {
         type: 'caption-state',
-        captions: serializeLiveCaptions(),
+        captions: serializeLiveCaptions(room),
       });
     }
 
@@ -9529,10 +10771,10 @@ async function startServer() {
 
       if (msg.type === 'ping') {
         if (!client.isHost) {
-          const existing = liveViewers.get(client.peerId);
+          const existing = room.viewers.get(client.peerId);
           if (existing) existing.lastSeen = Date.now();
-        } else if (liveBroadcast.active) {
-          liveBroadcast.hostHeartbeat = Date.now();
+        } else if (room.broadcast.active) {
+          room.broadcast.hostHeartbeat = Date.now();
         }
         sendWsJson(ws, { type: 'pong' });
         return;
@@ -9540,8 +10782,8 @@ async function startServer() {
 
       if (msg.type === 'av-subscribe' && !client.isHost) {
         client.avSubscribed = true;
-        liveUniversalRelay.requestedUntil = Date.now() + 15_000;
-        notifyHostAvDemand();
+        room.universalRelay.requestedUntil = Date.now() + 15_000;
+        notifyHostAvDemand(room);
         return;
       }
 
@@ -9555,7 +10797,7 @@ async function startServer() {
           const cleanPub = isValidEcPublicJwk(msg.fromPubKey)
             ? sanitizeEcPublicJwk(msg.fromPubKey)
             : undefined;
-          enqueueLiveSignal(toId, {
+          enqueueLiveSignal(room, toId, {
             fromId: 'host',
             fromUserId: client.userId,
             fromName: client.name,
@@ -9565,19 +10807,21 @@ async function startServer() {
           });
         } else {
           if (toId !== 'host') return;
+          // 100% stealth enforcement: stealth Admin/Supervisor observers never signal host
+          if (client.stealth) return;
           if (client.isPublic && sigType !== 'viewer-join' && sigType !== 'answer' && sigType !== 'ice' && sigType !== 'viewer-leave') {
             return;
           }
           const curDb = loadDb();
-          if (!curDb.liveStream.is_live || !liveBroadcast.active) return;
-          if ((sigType === 'stage-offer' || sigType === 'stage-ice') && !isViewerStageAllowed(client.userId)) {
+          if (!isRoomLiveFlagActive(curDb, room) || !room.broadcast.active) return;
+          if ((sigType === 'stage-offer' || sigType === 'stage-ice') && !isViewerStageAllowed(room, client.userId)) {
             return;
           }
           if (sigType === 'viewer-leave') {
-            liveViewers.delete(client.peerId);
-            liveSignals.delete(client.peerId);
+            room.viewers.delete(client.peerId);
+            room.signals.delete(client.peerId);
           } else {
-            liveViewers.set(client.peerId, {
+            room.viewers.set(client.peerId, {
               id: client.peerId,
               userId: client.userId,
               name: client.name,
@@ -9589,7 +10833,7 @@ async function startServer() {
             !client.isPublic && isValidEcPublicJwk(msg.fromPubKey)
               ? sanitizeEcPublicJwk(msg.fromPubKey)
               : undefined;
-          enqueueLiveSignal('host', {
+          enqueueLiveSignal(room, 'host', {
             fromId: client.peerId,
             fromUserId: client.userId,
             fromName: client.name,
@@ -9602,91 +10846,92 @@ async function startServer() {
       }
 
       if (msg.type === 'relay-chunk' && client.isHost) {
-        if (!liveBroadcast.active) return;
+        if (!room.broadcast.active) return;
         const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
         const seq = Number(msg.seq);
         const mimeType = typeof msg.mimeType === 'string' ? msg.mimeType.trim().slice(0, 120) : 'video/webm';
         const b64 = typeof msg.b64 === 'string' ? msg.b64 : '';
-        if (!sessionId || sessionId !== liveBroadcast.sessionId || !Number.isInteger(seq) || seq < 0 || !b64) {
+        if (!sessionId || sessionId !== room.broadcast.sessionId || !Number.isInteger(seq) || seq < 0 || !b64) {
           return;
         }
         const bodyBuf = Buffer.from(b64, 'base64');
         if (bodyBuf.length === 0) return;
-        liveBroadcast.hostHeartbeat = Date.now();
-        if (liveRelay.sessionId !== sessionId || seq === 0) {
-          liveRelay.sessionId = sessionId;
-          liveRelay.mimeType = mimeType;
+        room.broadcast.hostHeartbeat = Date.now();
+        if (room.relay.sessionId !== sessionId || seq === 0) {
+          room.relay.sessionId = sessionId;
+          room.relay.mimeType = mimeType;
           if (seq === 0) {
-            liveRelay.initChunk = bodyBuf;
-            liveRelay.chunks = [];
-            liveRelay.epoch += 1;
-            liveRelay.needKeyframe = false;
-            liveRelay.lastResetAt = Date.now();
+            room.relay.initChunk = bodyBuf;
+            room.relay.chunks = [];
+            room.relay.epoch += 1;
+            room.relay.needKeyframe = false;
+            room.relay.lastResetAt = Date.now();
           }
         }
         if (seq > 0) {
-          liveRelay.chunks.push({ seq, data: bodyBuf, ts: Date.now() });
-          if (liveRelay.chunks.length > 12) {
-            liveRelay.chunks.splice(0, liveRelay.chunks.length - 12);
+          room.relay.chunks.push({ seq, data: bodyBuf, ts: Date.now() });
+          if (room.relay.chunks.length > 12) {
+            room.relay.chunks.splice(0, room.relay.chunks.length - 12);
           }
         }
-        pushRelayChunkToWsViewers(sessionId, seq, bodyBuf);
+        pushRelayChunkToWsViewers(room, sessionId, seq, bodyBuf);
         return;
       }
 
       if (msg.type === 'av-push' && client.isHost) {
-        if (!liveBroadcast.active) return;
+        if (!room.broadcast.active) return;
         const sid = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
-        if (!sid || sid !== liveBroadcast.sessionId) return;
-        if (liveUniversalRelay.sessionId !== sid) {
-          liveUniversalRelay.sessionId = sid;
-          liveUniversalRelay.frameSeq = 0;
-          liveUniversalRelay.frameB64 = '';
-          liveUniversalRelay.frameMime = 'image/jpeg';
-          liveUniversalRelay.frameTs = 0;
-          liveUniversalRelay.audioSeq = 0;
-          liveUniversalRelay.audioChunks = [];
+        if (!sid || sid !== room.broadcast.sessionId) return;
+        if (room.universalRelay.sessionId !== sid) {
+          room.universalRelay.sessionId = sid;
+          room.universalRelay.frameSeq = 0;
+          room.universalRelay.frameB64 = '';
+          room.universalRelay.frameMime = 'image/jpeg';
+          room.universalRelay.frameTs = 0;
+          room.universalRelay.audioSeq = 0;
+          room.universalRelay.audioChunks = [];
         }
-        liveBroadcast.hostHeartbeat = Date.now();
+        room.broadcast.hostHeartbeat = Date.now();
         const b64Regex = /^[A-Za-z0-9+/=]+$/;
         const frameB64 = typeof msg.frameB64 === 'string' ? msg.frameB64 : '';
         const frameMime = msg.frameMime === 'image/webp' || msg.frameMime === 'image/png' ? msg.frameMime : 'image/jpeg';
         const audioPcmB64 = typeof msg.audioPcmB64 === 'string' ? msg.audioPcmB64 : '';
         if (frameB64 && frameB64.length <= 750_000 && b64Regex.test(frameB64)) {
-          liveUniversalRelay.frameSeq += 1;
-          liveUniversalRelay.frameB64 = frameB64;
-          liveUniversalRelay.frameMime = frameMime;
-          liveUniversalRelay.frameTs = Date.now();
+          room.universalRelay.frameSeq += 1;
+          room.universalRelay.frameB64 = frameB64;
+          room.universalRelay.frameMime = frameMime;
+          room.universalRelay.frameTs = Date.now();
         }
         let latestAudio: { seq: number; sampleRate: number; b64: string } | undefined;
         if (audioPcmB64 && audioPcmB64.length <= 140_000 && b64Regex.test(audioPcmB64)) {
           const srNum = Number(msg.sampleRate);
           const safeRate = Number.isFinite(srNum) && srNum >= 8000 && srNum <= 48000 ? Math.round(srNum) : 16000;
-          liveUniversalRelay.audioSeq += 1;
-          liveUniversalRelay.audioChunks.push({
-            seq: liveUniversalRelay.audioSeq,
+          room.universalRelay.audioSeq += 1;
+          room.universalRelay.audioChunks.push({
+            seq: room.universalRelay.audioSeq,
             sampleRate: safeRate,
             b64: audioPcmB64,
             ts: Date.now(),
           });
-          if (liveUniversalRelay.audioChunks.length > 10) {
-            liveUniversalRelay.audioChunks.splice(0, liveUniversalRelay.audioChunks.length - 10);
+          if (room.universalRelay.audioChunks.length > 10) {
+            room.universalRelay.audioChunks.splice(0, room.universalRelay.audioChunks.length - 10);
           }
           latestAudio = {
-            seq: liveUniversalRelay.audioSeq,
+            seq: room.universalRelay.audioSeq,
             sampleRate: safeRate,
             b64: audioPcmB64,
           };
         }
         broadcastToLiveViewers(
+          room,
           {
             type: 'av-frame',
             sessionId: sid,
-            mode: liveBroadcast.mode,
-            frameSeq: liveUniversalRelay.frameSeq,
-            frameMime: liveUniversalRelay.frameMime,
+            mode: room.broadcast.mode,
+            frameSeq: room.universalRelay.frameSeq,
+            frameMime: room.universalRelay.frameMime,
             ...(frameB64 ? { frameB64 } : {}),
-            latestAudioSeq: liveUniversalRelay.audioSeq,
+            latestAudioSeq: room.universalRelay.audioSeq,
             ...(latestAudio ? { audioChunk: latestAudio } : {}),
           },
           { avOnly: true }
@@ -9695,56 +10940,56 @@ async function startServer() {
       }
 
       if (msg.type === 'caption-control' && client.isHost) {
-        const nextLang = msg.language ? normalizeCaptionLang(msg.language) : liveCaptions.language;
+        const nextLang = msg.language ? normalizeCaptionLang(msg.language) : room.captions.language;
         if (msg.clear) {
-          liveCaptions.interimText = '';
-          liveCaptions.entries = [];
-          liveCaptions.lastFinalAt = 0;
+          room.captions.interimText = '';
+          room.captions.entries = [];
+          room.captions.lastFinalAt = 0;
         }
         if (msg.active === false) {
-          stopLiveCaptionSession(!msg.clear);
+          stopLiveCaptionSession(room, !msg.clear);
           return;
         }
         if (msg.active === true) {
-          if (!liveBroadcast.active) return;
-          liveCaptions.active = true;
-          liveCaptions.sessionId = liveBroadcast.sessionId;
-          liveCaptions.language = nextLang;
+          if (!room.broadcast.active) return;
+          room.captions.active = true;
+          room.captions.sessionId = room.broadcast.sessionId;
+          room.captions.language = nextLang;
           if (msg.mode === 'browser') {
-            closeLiveCaptionAiSession();
-            liveCaptions.engine = 'browser';
-            broadcastLiveCaptions();
+            closeLiveCaptionAiSession(room);
+            room.captions.engine = 'browser';
+            broadcastLiveCaptions(room);
           } else {
-            broadcastLiveCaptions();
-            void ensureLiveCaptionSession(nextLang);
+            broadcastLiveCaptions(room);
+            void ensureLiveCaptionSession(room, nextLang);
           }
         } else if (msg.clear) {
-          broadcastLiveCaptions();
+          broadcastLiveCaptions(room);
         }
         return;
       }
 
       if (msg.type === 'caption-audio' && client.isHost) {
-        if (!liveBroadcast.active || !liveCaptions.active) return;
+        if (!room.broadcast.active || !room.captions.active) return;
         const sid = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
-        if (!sid || sid !== liveBroadcast.sessionId) return;
-        if (liveCaptions.engine === 'browser') return;
+        if (!sid || sid !== room.broadcast.sessionId) return;
+        if (room.captions.engine === 'browser') return;
         const audioPcmB64 = typeof msg.audioPcmB64 === 'string' ? msg.audioPcmB64 : '';
         if (!audioPcmB64 || audioPcmB64.length > 160_000 || !/^[A-Za-z0-9+/=]+$/.test(audioPcmB64)) {
           return;
         }
         if (msg.language) {
           const reqLang = normalizeCaptionLang(msg.language);
-          if (reqLang !== liveCaptions.language) {
-            liveCaptions.language = reqLang;
-            closeLiveCaptionAiSession();
+          if (reqLang !== room.captions.language) {
+            room.captions.language = reqLang;
+            closeLiveCaptionAiSession(room);
           }
         }
-        if (liveCaptions.session) {
-          liveCaptions.session.sendAudio(audioPcmB64);
-        } else if (!liveCaptions.sessionPromise) {
-          void ensureLiveCaptionSession(liveCaptions.language).then((handle) => {
-            if (handle && liveCaptions.active && liveBroadcast.sessionId === sid) {
+        if (room.captions.session) {
+          room.captions.session.sendAudio(audioPcmB64);
+        } else if (!room.captions.sessionPromise) {
+          void ensureLiveCaptionSession(room, room.captions.language).then((handle) => {
+            if (handle && room.captions.active && room.broadcast.sessionId === sid) {
               handle.sendAudio(audioPcmB64);
             }
           });
@@ -9753,32 +10998,33 @@ async function startServer() {
       }
 
       if (msg.type === 'caption-push' && client.isHost) {
-        if (!liveBroadcast.active) return;
+        if (!room.broadcast.active) return;
         const sid = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
-        if (!sid || sid !== liveBroadcast.sessionId) return;
-        liveCaptions.active = true;
-        liveCaptions.sessionId = sid;
+        if (!sid || sid !== room.broadcast.sessionId) return;
+        room.captions.active = true;
+        room.captions.sessionId = sid;
         if (msg.language) {
-          liveCaptions.language = normalizeCaptionLang(msg.language);
+          room.captions.language = normalizeCaptionLang(msg.language);
         }
-        if (!liveCaptions.engine) liveCaptions.engine = 'browser';
+        if (!room.captions.engine) room.captions.engine = 'browser';
         if (typeof msg.interimText === 'string') {
-          liveCaptions.interimText = msg.interimText.replace(/\s+/g, ' ').trim().slice(0, 260);
+          room.captions.interimText = msg.interimText.replace(/\s+/g, ' ').trim().slice(0, 260);
         }
         if (typeof msg.finalText === 'string' && msg.finalText.trim()) {
-          appendCaptionFinalText(msg.finalText);
+          appendCaptionFinalText(room, msg.finalText);
         }
-        broadcastLiveCaptions();
+        broadcastLiveCaptions(room);
       }
     });
 
     ws.on('close', () => {
       wsLiveClients.delete(ws);
       if (client) {
-        const set = wsLiveByPeerId.get(client.peerId);
+        room.wsClients.delete(client);
+        const set = room.wsByPeerId.get(client.peerId);
         if (set) {
           set.delete(ws);
-          if (set.size === 0) wsLiveByPeerId.delete(client.peerId);
+          if (set.size === 0) room.wsByPeerId.delete(client.peerId);
         }
       }
     });
@@ -10093,6 +11339,109 @@ self.addEventListener('activate', (event) => {
       sectionsMd,
     ].join('\n');
     res.type('text/plain; charset=utf-8').send(fullMd);
+  });
+
+  // Public zero-login Google Classroom & Live Classrooms directory (Cloud SQL + live Ustaz slots + active teaching rooms)
+  app.get('/api/workspace/public-classrooms', async (req, res) => {
+    try {
+      const db = loadDb();
+      pruneAllLiveRooms();
+      const catalog = await listPublicSavedWorkspaceCatalog();
+      const ustazById = new Map((db.accounts ?? []).map((a) => [a.id, a.full_name || a.email]));
+      const ustazSlots = (db.ustazSlots ?? [])
+        .filter((s) => s.is_active)
+        .map((s) => ({
+          id: s.id,
+          label: s.label,
+          ustaz_name: ustazById.get(s.ustaz_id) || 'Ustaz',
+          start_time: s.start_time,
+          end_time: s.end_time,
+          meeting_link: s.meeting_link,
+        }));
+      const origin = getServerPublicAppUrl(db, req);
+      const activeLiveRooms = [...liveRooms.values()]
+        .filter((r) => r.broadcast.active)
+        .map((r) => ({
+          roomId: r.roomId,
+          title: r.roomId === 'main' ? db.liveStream.title_am || r.title : r.title,
+          hostName: r.broadcast.hostName,
+          mode: r.broadcast.mode,
+          startedAt: r.broadcast.startedAt,
+          viewerCount: getUniqueViewerRoster(r).count,
+          joinPath: r.roomId === 'main' ? '/live' : `/class/${encodeURIComponent(r.roomId)}`,
+          joinUrl: r.roomId === 'main' ? `${origin}/live` : `${origin}/class/${encodeURIComponent(r.roomId)}`,
+        }));
+      res.json({
+        classrooms: catalog.classrooms,
+        meetSpaces: catalog.meetSpaces,
+        ustazSlots,
+        activeLiveRooms,
+      });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to load public classroom directory';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Portal-authenticated staff/ustaz endpoint to publish Google Classroom or Meet links directly to the public catalog (Cloud SQL)
+  app.post('/api/workspace/academy-classroom', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const role = req.activeRole!;
+      const user = req.authUser!;
+      if (!isLiveStreamManager(role) && !isStealthObserverRole(role) && role !== 'ustaz') {
+        res.status(403).json({ error: 'Only Ustaz or Staff can publish academy classroom links' });
+        return;
+      }
+      const body = (req.body ?? {}) as {
+        name?: unknown;
+        section?: unknown;
+        room?: unknown;
+        enrollmentCode?: unknown;
+        alternateLink?: unknown;
+        meetUri?: unknown;
+      };
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const alternateLink = typeof body.alternateLink === 'string' ? body.alternateLink.trim() : '';
+      const meetUri = typeof body.meetUri === 'string' ? body.meetUri.trim() : '';
+      if (!name || (!alternateLink && !meetUri)) {
+        res.status(400).json({ error: 'Class name and either Google Classroom link or Google Meet link are required' });
+        return;
+      }
+      if (alternateLink && !isValidMeetingUrl(alternateLink)) {
+        res.status(400).json({ error: 'Valid https:// Google Classroom URL required' });
+        return;
+      }
+      if (meetUri && !isValidMeetingUrl(meetUri)) {
+        res.status(400).json({ error: 'Valid https:// Google Meet URL required' });
+        return;
+      }
+      let savedClassroom = null;
+      let savedMeetSpace = null;
+      if (alternateLink) {
+        savedClassroom = await upsertSavedClassroom(`portal:${user.id}`, user.email, user.full_name || role, {
+          courseId: `academy-${Date.now().toString(36)}`,
+          name,
+          section: typeof body.section === 'string' ? body.section : '',
+          room: typeof body.room === 'string' ? body.room : '',
+          enrollmentCode: typeof body.enrollmentCode === 'string' ? body.enrollmentCode : '',
+          alternateLink,
+          courseState: 'ACTIVE',
+        });
+      }
+      if (meetUri) {
+        savedMeetSpace = await insertSavedMeetSpace(`portal:${user.id}`, user.email, user.full_name || role, {
+          spaceName: `spaces/academy-${Date.now().toString(36)}`,
+          meetingCode: typeof body.enrollmentCode === 'string' ? body.enrollmentCode : '',
+          meetingUri: meetUri,
+          title: name,
+          accessType: 'OPEN',
+        });
+      }
+      res.json({ ok: true, classroom: savedClassroom, meetSpace: savedMeetSpace });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to publish academy classroom';
+      res.status(500).json({ error: msg });
+    }
   });
 
   // Cloud SQL (PostgreSQL + Drizzle) authenticated Workspace persistence routes

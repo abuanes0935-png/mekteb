@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Eye, Plus, Printer, RefreshCw, ShieldOff } from 'lucide-react';
-import { useParams } from 'react-router-dom';
+import { Banknote, Check, Eye, FileText, Pencil, Plus, Printer, RefreshCw, ShieldOff, Users, Wallet } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -11,6 +11,7 @@ import {
   Modal,
   PageHeader,
   Select,
+  StatCard,
   StatusTag,
   Textarea,
   cn,
@@ -26,6 +27,7 @@ import type {
   PublicUser,
   Role,
   SalaryRecord,
+  StudentStatus,
 } from '../shared/types.ts';
 
 interface PayrollPayload {
@@ -36,8 +38,44 @@ interface PayrollPayload {
   runs: PayrollRun[];
 }
 
+interface FinanceTuitionStudent {
+  id: string;
+  full_name: string;
+  phone: string;
+  course_id: string | null;
+  course_title: string | null;
+  enrollment_type: 'trial' | 'regular';
+  paid_months: number;
+  fee_amount_etb: number;
+  resolved_fee_etb: number;
+  status: StudentStatus;
+  start_date: string | null;
+  created_at: string;
+}
+
+interface FinanceOverviewPayload {
+  currentMonth: string;
+  monthlyBasePayrollEtb: number;
+  activePayrollStaffCount: number;
+  currentMonthRunStatus: 'prepared' | 'approved' | 'paid' | 'not_prepared';
+  currentMonthNetPayrollEtb: number;
+  lastPaidRunMonth: string | null;
+  lastPaidRunTotalEtb: number;
+  tuitionApprovedEtb: number;
+  tuitionPendingEtb: number;
+  examPaymentsApprovedEtb: number;
+  examPaymentsPendingCount: number;
+  examPaymentsApprovedCount: number;
+  pendingStudentsCount: number;
+  activeStudentsCount: number;
+  trialStudentsCount: number;
+  students: FinanceTuitionStudent[];
+}
+
 export function PayrollPage() {
   const { role } = useParams<{ role: string }>();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { t, roleLabel } = useI18n();
   const { nameOf, refresh } = useAppData();
   const toast = useToast();
@@ -50,12 +88,24 @@ export function PayrollPage() {
   const canApprove = perms.approvePayroll(activeRole);
   const canMarkPaid = perms.markPayrollPaid(activeRole);
   const canWaive = perms.waivePenalty(activeRole);
+  const canApproveStudent = perms.approveStudentRegistration(activeRole);
+  const canEditStudent = perms.registerStudents(activeRole);
 
+  const initialTabParam = searchParams.get('tab');
   const [data, setData] = useState<PayrollPayload | null>(null);
+  const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'runs' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(
-    canViewAll ? 'runs' : 'mySlips'
-  );
+  const [tab, setTab] = useState<'runs' | 'tuition' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
+    if (canViewAll && initialTabParam === 'tuition') return 'tuition';
+    return canViewAll ? 'runs' : 'mySlips';
+  });
+  const [tuitionFilter, setTuitionFilter] = useState<'all' | 'pending' | 'approved'>('all');
+  const [tuitionTarget, setTuitionTarget] = useState<FinanceTuitionStudent | null>(null);
+  const [tuitionForm, setTuitionForm] = useState({
+    enrollment_type: 'regular' as 'trial' | 'regular',
+    paid_months: '1',
+    fee_amount_etb: '1500',
+  });
   const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [busy, setBusy] = useState(false);
 
@@ -91,8 +141,14 @@ export function PayrollPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<PayrollPayload>('/api/payroll', { role: activeRole });
+      const [res, overviewRes] = await Promise.all([
+        apiFetch<PayrollPayload>('/api/payroll', { role: activeRole }),
+        canViewAll
+          ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setData(res);
+      setOverview(overviewRes);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
         referral_by_role: res?.settings?.referral_by_role ?? {},
@@ -108,11 +164,18 @@ export function PayrollPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeRole, toast]);
+  }, [activeRole, canViewAll, toast]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    const param = searchParams.get('tab');
+    if (canViewAll && param === 'tuition') {
+      setTab('tuition');
+    }
+  }, [canViewAll, searchParams]);
 
   async function handlePrepareRun() {
     setBusy(true);
@@ -234,13 +297,66 @@ export function PayrollPage() {
     }
   }
 
+  async function handleApproveStudent(st: FinanceTuitionStudent) {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/students/${st.id}`, {
+        method: 'PATCH',
+        role: activeRole,
+        body: JSON.stringify({ status: 'approved' }),
+      });
+      toast.success(t('saved'));
+      await load();
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateTuition(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tuitionTarget) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/students/${tuitionTarget.id}`, {
+        method: 'PATCH',
+        role: activeRole,
+        body: JSON.stringify({
+          enrollment_type: tuitionForm.enrollment_type,
+          paid_months: tuitionForm.enrollment_type === 'trial' ? 0 : Number(tuitionForm.paid_months || 1),
+          fee_amount_etb: tuitionForm.enrollment_type === 'trial' ? 0 : Number(tuitionForm.fee_amount_etb || 0),
+        }),
+      });
+      toast.success(t('saved'));
+      setTuitionTarget(null);
+      await load();
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const tabs: Array<{ key: typeof tab; label: string; show: boolean }> = [
     { key: 'runs', label: t('runs'), show: canViewAll },
+    { key: 'tuition', label: t('tuitionLedgerTab'), show: canViewAll },
     { key: 'salaries', label: t('salaries'), show: canViewAll },
     { key: 'adjustments', label: t('adjustments'), show: canViewAll },
     { key: 'settings', label: t('settings'), show: canSetMoney },
     { key: 'mySlips', label: t('mySlips'), show: canViewOwn },
   ];
+
+  const selectTab = (next: typeof tab) => {
+    setTab(next);
+    if (next === 'tuition') {
+      setSearchParams({ tab: 'tuition' }, { replace: true });
+    } else if (searchParams.has('tab')) {
+      setSearchParams({}, { replace: true });
+    }
+  };
 
   const currentSalaryOf = (userId: string) => {
     if (!data) return 0;
@@ -251,6 +367,9 @@ export function PayrollPage() {
   };
 
   const activeRun = data?.runs.find((r) => r.month === selectedMonth);
+  const filteredTuitionStudents = (overview?.students ?? []).filter((s) =>
+    tuitionFilter === 'all' ? true : s.status === tuitionFilter
+  );
 
   return (
     <div>
@@ -275,6 +394,56 @@ export function PayrollPage() {
         }
       />
 
+      {canViewAll && overview && (
+        <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard
+            label={t('monthlyBasePayroll')}
+            value={`${overview.monthlyBasePayrollEtb.toLocaleString()} ${t('birr')}`}
+            icon={Wallet}
+            hint={t('ustazIncludedNote')}
+            active={tab === 'salaries'}
+            onClick={() => selectTab('salaries')}
+          />
+          <StatCard
+            label={t('approvedTuitionRevenue')}
+            value={`${overview.tuitionApprovedEtb.toLocaleString()} ${t('birr')}`}
+            icon={Banknote}
+            hint={`${overview.activeStudentsCount} ${t('activeStudents')}`}
+            active={tab === 'tuition' && tuitionFilter !== 'pending'}
+            onClick={() => {
+              setTuitionFilter('approved');
+              selectTab('tuition');
+            }}
+          />
+          <StatCard
+            label={t('pendingTuitionRevenue')}
+            value={`${overview.tuitionPendingEtb.toLocaleString()} ${t('birr')}`}
+            icon={Users}
+            hint={`${overview.pendingStudentsCount} ${t('pending')}`}
+            active={tab === 'tuition' && tuitionFilter === 'pending'}
+            onClick={() => {
+              setTuitionFilter('pending');
+              selectTab('tuition');
+            }}
+          />
+          <StatCard
+            label={t('examPaymentsTotal')}
+            value={`${overview.examPaymentsApprovedEtb.toLocaleString()} ${t('birr')}`}
+            icon={FileText}
+            hint={
+              overview.examPaymentsPendingCount > 0
+                ? `${overview.examPaymentsPendingCount} ${t('pending')}`
+                : t('openExamPayments')
+            }
+            onClick={
+              perms.manageStudyPayments(activeRole)
+                ? () => navigate(`/app/${activeRole}/study/manage`)
+                : undefined
+            }
+          />
+        </div>
+      )}
+
       <div className="mb-5 flex flex-wrap gap-1 rounded-lg bg-muted p-1 w-fit">
         {tabs
           .filter((item) => item.show)
@@ -282,7 +451,7 @@ export function PayrollPage() {
             <button
               key={item.key}
               type="button"
-              onClick={() => setTab(item.key)}
+              onClick={() => selectTab(item.key)}
               className={cn(
                 'whitespace-nowrap rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors',
                 tab === item.key
@@ -448,6 +617,138 @@ export function PayrollPage() {
                 </Card>
               )}
             </div>
+          )}
+
+          {/* TUITION & REVENUE TAB */}
+          {tab === 'tuition' && canViewAll && (
+            <Card>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+                  {(['all', 'pending', 'approved'] as const).map((statusKey) => (
+                    <button
+                      key={statusKey}
+                      type="button"
+                      onClick={() => setTuitionFilter(statusKey)}
+                      className={cn(
+                        'rounded-md px-3 py-1 text-xs font-medium transition-colors',
+                        tuitionFilter === statusKey
+                          ? 'bg-card text-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {statusKey === 'all' ? t('all') : t(statusKey)}
+                    </button>
+                  ))}
+                </div>
+
+                {perms.manageStudyPayments(activeRole) && (
+                  <Link
+                    to={`/app/${activeRole}/study/manage`}
+                    className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground hover:bg-muted"
+                  >
+                    <FileText className="size-3.5 text-primary" />
+                    {t('openExamPayments')}
+                    {overview && overview.examPaymentsPendingCount > 0
+                      ? ` (${overview.examPaymentsPendingCount})`
+                      : ''}
+                  </Link>
+                )}
+              </div>
+
+              {filteredTuitionStudents.length === 0 ? (
+                <EmptyState />
+              ) : (
+                <DataTable
+                  rows={filteredTuitionStudents}
+                  total
+                  cols={[
+                    {
+                      key: 'student',
+                      label: t('student'),
+                      value: (s) => s.full_name,
+                      render: (s) => (
+                        <div>
+                          <p className="font-medium text-foreground">{s.full_name}</p>
+                          <p className="font-mono text-xs text-muted-foreground">{s.phone || '—'}</p>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'course',
+                      label: t('course'),
+                      value: (s) => s.course_title ?? '—',
+                    },
+                    {
+                      key: 'type',
+                      label: t('enrollmentTypeLabel'),
+                      value: (s) =>
+                        s.enrollment_type === 'trial' ? t('freeTrialClass') : t('regularClass'),
+                    },
+                    {
+                      key: 'months',
+                      label: t('paidMonths'),
+                      numeric: true,
+                      value: (s) => s.paid_months,
+                      render: (s) =>
+                        s.enrollment_type === 'trial' ? '—' : String(s.paid_months),
+                    },
+                    {
+                      key: 'fee',
+                      label: `${t('feeAmountEtbLabel')}`,
+                      numeric: true,
+                      value: (s) => s.resolved_fee_etb,
+                      render: (s) => (
+                        <span className="font-mono tabular-nums font-semibold">
+                          {s.resolved_fee_etb.toLocaleString()} {t('birr')}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'status',
+                      label: t('status'),
+                      value: (s) => t(s.status),
+                      render: (s) => <StatusTag status={s.status} />,
+                    },
+                    {
+                      key: 'actions',
+                      label: t('actions'),
+                      value: () => '',
+                      render: (s) => (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {canApproveStudent && s.status === 'pending' && (
+                            <Button
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => handleApproveStudent(s)}
+                            >
+                              <Check className="size-3.5" />
+                              {t('approve')}
+                            </Button>
+                          )}
+                          {canEditStudent && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setTuitionTarget(s);
+                                setTuitionForm({
+                                  enrollment_type: s.enrollment_type,
+                                  paid_months: String(s.paid_months ?? 1),
+                                  fee_amount_etb: String(s.resolved_fee_etb ?? 0),
+                                });
+                              }}
+                            >
+                              <Pencil className="size-3.5" />
+                              {t('updateTuition')}
+                            </Button>
+                          )}
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
+              )}
+            </Card>
           )}
 
           {/* SALARIES TAB */}
@@ -1068,6 +1369,70 @@ export function PayrollPage() {
             </div>
           );
         })()}
+      </Modal>
+
+      {/* Update Student Tuition Modal */}
+      <Modal
+        open={Boolean(tuitionTarget)}
+        onClose={() => setTuitionTarget(null)}
+        title={`${t('updateTuition')} — ${tuitionTarget?.full_name ?? ''}`}
+      >
+        <form onSubmit={handleUpdateTuition} className="space-y-4">
+          <Field label={t('enrollmentTypeLabel')}>
+            <Select
+              value={tuitionForm.enrollment_type}
+              onChange={(e) => {
+                const nextType = e.target.value === 'trial' ? 'trial' : 'regular';
+                setTuitionForm((prev) => ({
+                  ...prev,
+                  enrollment_type: nextType,
+                  paid_months: nextType === 'trial' ? '0' : prev.paid_months === '0' ? '1' : prev.paid_months,
+                  fee_amount_etb: nextType === 'trial' ? '0' : prev.fee_amount_etb,
+                }));
+              }}
+            >
+              <option value="regular">{t('regularClass')}</option>
+              <option value="trial">{t('freeTrialClass')}</option>
+            </Select>
+          </Field>
+
+          {tuitionForm.enrollment_type === 'regular' && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label={t('paidMonths')}>
+                <Input
+                  type="number"
+                  min={1}
+                  max={36}
+                  required
+                  value={tuitionForm.paid_months}
+                  onChange={(e) =>
+                    setTuitionForm((prev) => ({ ...prev, paid_months: e.target.value }))
+                  }
+                />
+              </Field>
+              <Field label={t('feeAmountEtbLabel')}>
+                <Input
+                  type="number"
+                  min={0}
+                  required
+                  value={tuitionForm.fee_amount_etb}
+                  onChange={(e) =>
+                    setTuitionForm((prev) => ({ ...prev, fee_amount_etb: e.target.value }))
+                  }
+                />
+              </Field>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setTuitionTarget(null)}>
+              {t('cancel')}
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {t('save')}
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

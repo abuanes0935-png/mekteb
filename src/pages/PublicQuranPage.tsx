@@ -266,9 +266,20 @@ export function PublicQuranPage({
     path: '/quran',
   });
 
-  // Metadata & Page State
+  // Metadata & Page State (hydrated immediately from local/session cache for 0ms open)
   const [reciters, setReciters] = useState<QuranReciter[]>(FALLBACK_RECITERS);
-  const [meta, setMeta] = useState<QuranMetaPayload | null>(null);
+  const [meta, setMeta] = useState<QuranMetaPayload | null>(() => {
+    try {
+      const raw = window.localStorage.getItem('alfalah_quran_meta_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as QuranMetaPayload;
+        if (Array.isArray(parsed.surahs) && Array.isArray(parsed.juzPages)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const [currentPageNum, setCurrentPageNum] = useState<number>(() => {
     try {
       const saved = window.localStorage.getItem(LOCAL_BOOKMARK_KEY);
@@ -285,8 +296,17 @@ export function PublicQuranPage({
   });
   const [pageJumpInput, setPageJumpInput] = useState('1');
   const [pageReloadNonce, setPageReloadNonce] = useState(0);
-  const [pageData, setPageData] = useState<QuranPagePayload | null>(null);
-  const [pageLoading, setPageLoading] = useState(true);
+  const [pageData, setPageData] = useState<QuranPagePayload | null>(() => {
+    try {
+      const saved = window.localStorage.getItem(LOCAL_BOOKMARK_KEY);
+      const initPage = saved ? (JSON.parse(saved) as Partial<QuranBookmark>).page_number || 1 : 1;
+      const rawPage = window.sessionStorage.getItem(`alfalah_quran_page_v1_${initPage}`);
+      return rawPage ? (JSON.parse(rawPage) as QuranPagePayload) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [pageLoading, setPageLoading] = useState(() => !pageData);
   const [pageError, setPageError] = useState('');
 
   // Visual Mushaf Settings
@@ -481,7 +501,13 @@ export function PublicQuranPage({
           setReciters(res.reciters);
         }
         if (Array.isArray(res.surahs) && Array.isArray(res.juzPages)) {
-          setMeta({ surahs: res.surahs, juzPages: res.juzPages });
+          const nextMeta = { surahs: res.surahs, juzPages: res.juzPages };
+          setMeta(nextMeta);
+          try {
+            window.localStorage.setItem('alfalah_quran_meta_v1', JSON.stringify(nextMeta));
+          } catch {
+            // ignore
+          }
         }
       })
       .catch(() => {});
@@ -500,29 +526,55 @@ export function PublicQuranPage({
       })
       .catch(() => {});
 
-    apiFetch<{ schedules: QuranStudentSchedule[] }>('/api/quran/schedules')
-      .then((res) => {
-        if (active && Array.isArray(res.schedules)) {
-          setSchedules(res.schedules);
-        }
-      })
-      .catch(() => {});
+    const schedTimer = window.setTimeout(() => {
+      if (!active) return;
+      apiFetch<{ schedules: QuranStudentSchedule[] }>('/api/quran/schedules')
+        .then((res) => {
+          if (active && Array.isArray(res.schedules)) {
+            setSchedules(res.schedules);
+          }
+        })
+        .catch(() => {});
+    }, 800);
 
     return () => {
       active = false;
+      window.clearTimeout(schedTimer);
     };
   }, [learnerKey]);
 
-  // Fetch selected Mushaf page (1..604)
+  // Fetch selected Mushaf page (1..604) with instant cache hydration
   useEffect(() => {
     let active = true;
-    setPageLoading(true);
+    let hadCached = false;
+    try {
+      const cachedRaw = window.sessionStorage.getItem(`alfalah_quran_page_v1_${currentPageNum}`);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as QuranPagePayload;
+        if (cached && Array.isArray(cached.ayahs) && cached.ayahs.length > 0) {
+          hadCached = true;
+          setPageData(cached);
+          setPageLoading(false);
+          setSelectedAyahNumber((prev) =>
+            cached.ayahs.some((a) => a.number === prev) ? prev : cached.ayahs[0].number
+          );
+        }
+      }
+    } catch {
+      // ignore
+    }
+    if (!hadCached) setPageLoading(true);
     setPageError('');
     apiFetch<QuranPagePayload>(`/api/quran/page/${currentPageNum}`)
       .then((data) => {
         if (!active) return;
         setPageData(data);
         setPageLoading(false);
+        try {
+          window.sessionStorage.setItem(`alfalah_quran_page_v1_${currentPageNum}`, JSON.stringify(data));
+        } catch {
+          // ignore
+        }
         if (data.ayahs.length > 0) {
           setSelectedAyahNumber((prev) =>
             data.ayahs.some((a) => a.number === prev) ? prev : data.ayahs[0].number
@@ -530,7 +582,7 @@ export function PublicQuranPage({
         }
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || hadCached) return;
         setPageLoading(false);
         setPageError(err instanceof Error ? err.message : 'Unable to load Quran page');
       });
@@ -884,22 +936,23 @@ export function PublicQuranPage({
   }, []);
 
   const warmCoachPresets = useCallback(
-    async (targetLang: 'am' | 'ar' | 'en') => {
+    async (targetLang: 'am' | 'ar' | 'en', isCancelled?: () => boolean) => {
       const kinds = [
         'retry_please',
-        'listen_correct',
         'start_practice',
+        'listen_correct',
         'completed_next',
-        'ayah_skipped',
         'tajweed',
-        'over3',
-        'phrase_skipped',
+        'ayah_skipped',
       ] as const;
       const browserCache = await openQuranAudioBrowserCache();
-      await Promise.all(
-        kinds.map(async (kind) => {
+      let idx = 0;
+      const worker = async () => {
+        while (idx < kinds.length) {
+          if (isCancelled?.()) return;
+          const kind = kinds[idx++];
           const key = `${targetLang}:${kind}:v6`;
-          if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) return;
+          if (coachPresetCacheRef.current.has(key) || coachPresetWarmingRef.current.has(key)) continue;
           coachPresetWarmingRef.current.add(key);
           const clipUrl = `/api/quran/coach-clip?kind=${encodeURIComponent(kind)}&lang=${encodeURIComponent(targetLang)}&voice=Charon&v=6`;
           try {
@@ -909,12 +962,12 @@ export function PublicQuranPage({
                 const blob = await hit.blob();
                 if (blob.size > 44) {
                   coachPresetCacheRef.current.set(key, URL.createObjectURL(blob));
-                  return;
+                  continue;
                 }
               }
             }
             const resp = await fetch(clipUrl);
-            if (resp.ok) {
+            if (resp.ok && !isCancelled?.()) {
               const blob = await resp.blob();
               if (blob.size > 44) {
                 if (browserCache) {
@@ -936,14 +989,22 @@ export function PublicQuranPage({
           } finally {
             coachPresetWarmingRef.current.delete(key);
           }
-        })
-      );
+        }
+      };
+      await Promise.all([worker(), worker()]);
     },
     [openQuranAudioBrowserCache]
   );
 
   useEffect(() => {
-    void warmCoachPresets(lang);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) void warmCoachPresets(lang, () => cancelled);
+    }, 1100);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [lang, warmCoachPresets]);
 
   // Play cached preset clip cleanly (retry_please / listen_correct / start_practice / completed_next)
@@ -1083,7 +1144,7 @@ export function PublicQuranPage({
           });
           const res = await Promise.race([
             ttsPromise,
-            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6000)),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
           ]);
           if (coachSpeechSeqRef.current !== mySeq) return;
           if (res?.audioBase64) {

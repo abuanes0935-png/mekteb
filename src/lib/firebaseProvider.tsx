@@ -475,8 +475,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         clearWorkspaceAccessToken();
         setWorkspaceAccessToken(null);
       } else {
-        const memToken = getWorkspaceAccessToken();
-        if (memToken) setWorkspaceAccessToken(memToken);
+        const memToken = getWorkspaceAccessToken(user.uid);
+        setWorkspaceAccessToken(memToken);
       }
     });
     return () => {
@@ -582,8 +582,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   const connectGoogle = useCallback(async (redirectRole?: Role) => {
     const user = await signInWithGoogle(redirectRole);
-    const tok = getWorkspaceAccessToken();
-    if (tok) setWorkspaceAccessToken(tok);
+    setWorkspaceAccessToken(getWorkspaceAccessToken(user.uid));
     setLastSyncedAt(new Date().toISOString());
     return user;
   }, []);

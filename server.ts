@@ -5257,13 +5257,13 @@ async function startServer() {
     const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
     const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
     const image = typeof body.image_data_url === 'string' ? body.image_data_url : '';
-    const validDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(paidAt)
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
       && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
-    const imageMatch = image.match(/^data:image\\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    const imageMatch = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
     const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
     if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000
-      || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
+      || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
       || !['telebirr', 'bank'].includes(String(method))
       || reference.length > 120 || !validDate
       || !imageMatch || !imageBytes || imageBytes.length < 100 || imageBytes.length > 2 * 1024 * 1024) {

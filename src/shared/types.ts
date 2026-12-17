@@ -223,6 +223,19 @@ export interface ActivityLog {
   created_at: string;
 }
 
+export interface FinanceTransaction {
+  id: string;
+  type: 'income' | 'expense';
+  category: string;
+  amount_etb: number;
+  description: string;
+  payment_method: 'cash' | 'telebirr' | 'bank' | 'other';
+  reference: string | null;
+  occurred_at: string;
+  created_by: string;
+  created_at: string;
+}
+
 export interface SalaryRecord {
   id: string;
   user_id: string;

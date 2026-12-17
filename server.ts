@@ -5078,7 +5078,7 @@ async function startServer() {
     const now = new Date();
     const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const startValue = student.start_date || student.created_at;
-    const startMonth = typeof startValue === 'string' && /^\\d{4}-\\d{2}/.test(startValue)
+    const startMonth = typeof startValue === 'string' && /^\d{4}-\d{2}/.test(startValue)
       ? startValue.slice(0, 7)
       : currentMonth;
     const paidMonths = new Set(payments.map((item) => item.covered_month));

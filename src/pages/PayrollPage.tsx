@@ -100,6 +100,8 @@ export function PayrollPage() {
   const [data, setData] = useState<PayrollPayload | null>(null);
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
+  const [transactionFrom, setTransactionFrom] = useState(() => `${new Date().toISOString().slice(0, 7)}-01`);
+  const [transactionTo, setTransactionTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [transactionForm, setTransactionForm] = useState({
     type: 'income' as 'income' | 'expense',
     category: '',
@@ -162,7 +164,7 @@ export function PayrollPage() {
           ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).catch(() => null)
           : Promise.resolve(null),
         canViewAll
-          ? apiFetch<FinanceTransactionsPayload>('/api/finance/transactions', { role: activeRole }).catch(() => ({ transactions: [] }))
+          ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).catch(() => ({ transactions: [] }))
           : Promise.resolve({ transactions: [] }),
       ]);
       setData(res);
@@ -183,7 +185,7 @@ export function PayrollPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeRole, canViewAll, toast]);
+  }, [activeRole, canViewAll, toast, transactionFrom, transactionTo]);
 
   useEffect(() => {
     load();
@@ -195,6 +197,24 @@ export function PayrollPage() {
       setTab('tuition');
     }
   }, [canViewAll, searchParams]);
+
+  function handleExportTransactions() {
+    const header = ['Date', 'Type', 'Category', 'Description', 'Payment method', 'Reference', 'Amount ETB'];
+    const rows = transactions.map((item) => [
+      item.occurred_at.slice(0, 10), item.type, item.category, item.description,
+      item.payment_method, item.reference ?? '', item.amount_etb.toFixed(2),
+    ]);
+    const csv = [header, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\\r\\n');
+    const blob = new Blob([`\\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `finance-transactions-${transactionFrom}-to-${transactionTo}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 
   async function handleSaveTransaction(e: React.FormEvent) {
     e.preventDefault();
@@ -566,6 +586,18 @@ export function PayrollPage() {
                     </Button>
                   </div>
                 </form>
+              </Card>
+
+              <Card>
+                <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                  <Field label={t('from')}>
+                    <Input type="date" value={transactionFrom} max={transactionTo || undefined} onChange={(e) => setTransactionFrom(e.target.value)} />
+                  </Field>
+                  <Field label={t('to')}>
+                    <Input type="date" value={transactionTo} min={transactionFrom || undefined} onChange={(e) => setTransactionTo(e.target.value)} />
+                  </Field>
+                  <Button type="button" variant="outline" onClick={handleExportTransactions} disabled={transactions.length === 0}>{t('exportCsv')}</Button>
+                </div>
               </Card>
 
               <div className="grid gap-3 sm:grid-cols-3">

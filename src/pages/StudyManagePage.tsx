@@ -156,9 +156,10 @@ export function StudyManagePage() {
       toast.error(t('popupBlocked'));
       return;
     }
-    const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    const htmlEscapes: Record<string, string> = {
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    })[char] ?? char);
+    };
+    const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => htmlEscapes[char] ?? char);
     const isAm = lang === 'am';
     const title = isAm ? 'የክፍያ ደረሰኝ' : 'Payment Receipt';
     const labels = isAm

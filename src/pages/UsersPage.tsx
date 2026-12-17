@@ -75,6 +75,7 @@ export function UsersPage() {
     password: string;
     role: Role;
     studentPin?: string;
+    studentId?: string;
     directLoginUrl?: string;
   } | null>(null);
   const [linkBusyId, setLinkBusyId] = useState<string | null>(null);
@@ -199,6 +200,7 @@ export function UsersPage() {
           password: form.password,
           role: resolvedRole,
           studentPin: form.roles.includes('student') ? form.student_pin : undefined,
+          studentId: form.roles.includes('student') ? form.student_id : undefined,
           directLoginUrl: directUrl,
         });
       }
@@ -616,6 +618,12 @@ export function UsersPage() {
                   <span className="text-muted-foreground">{t('password')}: </span>
                   <span>{createdCreds.password}</span>
                 </div>
+                {createdCreds.studentId && (
+                  <div>
+                    <span className="text-muted-foreground">Student ID: </span>
+                    <span>{createdCreds.studentId}</span>
+                  </div>
+                )}
                 {createdCreds.studentPin && (
                   <div>
                     <span className="text-muted-foreground">Student PIN: </span>

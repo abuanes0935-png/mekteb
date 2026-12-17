@@ -38,6 +38,7 @@ import type {
   StaffMessage,
   Student,
   StudentTuitionPayment,
+  StudentTuitionProof,
   StudentCase,
   StudentGroup,
   StudentLoginLinkRecord,
@@ -67,6 +68,7 @@ export interface DatabaseState {
   salaries: SalaryRecord[];
   financeTransactions: FinanceTransaction[];
   studentTuitionPayments: StudentTuitionPayment[];
+  studentTuitionProofs: StudentTuitionProof[];
   payrollAdjustments: PayrollAdjustment[];
   payrollSettings: PayrollSettings;
   payrollRuns: PayrollRun[];
@@ -1286,6 +1288,7 @@ function createSeedState(): DatabaseState {
     salaries,
     financeTransactions: [],
     studentTuitionPayments: [],
+    studentTuitionProofs: [],
     payrollAdjustments,
     payrollSettings,
     payrollRuns,
@@ -1511,6 +1514,7 @@ function ensureStudyCollections(db: DatabaseState): void {
   const seed = createSeedState();
   if (!Array.isArray(db.financeTransactions)) db.financeTransactions = [];
   if (!Array.isArray(db.studentTuitionPayments)) db.studentTuitionPayments = [];
+  if (!Array.isArray(db.studentTuitionProofs)) db.studentTuitionProofs = [];
   if (!db.studyProgressByUser) db.studyProgressByUser = seed.studyProgressByUser;
   if (!db.studyContentReviews) db.studyContentReviews = seed.studyContentReviews;
   if (!db.studyReviewNotes) db.studyReviewNotes = seed.studyReviewNotes;

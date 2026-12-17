@@ -51,6 +51,14 @@ interface StudentDashSchedule extends StudentMeetingAssignment {
   is_due_now: boolean;
 }
 
+interface StudentTuitionSummary {
+  student: { id: string; full_name: string; status: string; enrollment_type: string };
+  payments: Array<{ id: string; amount_etb: number; covered_month: string; receipt_no: string; paid_at: string; payment_method: string }>;
+  paid_months: string[];
+  unpaid_months: string[];
+  current_month: string;
+}
+
 interface StudentDashProfile {
   id: string;
   full_name: string;
@@ -78,6 +86,7 @@ export function DashboardPage() {
   const { data, nameOf } = useAppData();
   const [assignment, setAssignment] = useState<StudentDashSchedule | null>(null);
   const [studentProfile, setStudentProfile] = useState<StudentDashProfile | null>(null);
+  const [tuitionSummary, setTuitionSummary] = useState<StudentTuitionSummary | null>(null);
   const [serverDate, setServerDate] = useState('');
   const [overviewStudents, setOverviewStudents] = useState<Student[]>([]);
   const [monitorDate, setMonitorDate] = useState(() => getClientLocalClock().localDate);
@@ -103,6 +112,9 @@ export function DashboardPage() {
   useEffect(() => {
     if (!data) return;
     if (role === 'student') {
+      apiFetch<StudentTuitionSummary>('/api/student/tuition', { role: 'student' })
+        .then((res) => setTuitionSummary(res))
+        .catch(() => setTuitionSummary(null));
       const { localTime, localDate } = getClientLocalClock();
       apiFetch<{
         assignment: StudentDashSchedule | null;
@@ -145,6 +157,71 @@ export function DashboardPage() {
         })}
         sub={t('youAreIn', { role: roleLabel(role) })}
       />
+
+      {role === 'student' && tuitionSummary && (
+        <Card className="mt-6">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-foreground">{lang === 'en' ? 'My tuition payments' : 'የእኔ የትምህርት ክፍያ'}</h2>
+                <p className="text-xs text-muted-foreground">{lang === 'en' ? 'Paid and unpaid monthly periods' : 'የተከፈሉና ያልተከፈሉ ወራት'}</p>
+              </div>
+              <span className="rounded-full bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                {tuitionSummary.unpaid_months.length > 0
+                  ? (lang === 'en' ? `${tuitionSummary.unpaid_months.length} unpaid month(s)` : `ያልተከፈሉ ${tuitionSummary.unpaid_months.length} ወራት`)
+                  : (lang === 'en' ? 'No unpaid months' : 'ያልተከፈለ ወር የለም')}
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+                <p className="text-xs text-muted-foreground">{lang === 'en' ? 'Paid months' : 'የተከፈሉ ወራት'}</p>
+                <p className="mt-1 text-2xl font-bold text-foreground">{tuitionSummary.paid_months.length}</p>
+              </div>
+              <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3">
+                <p className="text-xs text-muted-foreground">{lang === 'en' ? 'Unpaid months' : 'ያልተከፈሉ ወራት'}</p>
+                <p className="mt-1 text-2xl font-bold text-foreground">{tuitionSummary.unpaid_months.length}</p>
+              </div>
+            </div>
+            {tuitionSummary.unpaid_months.length > 0 && (
+              <div>
+                <h3 className="mb-2 text-sm font-semibold text-foreground">{lang === 'en' ? 'Unpaid periods' : 'ያልተከፈሉ ወራት'}</h3>
+                <div className="flex flex-wrap gap-2">
+                  {tuitionSummary.unpaid_months.map((month) => (
+                    <span key={month} className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-1 text-xs font-medium text-foreground">{month}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-foreground">{lang === 'en' ? 'Payment history' : 'የክፍያ ታሪክ'}</h3>
+              {tuitionSummary.payments.length === 0 ? (
+                <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">{lang === 'en' ? 'No tuition payments have been recorded yet.' : 'እስካሁን የትምህርት ክፍያ አልተመዘገበም።'}</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead><tr className="border-b border-border text-muted-foreground">
+                      <th className="py-2 pr-3">{lang === 'en' ? 'Month' : 'ወር'}</th>
+                      <th className="py-2 pr-3">{lang === 'en' ? 'Amount' : 'መጠን'}</th>
+                      <th className="py-2 pr-3">{lang === 'en' ? 'Receipt' : 'ደረሰኝ'}</th>
+                      <th className="py-2">{lang === 'en' ? 'Paid date' : 'የከፈሉበት ቀን'}</th>
+                    </tr></thead>
+                    <tbody className="divide-y divide-border/70">
+                      {tuitionSummary.payments.map((payment) => (
+                        <tr key={payment.id}>
+                          <td className="py-2 pr-3 font-medium text-foreground">{payment.covered_month}</td>
+                          <td className="py-2 pr-3 tabular-nums text-foreground">{payment.amount_etb.toLocaleString()} {t('birr')}</td>
+                          <td className="py-2 pr-3 font-mono text-foreground">{payment.receipt_no}</td>
+                          <td className="py-2 text-muted-foreground">{formatDate(payment.paid_at)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
 
       {role === 'ustaz' && (
         <UstazTodayHub

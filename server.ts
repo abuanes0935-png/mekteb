@@ -3479,6 +3479,10 @@ async function startServer() {
       return;
     }
     const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
+    if (student_id !== undefined && student_id !== acc.student_id && student_id && acc.roles.includes('student') && student_pin === undefined) {
+      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
+      return;
+    }
     if (full_name !== undefined) acc.full_name = full_name.trim();
     if (phone !== undefined) acc.phone = phone.trim();
     if (is_active !== undefined) acc.is_active = Boolean(is_active);

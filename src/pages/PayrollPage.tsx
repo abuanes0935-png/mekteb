@@ -20,6 +20,7 @@ import { apiFetch, formatDate, useAppData, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { isValidRole, perms } from '../shared/roles.ts';
 import type {
+  FinanceTransaction,
   PayrollAdjustment,
   PayrollRun,
   PayrollRunLine,
@@ -51,6 +52,10 @@ interface FinanceTuitionStudent {
   status: StudentStatus;
   start_date: string | null;
   created_at: string;
+}
+
+interface FinanceTransactionsPayload {
+  transactions: FinanceTransaction[];
 }
 
 interface FinanceOverviewPayload {
@@ -94,8 +99,18 @@ export function PayrollPage() {
   const initialTabParam = searchParams.get('tab');
   const [data, setData] = useState<PayrollPayload | null>(null);
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
+  const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
+  const [transactionForm, setTransactionForm] = useState({
+    type: 'income' as 'income' | 'expense',
+    category: '',
+    amount_etb: '',
+    description: '',
+    payment_method: 'cash' as 'cash' | 'telebirr' | 'bank' | 'other',
+    reference: '',
+    occurred_at: new Date().toISOString().slice(0, 10),
+  });
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'runs' | 'tuition' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
+  const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
     if (canViewAll && initialTabParam === 'tuition') return 'tuition';
     return canViewAll ? 'runs' : 'mySlips';
   });
@@ -146,9 +161,13 @@ export function PayrollPage() {
         canViewAll
           ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).catch(() => null)
           : Promise.resolve(null),
+        canViewAll
+          ? apiFetch<FinanceTransactionsPayload>('/api/finance/transactions', { role: activeRole }).catch(() => ({ transactions: [] }))
+          : Promise.resolve({ transactions: [] }),
       ]);
       setData(res);
       setOverview(overviewRes);
+      setTransactions(transactionsRes.transactions ?? []);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
         referral_by_role: res?.settings?.referral_by_role ?? {},
@@ -176,6 +195,35 @@ export function PayrollPage() {
       setTab('tuition');
     }
   }, [canViewAll, searchParams]);
+
+  async function handleSaveTransaction(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/finance/transactions', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({
+          ...transactionForm,
+          amount_etb: Number(transactionForm.amount_etb),
+        }),
+      });
+      toast.success(t('saved'));
+      setTransactionForm((prev) => ({
+        ...prev,
+        category: '',
+        amount_etb: '',
+        description: '',
+        reference: '',
+        occurred_at: new Date().toISOString().slice(0, 10),
+      }));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handlePrepareRun() {
     setBusy(true);
@@ -343,6 +391,7 @@ export function PayrollPage() {
   const tabs: Array<{ key: typeof tab; label: string; show: boolean }> = [
     { key: 'runs', label: t('runs'), show: canViewAll },
     { key: 'tuition', label: t('tuitionLedgerTab'), show: canViewAll },
+    { key: 'transactions', label: t('financeTransactionsTab'), show: canViewAll },
     { key: 'salaries', label: t('salaries'), show: canViewAll },
     { key: 'adjustments', label: t('adjustments'), show: canViewAll },
     { key: 'settings', label: t('settings'), show: canSetMoney },
@@ -374,8 +423,8 @@ export function PayrollPage() {
   return (
     <div>
       <PageHeader
-        title={t('payroll')}
-        sub={t('payrollSub')}
+        title={activeRole === 'finance' ? t('financeManagement') : t('payroll')}
+        sub={activeRole === 'finance' ? t('financeManagementSub') : t('payrollSub')}
         actions={
           <>
             {canSetMoney && tab === 'salaries' && (
@@ -470,6 +519,102 @@ export function PayrollPage() {
         </Card>
       ) : (
         <>
+          {/* INCOME & EXPENSE TRANSACTIONS TAB */}
+          {tab === 'transactions' && canViewAll && (
+            <div className="space-y-5">
+              <Card>
+                <div className="mb-4">
+                  <h2 className="text-base font-semibold text-foreground">{t('addFinanceTransaction')}</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">{t('financeTransactionNote')}</p>
+                </div>
+                <form onSubmit={handleSaveTransaction} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <Field label={t('transactionType')}>
+                    <Select value={transactionForm.type} onChange={(e) => setTransactionForm((p) => ({ ...p, type: e.target.value === 'expense' ? 'expense' : 'income' }))}>
+                      <option value="income">{t('income')}</option>
+                      <option value="expense">{t('expense')}</option>
+                    </Select>
+                  </Field>
+                  <Field label={t('transactionCategory')}>
+                    <Input required maxLength={80} value={transactionForm.category} onChange={(e) => setTransactionForm((p) => ({ ...p, category: e.target.value }))} placeholder={t('transactionCategoryPlaceholder')} />
+                  </Field>
+                  <Field label={t('amountEtb')}>
+                    <Input required type="number" min="0.01" max="100000000" step="0.01" value={transactionForm.amount_etb} onChange={(e) => setTransactionForm((p) => ({ ...p, amount_etb: e.target.value }))} />
+                  </Field>
+                  <Field label={t('paymentMethod')}>
+                    <Select value={transactionForm.payment_method} onChange={(e) => setTransactionForm((p) => ({ ...p, payment_method: e.target.value as typeof p.payment_method }))}>
+                      <option value="cash">{t('cash')}</option>
+                      <option value="telebirr">Telebirr</option>
+                      <option value="bank">{t('bankTransfer')}</option>
+                      <option value="other">{t('other')}</option>
+                    </Select>
+                  </Field>
+                  <Field label={t('transactionDate')}>
+                    <Input required type="date" value={transactionForm.occurred_at} onChange={(e) => setTransactionForm((p) => ({ ...p, occurred_at: e.target.value }))} />
+                  </Field>
+                  <Field label={t('transactionReference')}>
+                    <Input maxLength={120} value={transactionForm.reference} onChange={(e) => setTransactionForm((p) => ({ ...p, reference: e.target.value }))} />
+                  </Field>
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <Field label={t('description')}>
+                      <Textarea required rows={2} maxLength={500} value={transactionForm.description} onChange={(e) => setTransactionForm((p) => ({ ...p, description: e.target.value }))} />
+                    </Field>
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
+                    <Button type="submit" disabled={busy || !transactionForm.category.trim() || !transactionForm.description.trim() || !(Number(transactionForm.amount_etb) > 0)}>
+                      <Plus className="size-4" />
+                      {t('saveTransaction')}
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <StatCard label={t('totalIncome')} value={`${transactions.filter((x) => x.type === 'income').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Banknote} />
+                <StatCard label={t('totalExpenses')} value={`${transactions.filter((x) => x.type === 'expense').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Wallet} />
+                <StatCard label={t('netCashFlow')} value={`${(transactions.reduce((n, x) => n + (x.type === 'income' ? x.amount_etb : -x.amount_etb), 0)).toLocaleString()} ${t('birr')}`} icon={FileText} />
+              </div>
+
+              <Card>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-semibold text-foreground">{t('transactionHistory')}</h2>
+                  <span className="text-xs text-muted-foreground">{transactions.length} {t('records')}</span>
+                </div>
+                {transactions.length === 0 ? (
+                  <EmptyState message={t('noTransactionsYet')} />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[760px] text-left text-sm">
+                      <thead><tr className="border-b border-border text-xs text-muted-foreground">
+                        <th className="px-2 py-2">{t('transactionDate')}</th>
+                        <th className="px-2 py-2">{t('transactionType')}</th>
+                        <th className="px-2 py-2">{t('transactionCategory')}</th>
+                        <th className="px-2 py-2">{t('description')}</th>
+                        <th className="px-2 py-2">{t('paymentMethod')}</th>
+                        <th className="px-2 py-2">{t('transactionReference')}</th>
+                        <th className="px-2 py-2 text-right">{t('amountEtb')}</th>
+                      </tr></thead>
+                      <tbody>
+                        {transactions.map((item) => (
+                          <tr key={item.id} className="border-b border-border/70 last:border-0">
+                            <td className="px-2 py-3 whitespace-nowrap">{formatDate(item.occurred_at)}</td>
+                            <td className="px-2 py-3"><StatusTag status={item.type} /></td>
+                            <td className="px-2 py-3">{item.category}</td>
+                            <td className="px-2 py-3 max-w-xs">{item.description}</td>
+                            <td className="px-2 py-3">{item.payment_method}</td>
+                            <td className="px-2 py-3 font-mono text-xs">{item.reference || '—'}</td>
+                            <td className={cn('px-2 py-3 text-right font-mono font-semibold tabular-nums', item.type === 'income' ? 'text-success' : 'text-destructive')}>
+                              {item.type === 'expense' ? '−' : '+'}{item.amount_etb.toLocaleString()} {t('birr')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
+
           {/* RUNS TAB */}
           {tab === 'runs' && (
             <div className="space-y-6">

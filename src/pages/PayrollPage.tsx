@@ -423,8 +423,8 @@ export function PayrollPage() {
   return (
     <div>
       <PageHeader
-        title={activeRole === 'finance' ? t('financeManagement') : t('payroll')}
-        sub={activeRole === 'finance' ? t('financeManagementSub') : t('payrollSub')}
+        title={canViewAll ? t('financePayroll') : t('payroll')}
+        sub={canViewAll ? t('financeManagementSub') : t('payrollSub')}
         actions={
           <>
             {canSetMoney && tab === 'salaries' && (

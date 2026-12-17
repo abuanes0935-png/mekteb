@@ -216,7 +216,7 @@ function ShellInner({ role }: { role: Role }) {
             )}
           >
             <Icon className="size-4 shrink-0" />
-            <span className="flex-1 truncate">{t(role === 'finance' && tab === 'payroll' ? 'financeManagement' : cfg.label)}</span>
+            <span className="flex-1 truncate">{t(['finance', 'admin', 'owner'].includes(role ?? '') && tab === 'payroll' ? 'financePayroll' : cfg.label)}</span>
             {tab === 'notifications' && totalAlertBadge > 0 && (
               <span className="rounded bg-gold px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-gold-foreground">
                 {totalAlertBadge}

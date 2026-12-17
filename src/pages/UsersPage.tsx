@@ -554,7 +554,7 @@ export function UsersPage() {
                 maxLength={6}
                 required={!editing}
                 value={form.student_pin}
-                onChange={(e) => setForm({ ...form, student_pin: e.target.value.replace(/\\D/g, '').slice(0, 6) })}
+                onChange={(e) => setForm({ ...form, student_pin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
                 placeholder="••••••"
               />
             </Field>

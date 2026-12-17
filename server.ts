@@ -5070,7 +5070,50 @@ async function startServer() {
         && (!to || item.paid_at.slice(0, 10) <= to)
         && (!studentId || item.student_id === studentId))
       .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
-    res.json({ payments });
+
+    // Show unpaid months from each student's recorded start month through the current month.
+    // Only actual tuition-payment ledger entries count as paid.
+    const now = new Date();
+    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthRange = (start: string, end: string): string[] => {
+      const result: string[] = [];
+      const [startYear, startMonth] = start.split('-').map(Number);
+      const [endYear, endMonth] = end.split('-').map(Number);
+      let year = startYear;
+      let month = startMonth;
+      while ((year < endYear || (year === endYear && month <= endMonth)) && result.length < 240) {
+        result.push(`${year}-${String(month).padStart(2, '0')}`);
+        month += 1;
+        if (month > 12) { month = 1; year += 1; }
+      }
+      return result;
+    };
+    const arrears = db.students
+      .filter((student) => student.status === 'approved' && student.enrollment_type !== 'trial'
+        && (!studentId || student.id === studentId))
+      .map((student) => {
+        const startValue = student.start_date || student.created_at;
+        const startMonth = typeof startValue === 'string' && /^\\d{4}-\\d{2}/.test(startValue)
+          ? startValue.slice(0, 7)
+          : currentMonth;
+        const paidMonths = new Set(db.studentTuitionPayments
+          .filter((item) => item.student_id === student.id)
+          .map((item) => item.covered_month));
+        const unpaidMonths = startMonth <= currentMonth
+          ? monthRange(startMonth, currentMonth).filter((month) => !paidMonths.has(month))
+          : [];
+        return {
+          student_id: student.id,
+          student_name: student.full_name,
+          student_phone: student.phone,
+          unpaid_months: unpaidMonths,
+          unpaid_month_count: unpaidMonths.length,
+        };
+      })
+      .filter((item) => item.unpaid_month_count > 0)
+      .sort((a, b) => b.unpaid_month_count - a.unpaid_month_count
+        || a.student_name.localeCompare(b.student_name));
+    res.json({ payments, arrears, current_month: currentMonth });
   });
 
   app.post('/api/finance/tuition-payments', requireAuth, (req: AuthedRequest, res) => {

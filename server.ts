@@ -123,6 +123,7 @@ import type {
   StaffAttendanceStatus,
   StaffMessage,
   Student,
+  StudentTuitionPayment,
   StudentDailyAttendanceStatus,
   StudentGroup,
   StudentLoginLinkRecord,
@@ -5052,6 +5053,95 @@ async function startServer() {
     db.financeTransactions.unshift(transaction);
     saveDb();
     res.status(201).json({ transaction });
+  });
+
+  app.get('/api/finance/tuition-payments', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const from = typeof req.query.from === 'string' ? req.query.from : '';
+    const to = typeof req.query.to === 'string' ? req.query.to : '';
+    const studentId = typeof req.query.student_id === 'string' ? req.query.student_id : '';
+    const payments = db.studentTuitionPayments
+      .filter((item) => (!from || item.paid_at.slice(0, 10) >= from)
+        && (!to || item.paid_at.slice(0, 10) <= to)
+        && (!studentId || item.student_id === studentId))
+      .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
+    res.json({ payments });
+  });
+
+  app.post('/api/finance/tuition-payments', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const body = req.body as Record<string, unknown>;
+    const studentId = typeof body.student_id === 'string' ? body.student_id.trim() : '';
+    const student = db.students.find((item) => item.id === studentId);
+    const amount = Number(body.amount_etb);
+    const coveredMonth = typeof body.covered_month === 'string' ? body.covered_month : '';
+    const paymentMethod = body.payment_method;
+    const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+    const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
+    const validDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(paidAt)
+      && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
+      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
+    if (!student || student.status !== 'approved' || student.enrollment_type === 'trial'
+      || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
+      || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
+      || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
+      || reference.length > 120 || !validDate) {
+      res.status(400).json({ error: 'Select an approved regular student and enter a valid amount, month, payment method and date' });
+      return;
+    }
+    if (reference && (db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+      || db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase()))) {
+      res.status(409).json({ error: 'This payment reference already exists' });
+      return;
+    }
+    const paymentId = makeId('tuition');
+    const paidDate = new Date(paidAt + 'T12:00:00.000Z');
+    const year = paidDate.getUTCFullYear();
+    const prefix = `ALF-TUI-${year}-`;
+    const lastSequence = db.studentTuitionPayments.reduce((max, item) => {
+      if (!item.receipt_no?.startsWith(prefix)) return max;
+      const sequence = Number(item.receipt_no.slice(prefix.length));
+      return Number.isSafeInteger(sequence) && sequence > max ? sequence : max;
+    }, 0);
+    const payment: StudentTuitionPayment = {
+      id: paymentId,
+      student_id: student.id,
+      student_name: student.full_name,
+      student_phone: student.phone,
+      amount_etb: Math.round(amount * 100) / 100,
+      covered_month: coveredMonth,
+      payment_method: paymentMethod as StudentTuitionPayment['payment_method'],
+      reference: reference || null,
+      receipt_no: `${prefix}${String(lastSequence + 1).padStart(6, '0')}`,
+      paid_at: paidDate.toISOString(),
+      received_by: req.authUser!.id,
+      created_at: new Date().toISOString(),
+    };
+    db.studentTuitionPayments.unshift(payment);
+    db.financeTransactions.unshift({
+      id: makeId('fin'),
+      type: 'income',
+      category: 'Student tuition',
+      amount_etb: payment.amount_etb,
+      description: `Tuition payment — ${student.full_name} — ${coveredMonth}`,
+      payment_method: payment.payment_method,
+      reference: `TUITION:${payment.id}`,
+      occurred_at: payment.paid_at,
+      created_by: req.authUser!.id,
+      created_at: payment.created_at,
+    });
+    saveDb();
+    res.status(201).json({ payment });
   });
 
   app.get('/api/finance/overview', requireAuth, async (req: AuthedRequest, res) => {

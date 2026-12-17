@@ -421,6 +421,7 @@ export interface StudyExamPayment {
   phone: string;
   transaction_ref: string;
   amount: number;
+  receipt_no?: string | null;
   status: StudyPaymentStatus;
   reviewer_note: string | null;
   reviewed_by: string | null;

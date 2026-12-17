@@ -59,8 +59,18 @@ interface FinanceTransactionsPayload {
   transactions: FinanceTransaction[];
 }
 
+interface TuitionArrears {
+  student_id: string;
+  student_name: string;
+  student_phone: string;
+  unpaid_months: string[];
+  unpaid_month_count: number;
+}
+
 interface TuitionPaymentsPayload {
   payments: StudentTuitionPayment[];
+  arrears: TuitionArrears[];
+  current_month: string;
 }
 
 interface FinanceOverviewPayload {
@@ -106,6 +116,7 @@ export function PayrollPage() {
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
   const [tuitionPayments, setTuitionPayments] = useState<StudentTuitionPayment[]>([]);
+  const [tuitionArrears, setTuitionArrears] = useState<TuitionArrears[]>([]);
   const [tuitionPaymentForm, setTuitionPaymentForm] = useState({
     student_id: '',
     amount_etb: '',
@@ -189,6 +200,7 @@ export function PayrollPage() {
       setOverview(overviewRes);
       setTransactions(transactionsRes.transactions ?? []);
       setTuitionPayments(tuitionPaymentsRes.payments ?? []);
+      setTuitionArrears(tuitionPaymentsRes.arrears ?? []);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
         referral_by_role: res?.settings?.referral_by_role ?? {},
@@ -939,6 +951,31 @@ export function PayrollPage() {
                     </Button>
                   </div>
                 </form>
+              </Card>
+              <Card>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-semibold text-foreground">{t('unpaidTuitionMonths')}</h2>
+                  <span className="text-xs text-muted-foreground">{tuitionArrears.length} {t('students')}</span>
+                </div>
+                <p className="mb-3 text-xs text-muted-foreground">{t('unpaidTuitionMonthsNote')}</p>
+                {tuitionArrears.length === 0 ? <EmptyState message={t('noUnpaidTuitionMonths')} /> : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[620px] text-left text-sm">
+                      <thead><tr className="border-b border-border text-xs text-muted-foreground">
+                        <th className="px-2 py-2">{t('student')}</th>
+                        <th className="px-2 py-2">{t('unpaidMonths')}</th>
+                        <th className="px-2 py-2 text-right">{t('monthCount')}</th>
+                      </tr></thead>
+                      <tbody>{tuitionArrears.map((item) => (
+                        <tr key={item.student_id} className="border-b border-border/70 last:border-0">
+                          <td className="px-2 py-3"><div className="font-medium">{item.student_name}</div><div className="text-xs text-muted-foreground">{item.student_phone}</div></td>
+                          <td className="px-2 py-3">{item.unpaid_months.join(', ')}</td>
+                          <td className="px-2 py-3 text-right font-mono font-semibold">{item.unpaid_month_count}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
               </Card>
               <Card>
                 <div className="mb-3 flex items-center justify-between gap-2">

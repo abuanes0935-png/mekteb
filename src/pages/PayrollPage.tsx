@@ -102,6 +102,7 @@ export function PayrollPage() {
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
   const [transactionFrom, setTransactionFrom] = useState(() => `${new Date().toISOString().slice(0, 7)}-01`);
   const [transactionTo, setTransactionTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [transactionGrouping, setTransactionGrouping] = useState<'day' | 'month' | 'year'>('day');
   const [transactionForm, setTransactionForm] = useState({
     type: 'income' as 'income' | 'expense',
     category: '',
@@ -439,6 +440,13 @@ export function PayrollPage() {
   const filteredTuitionStudents = (overview?.students ?? []).filter((s) =>
     tuitionFilter === 'all' ? true : s.status === tuitionFilter
   );
+  const transactionReportRows = Object.values(transactions.reduce<Record<string, { period: string; income: number; expense: number }>>((groups, item) => {
+    const date = item.occurred_at.slice(0, 10);
+    const period = transactionGrouping === 'year' ? date.slice(0, 4) : transactionGrouping === 'month' ? date.slice(0, 7) : date;
+    if (!groups[period]) groups[period] = { period, income: 0, expense: 0 };
+    groups[period][item.type] += item.amount_etb;
+    return groups;
+  }, {})).sort((a, b) => b.period.localeCompare(a.period));
 
   return (
     <div>
@@ -589,12 +597,19 @@ export function PayrollPage() {
               </Card>
 
               <Card>
-                <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 sm:items-end">
                   <Field label={t('from')}>
                     <Input type="date" value={transactionFrom} max={transactionTo || undefined} onChange={(e) => setTransactionFrom(e.target.value)} />
                   </Field>
                   <Field label={t('to')}>
                     <Input type="date" value={transactionTo} min={transactionFrom || undefined} onChange={(e) => setTransactionTo(e.target.value)} />
+                  </Field>
+                  <Field label={t('reportGrouping')}>
+                    <Select value={transactionGrouping} onChange={(e) => setTransactionGrouping(e.target.value as typeof transactionGrouping)}>
+                      <option value="day">{t('daily')}</option>
+                      <option value="month">{t('monthly')}</option>
+                      <option value="year">{t('yearly')}</option>
+                    </Select>
                   </Field>
                   <Button type="button" variant="outline" onClick={handleExportTransactions} disabled={transactions.length === 0}>{t('exportCsv')}</Button>
                 </div>
@@ -605,6 +620,27 @@ export function PayrollPage() {
                 <StatCard label={t('totalExpenses')} value={`${transactions.filter((x) => x.type === 'expense').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Wallet} />
                 <StatCard label={t('netCashFlow')} value={`${(transactions.reduce((n, x) => n + (x.type === 'income' ? x.amount_etb : -x.amount_etb), 0)).toLocaleString()} ${t('birr')}`} icon={FileText} />
               </div>
+
+              <Card>
+                <h2 className="mb-3 font-semibold text-foreground">{t('reportSummary')}</h2>
+                {transactionReportRows.length === 0 ? <EmptyState message={t('noTransactionsYet')} /> : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[520px] text-left text-sm">
+                      <thead><tr className="border-b border-border text-xs text-muted-foreground">
+                        <th className="px-2 py-2">{t('period')}</th><th className="px-2 py-2 text-right">{t('income')}</th><th className="px-2 py-2 text-right">{t('expense')}</th><th className="px-2 py-2 text-right">{t('netCashFlow')}</th>
+                      </tr></thead>
+                      <tbody>{transactionReportRows.map((row) => (
+                        <tr key={row.period} className="border-b border-border/70 last:border-0">
+                          <td className="px-2 py-3 font-medium">{row.period}</td>
+                          <td className="px-2 py-3 text-right font-mono tabular-nums">{row.income.toLocaleString()} {t('birr')}</td>
+                          <td className="px-2 py-3 text-right font-mono tabular-nums">{row.expense.toLocaleString()} {t('birr')}</td>
+                          <td className="px-2 py-3 text-right font-mono font-semibold tabular-nums">{(row.income - row.expense).toLocaleString()} {t('birr')}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
 
               <Card>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

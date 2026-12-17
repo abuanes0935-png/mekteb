@@ -124,6 +124,7 @@ import type {
   StaffMessage,
   Student,
   StudentTuitionPayment,
+  StudentTuitionProof,
   StudentDailyAttendanceStatus,
   StudentGroup,
   StudentLoginLinkRecord,
@@ -5097,6 +5098,7 @@ async function startServer() {
     res.json({
       student: { id: student.id, full_name: student.full_name, status: student.status, enrollment_type: student.enrollment_type ?? 'regular' },
       payments,
+      payment_proofs: db.studentTuitionProofs.filter((item) => item.student_id === student.id).map(({ image_data_url, ...item }) => item),
       paid_months: Array.from(paidMonths).sort(),
       unpaid_months: unpaidMonths,
       current_month: currentMonth,
@@ -5233,6 +5235,149 @@ async function startServer() {
     });
     saveDb();
     res.status(201).json({ payment });
+  });
+
+  // Students submit private payment proof images; only finance/admin/owner can review them.
+  app.post('/api/student/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'student') {
+      res.status(403).json({ error: 'Student access only' });
+      return;
+    }
+    const db = loadDb();
+    const studentId = req.authUser!.student_id;
+    const student = studentId ? db.students.find((item) => item.id === studentId) : null;
+    if (!student || student.status !== 'approved' || student.enrollment_type === 'trial') {
+      res.status(403).json({ error: 'An approved regular student account is required' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const amount = Number(body.amount_etb);
+    const coveredMonth = typeof body.covered_month === 'string' ? body.covered_month : '';
+    const method = body.payment_method;
+    const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+    const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
+    const image = typeof body.image_data_url === 'string' ? body.image_data_url : '';
+    const validDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(paidAt)
+      && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
+      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
+    const imageMatch = image.match(/^data:image\\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000
+      || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
+      || !['telebirr', 'bank'].includes(String(method))
+      || reference.length > 120 || !validDate
+      || !imageMatch || !imageBytes || imageBytes.length < 100 || imageBytes.length > 2 * 1024 * 1024) {
+      res.status(400).json({ error: 'Enter valid payment details and upload a JPG, PNG or WebP image up to 2 MB' });
+      return;
+    }
+    if (reference && (db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+      || db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase()))) {
+      res.status(409).json({ error: 'This payment reference already exists' });
+      return;
+    }
+    const proof: StudentTuitionProof = {
+      id: makeId('tuition-proof'),
+      student_id: student.id,
+      student_name: student.full_name,
+      student_phone: student.phone,
+      amount_etb: Math.round(amount * 100) / 100,
+      covered_month: coveredMonth,
+      payment_method: method as StudentTuitionProof['payment_method'],
+      reference: reference || null,
+      paid_at: new Date(paidAt + 'T12:00:00.000Z').toISOString(),
+      image_data_url: image,
+      status: 'pending',
+      review_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      payment_id: null,
+      created_at: new Date().toISOString(),
+    };
+    db.studentTuitionProofs.unshift(proof);
+    saveDb();
+    res.status(201).json({ proof: { ...proof, image_data_url: undefined } });
+  });
+
+  app.get('/api/finance/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {
+    if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const proofs = db.studentTuitionProofs
+      .slice()
+      .sort((a, b) => (a.status === 'pending' ? -1 : 1) - (b.status === 'pending' ? -1 : 1) || b.created_at.localeCompare(a.created_at));
+    res.json({ proofs });
+  });
+
+  app.post('/api/finance/tuition-proofs/:id/review', requireAuth, (req: AuthedRequest, res) => {
+    if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const proof = db.studentTuitionProofs.find((item) => item.id === req.params.id);
+    const body = req.body as Record<string, unknown>;
+    const decision = body.decision;
+    const note = typeof body.note === 'string' ? body.note.trim() : '';
+    if (!proof) {
+      res.status(404).json({ error: 'Payment proof not found' });
+      return;
+    }
+    if (proof.status !== 'pending') {
+      res.status(409).json({ error: 'This payment proof has already been reviewed' });
+      return;
+    }
+    if (!['approve', 'reject'].includes(String(decision)) || note.length > 400) {
+      res.status(400).json({ error: 'Choose approve or reject and keep the note under 400 characters' });
+      return;
+    }
+    const now = new Date().toISOString();
+    proof.status = decision === 'approve' ? 'approved' : 'rejected';
+    proof.review_note = note || null;
+    proof.reviewed_by = req.authUser!.id;
+    proof.reviewed_at = now;
+    if (decision === 'approve') {
+      const paidYear = new Date(proof.paid_at).getUTCFullYear();
+      const prefix = `ALF-TUI-${paidYear}-`;
+      const lastSequence = db.studentTuitionPayments.reduce((max, item) => {
+        if (!item.receipt_no?.startsWith(prefix)) return max;
+        const sequence = Number(item.receipt_no.slice(prefix.length));
+        return Number.isSafeInteger(sequence) && sequence > max ? sequence : max;
+      }, 0);
+      const paymentId = makeId('tuition');
+      const payment: StudentTuitionPayment = {
+        id: paymentId,
+        student_id: proof.student_id,
+        student_name: proof.student_name,
+        student_phone: proof.student_phone,
+        amount_etb: proof.amount_etb,
+        covered_month: proof.covered_month,
+        payment_method: proof.payment_method,
+        reference: proof.reference,
+        receipt_no: `${prefix}${String(lastSequence + 1).padStart(6, '0')}`,
+        paid_at: proof.paid_at,
+        received_by: req.authUser!.id,
+        created_at: now,
+      };
+      db.studentTuitionPayments.unshift(payment);
+      db.financeTransactions.unshift({
+        id: makeId('fin'),
+        type: 'income',
+        category: 'Student tuition',
+        amount_etb: payment.amount_etb,
+        description: `Tuition payment — ${payment.student_name} — ${payment.covered_month}`,
+        payment_method: payment.payment_method,
+        reference: `TUITION:${payment.id}`,
+        occurred_at: payment.paid_at,
+        created_by: req.authUser!.id,
+        created_at: now,
+      });
+      proof.payment_id = paymentId;
+    }
+    saveDb();
+    res.json({ proof: { ...proof, image_data_url: undefined }, payment: proof.payment_id ? db.studentTuitionPayments.find((item) => item.id === proof.payment_id) : null });
   });
 
   app.get('/api/finance/overview', requireAuth, async (req: AuthedRequest, res) => {

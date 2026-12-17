@@ -233,6 +233,7 @@ export function DashboardPage() {
                 </div>
               </div>
             )}
+            {tuitionSummary.student.status === 'approved' && tuitionSummary.student.enrollment_type !== 'trial' && (
             <div className="rounded-xl border border-border p-4">
               <h3 className="mb-3 font-semibold text-foreground">{lang === 'en' ? 'Submit payment receipt' : 'የክፍያ ደረሰኝ ላክ'}</h3>
               <p className="mb-3 text-xs text-muted-foreground">{lang === 'en' ? 'Upload your Telebirr or bank receipt. Finance will verify it before it is added to your payment history.' : 'የቴሌብር ወይም የባንክ ደረሰኝዎን ይጫኑ። ወደ ክፍያ ታሪክ ከመግባቱ በፊት ፋይናንስ ያረጋግጠዋል።'}</p>
@@ -247,6 +248,7 @@ export function DashboardPage() {
               </form>
               {(tuitionSummary.payment_proofs ?? []).length > 0 && <div className="mt-4 space-y-2"><h4 className="text-sm font-semibold">{lang === 'en' ? 'Submitted receipts' : 'የተላኩ ደረሰኞች'}</h4>{tuitionSummary.payment_proofs!.map((proof) => <div key={proof.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 p-3 text-xs"><span>{proof.covered_month} · {proof.amount_etb.toLocaleString()} {t('birr')} · {proof.payment_method}</span><span className={proof.status === 'approved' ? 'font-semibold text-emerald-600' : proof.status === 'rejected' ? 'font-semibold text-red-600' : 'font-semibold text-amber-600'}>{proof.status === 'approved' ? (lang === 'en' ? 'Approved' : 'ተፈቅዷል') : proof.status === 'rejected' ? (lang === 'en' ? 'Rejected' : 'ተከልክሏል') : (lang === 'en' ? 'Pending review' : 'በማረጋገጥ ላይ')}</span>{proof.review_note && <p className="w-full text-muted-foreground">{proof.review_note}</p>}</div>)}</div>}
             </div>
+            )}
             <div>
               <h3 className="mb-2 text-sm font-semibold text-foreground">{lang === 'en' ? 'Payment history' : 'የክፍያ ታሪክ'}</h3>
               {tuitionSummary.payments.length === 0 ? (

@@ -223,6 +223,21 @@ export interface ActivityLog {
   created_at: string;
 }
 
+export interface StudentTuitionPayment {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_phone: string;
+  amount_etb: number;
+  covered_month: string; // YYYY-MM
+  payment_method: 'cash' | 'telebirr' | 'bank' | 'other';
+  reference: string | null;
+  receipt_no: string;
+  paid_at: string;
+  received_by: string;
+  created_at: string;
+}
+
 export interface FinanceTransaction {
   id: string;
   type: 'income' | 'expense';

@@ -6225,10 +6225,21 @@ async function startServer() {
       res.status(400).json({ error: 'Reviewer note must be 400 characters or fewer' });
       return;
     }
+    const reviewedAt = new Date();
+    if (status === 'approved' && !payment.receipt_no) {
+      const receiptYear = reviewedAt.getFullYear();
+      const receiptPrefix = `ALF-EXAM-${receiptYear}-`;
+      const lastSequence = db.studyExamPayments.reduce((max, item) => {
+        if (!item.receipt_no?.startsWith(receiptPrefix)) return max;
+        const sequence = Number(item.receipt_no.slice(receiptPrefix.length));
+        return Number.isSafeInteger(sequence) && sequence > max ? sequence : max;
+      }, 0);
+      payment.receipt_no = `${receiptPrefix}${String(lastSequence + 1).padStart(6, '0')}`;
+    }
     payment.status = status;
     payment.reviewer_note = reviewer_note?.trim() || null;
     payment.reviewed_by = req.authUser!.id;
-    payment.reviewed_at = new Date().toISOString();
+    payment.reviewed_at = reviewedAt.toISOString();
     pushNotification(db, {
       user_id: payment.user_id,
       title_en: `Your Safinat exam payment (${payment.transaction_ref}) was ${status}`,

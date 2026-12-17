@@ -546,6 +546,20 @@ export function UsersPage() {
             </Field>
           )}
 
+          {form.roles.includes('student') && (
+            <Field label={editing ? 'New 6-digit Student PIN (leave blank to keep current)' : '6-digit Student PIN'}>
+              <Input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                required={!editing}
+                value={form.student_pin}
+                onChange={(e) => setForm({ ...form, student_pin: e.target.value.replace(/\\D/g, '').slice(0, 6) })}
+                placeholder="••••••"
+              />
+            </Field>
+          )}
+
           {editing && (
             <label className="flex items-center gap-2 text-sm">
               <input

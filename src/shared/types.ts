@@ -223,6 +223,27 @@ export interface ActivityLog {
   created_at: string;
 }
 
+export type StudentTuitionProofStatus = 'pending' | 'approved' | 'rejected';
+
+export interface StudentTuitionProof {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_phone: string;
+  amount_etb: number;
+  covered_month: string;
+  payment_method: 'telebirr' | 'bank';
+  reference: string | null;
+  paid_at: string;
+  image_data_url: string;
+  status: StudentTuitionProofStatus;
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  payment_id: string | null;
+  created_at: string;
+}
+
 export interface StudentTuitionPayment {
   id: string;
   student_id: string;

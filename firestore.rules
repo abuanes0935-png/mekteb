@@ -511,6 +511,7 @@ service cloud.firestore {
         && isValidId(attendanceId)
         && isValidStaffAttendance(incoming())
         && incoming().ownerUid == request.auth.uid
+        && (isAdmin() || incoming().status in ['present', 'late', 'remote', 'excused'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 

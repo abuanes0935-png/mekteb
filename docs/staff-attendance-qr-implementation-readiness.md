@@ -23,8 +23,8 @@
 
 ## Latest automated verification
 
-- GitHub Actions run [50351762895](https://github.com/abuanes0935-png/mekteb/actions/runs/50351762895) completed successfully on commit `7ad73637c121c609ce7fb8a57ce356b53ce98f9d`.
-- Both `verify` and `postgres-migration-smoke` passed, including QR router/service/flow tests, SQL account/session unit tests, account-preflight tests, atomic tuition proof service tests, real PostgreSQL tuition and account/session integration tests, TypeScript check, production build, and disposable migrations `0001`, `0004`, `0005`, `0007`, `0008`, and `0009`.
+- GitHub Actions run [50352764541](https://github.com/abuanes0935-png/mekteb/actions/runs/50352764541) completed successfully on commit `908c474638b6a3f2e9493bf01425333bb540ed2a`.
+- Both `verify` and `postgres-migration-smoke` passed, including QR router/service/flow tests, SQL account/session unit and integration tests, account-preflight and guarded backfill tests, atomic tuition proof service tests, real PostgreSQL tuition integration tests, TypeScript check, production build, and disposable migrations `0001`, `0004`, `0005`, `0007`, `0008`, and `0009`.
 - The QR router memory-bound rate limiter test passed as part of the verification run.
 - This validates the tested branch commit only. It does not establish a live/staging database connection, production migration, production route mount, or live-site behavior.
 

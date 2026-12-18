@@ -71,6 +71,17 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   const resolvedFirst = await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret));
   assert.equal(resolvedFirst?.user.id, userId);
   assert.equal(resolvedFirst?.role, 'ustaz');
+  const changedPasswordHash = 'scrypt:' + 'e'.repeat(32) + ':' + 'f'.repeat(128);
+  await withSqlTransaction((client) => client.query(
+    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    [userId, changedPasswordHash]
+  ));
+  assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)), null);
+  await withSqlTransaction((client) => client.query(
+    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    [userId, passwordHash]
+  ));
+  assert.equal((await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)))?.role, 'ustaz');
   assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken + 'x', secret)), null);
 
   await withSqlTransaction((client) => replaceSqlAppAccountRoles(client, userId, ['student']));

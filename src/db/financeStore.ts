@@ -1,6 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import type {
   Course,
+  FinanceTransaction,
   PayrollAdjustment,
   PayrollRun,
   PayrollRunLine,
@@ -13,6 +14,7 @@ import type {
 import { db } from './index.ts';
 import {
   financeAdjustments,
+  financeTransactions,
   financeExamPayments,
   financePayrollRuns,
   financeSalaries,
@@ -249,6 +251,61 @@ export async function upsertSqlExamPayment(payment: StudyExamPayment): Promise<v
       });
   } catch (error) {
     sanitizeDbError('upsertSqlExamPayment', error);
+  }
+}
+
+export async function upsertSqlFinanceTransaction(transaction: FinanceTransaction): Promise<void> {
+  try {
+    await db
+      .insert(financeTransactions)
+      .values({
+        externalId: transaction.id,
+        type: transaction.type,
+        category: transaction.category,
+        amountEtb: (Math.round(transaction.amount_etb * 100) / 100).toFixed(2),
+        description: transaction.description,
+        paymentMethod: transaction.payment_method,
+        reference: transaction.reference ?? null,
+        occurredAt: transaction.occurred_at,
+        createdBy: transaction.created_by,
+        createdAt: transaction.created_at,
+      })
+      .onConflictDoUpdate({
+        target: financeTransactions.externalId,
+        set: {
+          type: transaction.type,
+          category: transaction.category,
+          amountEtb: (Math.round(transaction.amount_etb * 100) / 100).toFixed(2),
+          description: transaction.description,
+          paymentMethod: transaction.payment_method,
+          reference: transaction.reference ?? null,
+          occurredAt: transaction.occurred_at,
+          createdBy: transaction.created_by,
+        },
+      });
+  } catch (error) {
+    sanitizeDbError('upsertSqlFinanceTransaction', error);
+  }
+}
+
+export async function readSqlFinanceTransactions(): Promise<FinanceTransaction[]> {
+  try {
+    const rows = await db.select().from(financeTransactions).orderBy(desc(financeTransactions.occurredAt));
+    return rows.map((row) => ({
+      id: row.externalId,
+      type: row.type === 'expense' ? 'expense' : 'income',
+      category: row.category,
+      amount_etb: Number(row.amountEtb),
+      description: row.description,
+      payment_method: row.paymentMethod === 'telebirr' || row.paymentMethod === 'bank'
+        || row.paymentMethod === 'other' ? row.paymentMethod : 'cash',
+      reference: row.reference,
+      occurred_at: row.occurredAt,
+      created_by: row.createdBy,
+      created_at: row.createdAt,
+    }));
+  } catch (error) {
+    sanitizeDbError('readSqlFinanceTransactions', error);
   }
 }
 

@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg';
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 
 function requireId(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 256) {
+  if (typeof value !== 'string' || !value.trim() || value.trim() !== value || value.length > 256) {
     throw new Error(`${field} must be a non-empty string of at most 256 characters.`);
   }
   return value;

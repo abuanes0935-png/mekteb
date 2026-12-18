@@ -5707,7 +5707,7 @@ async function startServer() {
     const proof = db.studentTuitionProofs.find((item) => item.id === req.params.id);
     // Use the same not-found response for unknown, non-pending and unauthorized
     // requests so this endpoint does not disclose proof existence to other roles.
-    if (!canReadTuitionProofImage(req.activeRole, proof?.status)) {
+    if (!proof || !canReadTuitionProofImage(req.activeRole, proof.status)) {
       res.status(404).json({ error: 'Payment proof image not found' });
       return;
     }

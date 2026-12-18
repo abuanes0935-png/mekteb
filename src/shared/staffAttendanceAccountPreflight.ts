@@ -113,6 +113,12 @@ export function inspectStaffAttendanceAccountSnapshot(
     eligibleStaff,
     issues,
     safeToIssueQr: issues.invalidIds === 0 && issues.duplicateIds === 0,
-    safeToMigrateAccounts: Object.values(issues).every((count) => count === 0),
+    safeToMigrateAccounts:
+      issues.invalidIds === 0 &&
+      issues.duplicateIds === 0 &&
+      issues.invalidEmails === 0 &&
+      issues.duplicateEmails === 0 &&
+      issues.missingPasswordHashes === 0 &&
+      issues.invalidRoleSets === 0,
   };
 }

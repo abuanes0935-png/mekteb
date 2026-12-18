@@ -3770,6 +3770,9 @@ async function startServer() {
       list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id || s.source === 'website');
     } else if (role === 'media_officer' || role === 'qa') {
       list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id);
+    } else if (role === 'student') {
+      // A student account may only retrieve its own linked student record.
+      list = list.filter((s) => s.id === user.student_id);
     }
     res.json({ students: list });
   });

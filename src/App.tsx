@@ -27,6 +27,7 @@ const EmbedFeedPage = React.lazy(() => import('./pages/EmbedPages.tsx').then((m)
 const EmbedLivePage = React.lazy(() => import('./pages/EmbedPages.tsx').then((m) => ({ default: m.EmbedLivePage })));
 const EmbedRegisterPage = React.lazy(() => import('./pages/EmbedPages.tsx').then((m) => ({ default: m.EmbedRegisterPage })));
 const ExamsPage = React.lazy(() => import('./pages/ExamsPage.tsx').then((m) => ({ default: m.ExamsPage })));
+const FinanceReconciliationPage = React.lazy(() => import('./pages/FinanceReconciliationPage.tsx').then((m) => ({ default: m.FinanceReconciliationPage })));
 const FollowupsPage = React.lazy(() => import('./pages/FollowupsPage.tsx').then((m) => ({ default: m.FollowupsPage })));
 const GroupsPage = React.lazy(() => import('./pages/GroupsPage.tsx').then((m) => ({ default: m.GroupsPage })));
 const LeavePage = React.lazy(() => import('./pages/LeavePage.tsx').then((m) => ({ default: m.LeavePage })));
@@ -159,6 +160,14 @@ export default function App() {
                       element={
                         <Guard tab="payroll">
                           <PayrollPage />
+                        </Guard>
+                      }
+                    />
+                    <Route
+                      path="finance-reconciliation"
+                      element={
+                        <Guard tab="financeReconciliation">
+                          <FinanceReconciliationPage />
                         </Guard>
                       }
                     />

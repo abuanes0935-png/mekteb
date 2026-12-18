@@ -5231,6 +5231,11 @@ async function startServer() {
       res.status(400).json({ error: 'Select an approved regular student and enter a valid amount, month, payment method and date' });
       return;
     }
+    if (db.studentTuitionPayments.some((item) => item.student_id === student.id && item.covered_month === coveredMonth)
+      || db.studentTuitionProofs.some((item) => item.student_id === student.id && item.covered_month === coveredMonth && item.status === 'pending')) {
+      res.status(409).json({ error: 'A tuition payment or pending proof already exists for this student and month' });
+      return;
+    }
     if (reference && (db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
       || db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
       || db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase()))) {

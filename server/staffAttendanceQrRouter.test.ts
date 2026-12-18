@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import express, { type RequestHandler } from 'express';
 import http from 'node:http';
 import test from 'node:test';
-import { createStaffAttendanceQrRouter } from './staffAttendanceQrRouter.ts';
+import { createIpRateLimiter, createStaffAttendanceQrRouter } from './staffAttendanceQrRouter.ts';
 
 async function withServer(
   router: express.Router,
@@ -149,4 +149,14 @@ test('scan endpoints apply an IP-based per-process attempt limit', async () => {
     }
   });
   assert.equal(scanCalls, 2);
+});
+
+test('bounds rate limiter memory when source addresses rotate', () => {
+  const allow = createIpRateLimiter(2, 2);
+  const request = (ip: string) => ({ ip, socket: { remoteAddress: ip } }) as unknown as import('express').Request;
+  assert.equal(allow(request('192.0.2.1')), true);
+  assert.equal(allow(request('192.0.2.2')), true);
+  assert.equal(allow(request('192.0.2.3')), false);
+  assert.equal(allow(request('192.0.2.1')), true);
+  assert.equal(allow(request('192.0.2.1')), false);
 });

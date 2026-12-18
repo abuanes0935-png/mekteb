@@ -332,6 +332,12 @@ function revokeUserLinksAndSessions(
     }
   }
   if (opts.userId) {
+    // Stateless signed sessions can be reconstructed after their DB entry is deleted.
+    // Advance the account-wide cutoff whenever every role is being revoked.
+    if (opts.allRoles) {
+      const account = db.accounts.find((a) => a.id === opts.userId);
+      if (account) account.sessions_revoked_before = Date.now();
+    }
     for (const [tok, sess] of Object.entries(db.sessions)) {
       if (sess.userId === opts.userId && (opts.allRoles || sess.role === 'student')) {
         delete db.sessions[tok];

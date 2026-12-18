@@ -71,6 +71,8 @@ import {
 import {
   deleteSqlTuitionRecord,
   readSqlFinanceLedger,
+  readSqlFinanceTransactions,
+  upsertSqlFinanceTransaction,
   resolveStudentTuitionEtb,
   syncFinanceSnapshotToSql,
   upsertSqlAdjustment,
@@ -5004,6 +5006,7 @@ async function startServer() {
         students: db.students,
         examPayments: db.studyExamPayments,
         courses: db.courses,
+        transactions: db.financeTransactions,
       }).catch((err) => console.error('[cloudsql:finance:payroll-sync]', err));
 
       res.json({
@@ -5028,25 +5031,40 @@ async function startServer() {
     });
   });
 
-  app.get('/api/finance/transactions', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/finance/transactions', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     if (!['finance', 'admin', 'owner'].includes(role)) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
     const db = loadDb();
-    const from = typeof req.query.from === 'string' ? req.query.from : '';
-    const to = typeof req.query.to === 'string' ? req.query.to : '';
-    const type = req.query.type === 'income' || req.query.type === 'expense' ? req.query.type : '';
-    const rows = db.financeTransactions
-      .filter((item) => (!from || item.occurred_at.slice(0, 10) >= from)
-        && (!to || item.occurred_at.slice(0, 10) <= to)
-        && (!type || item.type === type))
-      .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-    res.json({ transactions: rows });
+    try {
+      // Idempotently backfill the existing JSON ledger before reading the SQL ledger.
+      await syncFinanceSnapshotToSql({
+        salaries: db.salaries,
+        adjustments: db.payrollAdjustments,
+        runs: db.payrollRuns,
+        settings: db.payrollSettings,
+        students: db.students,
+        examPayments: db.studyExamPayments,
+        courses: db.courses,
+        transactions: db.financeTransactions,
+      });
+      const from = typeof req.query.from === 'string' ? req.query.from : '';
+      const to = typeof req.query.to === 'string' ? req.query.to : '';
+      const type = req.query.type === 'income' || req.query.type === 'expense' ? req.query.type : '';
+      const rows = (await readSqlFinanceTransactions())
+        .filter((item) => (!from || item.occurred_at.slice(0, 10) >= from)
+          && (!to || item.occurred_at.slice(0, 10) <= to)
+          && (!type || item.type === type));
+      res.json({ transactions: rows });
+    } catch (error) {
+      console.error('[cloudsql:finance:transactions-read]', error);
+      res.status(503).json({ error: 'Finance database is temporarily unavailable. No ledger data was changed.' });
+    }
   });
 
-  app.post('/api/finance/transactions', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/finance/transactions', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     if (!['finance', 'admin', 'owner'].includes(role)) {
       res.status(403).json({ error: 'Forbidden' });
@@ -5092,6 +5110,13 @@ async function startServer() {
     };
     db.financeTransactions.unshift(transaction);
     saveDb();
+    try {
+      await upsertSqlFinanceTransaction(transaction);
+    } catch (error) {
+      console.error('[cloudsql:finance:transaction-write]', error);
+      res.status(503).json({ error: 'Transaction was saved locally, but database synchronization failed. Please contact an administrator before retrying.' });
+      return;
+    }
     res.status(201).json({ transaction });
   });
 
@@ -5457,6 +5482,7 @@ async function startServer() {
         students: db.students,
         examPayments: db.studyExamPayments,
         courses: db.courses,
+        transactions: db.financeTransactions,
       });
     } catch (err) {
       console.error('[cloudsql:finance:overview-sync]', err);

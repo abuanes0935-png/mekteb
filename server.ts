@@ -84,6 +84,7 @@ import {
   upsertSqlTuitionRecord,
 } from './src/db/financeStore.ts';
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
+import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -11350,28 +11351,15 @@ async function startServer() {
     const nowIso = new Date().toISOString();
     const cleanNote = note?.trim().slice(0, 400);
 
-    let record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
-    if (!record) {
-      record = {
-        id: makeId('att'),
-        user_id: user.id,
-        user_name: user.full_name || user.email,
-        role,
-        date: timeInfo.date,
-        status: 'present',
-        check_in_time: timeInfo.time,
-        check_out_time: timeInfo.time,
-        note: cleanNote ?? '',
-        marked_by: user.id,
-        created_at: nowIso,
-        updated_at: nowIso,
-      };
-      db.staffAttendance.unshift(record);
-    } else {
-      record.check_out_time = timeInfo.time;
-      if (cleanNote) record.note = cleanNote;
-      record.updated_at = nowIso;
+    const record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
+    if (!canCheckOutStaffAttendance(record)) {
+      res.status(409).json({ error: 'A valid check-in is required before checking out, and only one check-out is allowed per day' });
+      return;
     }
+
+    record.check_out_time = timeInfo.time;
+    if (cleanNote) record.note = cleanNote;
+    record.updated_at = nowIso;
 
     saveDb();
     res.json({ record });

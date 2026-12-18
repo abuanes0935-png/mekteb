@@ -249,10 +249,10 @@ export function PayrollPage() {
   function handleExportTransactions() {
     const header = ['Date', 'Type', 'Category', 'Description', 'Payment method', 'Reference', 'Amount ETB'];
     // Prevent spreadsheet formula injection from user-controlled text fields.
-    const safeCsvText = (value: string) => /^[\u0000-\u0020]*(?:=|\+|-|@)/.test(value) ? `'${value}` : value;
+    const safeCsvText = (value: string) => /^[\\u0000-\\u0020]*(?:=|\\+|-|@)/.test(value) ? `'${value}` : value;
     const rows = transactions.map((item) => [
-    const safeCsvText = (value: string) => /^[\u0000-\u0020]*(?:=|\+|-|@)/.test(value) ? `'${value}` : value;
-    const safeCsvText = (value: string) => /^[\u0000-\u0020]*(?:=|\+|-|@)/.test(value) ? `'${value}` : value;
+      item.occurred_at.slice(0, 10), item.type, safeCsvText(item.category), safeCsvText(item.description),
+      safeCsvText(item.payment_method), safeCsvText(item.reference ?? ''), item.amount_etb.toFixed(2),
     ]);
     const csv = [header, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });

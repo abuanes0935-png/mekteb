@@ -13,13 +13,18 @@
 - `src/shared/staffAttendanceDate.ts` derives the attendance calendar date from `Africa/Addis_Ababa`, independent of the browser or server default timezone.
 - Draft migration `drizzle/0007_staff_attendance_qr.sql` provides one active credential row per staff account, revocation timestamp, and one attendance record per staff member per local date.
 - Draft migration `drizzle/0008_app_accounts_and_sessions.sql` adds SQL account identity, normalized unique email, hashed password storage, normalized role rows, and stateful session revocation rows keyed by a SHA-256 hash of the signed token identifier (not the bearer token).
-- `src/db/staffAttendanceQrCredential.ts` provides transaction-scoped SQL primitives to issue/rotate a hash-only credential, revoke an active credential idempotently, and resolve only active credentials. Unit tests use a fake `PoolClient`; they do not prove a live database connection.
+- `src/db/staffAttendanceQrCredential.ts` provides transaction-scoped SQL primitives to issue/rotate a hash-only credential, revoke an active credential idempotently, look up a credential, and revalidate/share-lock it. Scan flow uses account-first then credential lock order to avoid deadlocks with deactivation/reissue.
+- `src/db/appAccount.ts` provides transaction-scoped account row locking, staff eligibility checks, role replacement with removed-role session revocation, account deactivation, and soft deletion that revokes sessions and QR credentials while preserving attendance history.
+- `src/db/appSession.ts` hashes the signed token `jti`, creates SQL sessions only for active assigned roles, resolves sessions using account-first shared locks and current role/revocation checks, and supports idempotent session revocation.
+- `src/db/staffAttendanceQrService.ts` enforces active owner/admin management and active staff eligibility for QR issue/reissue/revoke, using deterministic account lock ordering.
+- `src/db/staffAttendanceQrFlow.ts` resolves a QR token hash, locks/rechecks the account, revalidates the credential under a shared lock, then records one check-in per staff/local date or one valid check-out. Invalid credentials and ineligible accounts return the same generic result.
+- `scripts/preflight-account-snapshot.ts` exposes a local read-only command: `npm run preflight:accounts -- /path/to/db.json`. It prints counts only, never account names/emails/passwords/PINs/session values.
 - Disposable PostgreSQL migration smoke tests cover the draft schema constraints.
 
 ## Latest automated verification
 
-- GitHub Actions run [50341115353](https://github.com/abuanes0935-png/mekteb/actions/runs/50341115353) completed successfully.
-- Both `verify` and `postgres-migration-smoke` passed, including account-preflight tests, TypeScript check, production build, the draft account/session migration, and its disposable PostgreSQL integrity smoke tests.
+- GitHub Actions run [50343803012](https://github.com/abuanes0935-png/mekteb/actions/runs/50343803012) completed successfully.
+- Both `verify` and `postgres-migration-smoke` passed, including QR service/flow tests, SQL session/account tests, account-preflight tests, TypeScript check, production build, migrations `0008`/`0009`, and disposable PostgreSQL integrity/lock smoke tests.
 - The run included QR credential, identity, roster, permission, timezone, finance regression, TypeScript, production build, and disposable PostgreSQL migration checks.
 - This validates the commit tested by that run. It does not establish a live/staging database connection, production migration, or runtime API behavior.
 

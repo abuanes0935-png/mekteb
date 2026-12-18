@@ -9,6 +9,7 @@ import {
   revokeAllSqlAccountSessions,
   revokeSqlAccountSession,
   updateSqlAccountAccess,
+  updateSqlAccountPassword,
 } from './accountSession.ts';
 
 class FakeClient {
@@ -128,6 +129,19 @@ test('revokes all account sessions after locking the account row', async () => {
   fake.responses.push({ rows: [{ id: 'account-1' }], rowCount: 1 });
   assert.equal(await revokeAllSqlAccountSessions(asClient(fake), 'account-1', now), true);
   assert.match(fake.calls[0].sql, /FOR UPDATE/);
+  assert.match(fake.calls[1].sql, /sessions_revoked_before/);
+  assert.match(fake.calls[2].sql, /UPDATE app_sessions/);
+});
+
+test('password rotation locks the account and revokes every session', async () => {
+  const fake = new FakeClient();
+  fake.responses.push({ rows: [{ id: 'account-1' }], rowCount: 1 });
+  const ok = await updateSqlAccountPassword(asClient(fake), {
+    accountId: 'account-1', passwordHash: 'scrypt:new-salt:new-hash', now,
+  });
+  assert.equal(ok, true);
+  assert.match(fake.calls[0].sql, /FOR UPDATE/);
+  assert.match(fake.calls[1].sql, /password_hash =/);
   assert.match(fake.calls[1].sql, /sessions_revoked_before/);
   assert.match(fake.calls[2].sql, /UPDATE app_sessions/);
 });

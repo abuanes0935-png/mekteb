@@ -6476,8 +6476,8 @@ async function startServer() {
   });
 
   app.put('/api/study/settings', requireAuth, (req: AuthedRequest, res) => {
-    if (!perms.manageStudyPayments(req.activeRole!)) {
-      res.status(403).json({ error: 'Forbidden' });
+    if (!['admin', 'owner'].includes(req.activeRole!)) {
+      res.status(403).json({ error: 'Only Admin or Owner can change exam fee settings' });
       return;
     }
     const db = loadDb();

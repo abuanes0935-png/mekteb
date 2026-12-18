@@ -58,10 +58,7 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   assert.equal(first?.userId, userId);
   assert.equal(first?.activeRole, 'ustaz');
 
-  await withSqlTransaction((client) => replaceSqlAppAccountRoles(client, {
-    userId,
-    roles: ['student'],
-  }));
+  await withSqlTransaction((client) => replaceSqlAppAccountRoles(client, userId, ['student']));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, firstTokenHash)), null);
 
   await withSqlTransaction((client) => createSqlAppSession(client, {

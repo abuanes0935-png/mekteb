@@ -36,7 +36,8 @@
     "test:staff-attendance-qr-roster": "tsx --test src/shared/staffAttendanceQrRoster.test.ts",
     "test:staff-attendance-account-preflight": "tsx --test src/shared/staffAttendanceAccountPreflight.test.ts",
     "test:app-account-db": "tsx --test src/db/appAccount.test.ts",
-    "preflight:accounts": "tsx scripts/preflight-account-snapshot.ts"
+    "preflight:accounts": "tsx scripts/preflight-account-snapshot.ts",
+    "test:app-session-db": "tsx --test src/db/appSession.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

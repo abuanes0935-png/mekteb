@@ -51,3 +51,14 @@ Not implemented:
 - Production database migration, live database verification, or deployment.
 
 No production database was changed and no migration was applied as part of this audit.
+
+
+## Subsequent SQL groundwork
+
+- Draft migrations `0008_app_accounts_and_sessions.sql` and `0009_staff_attendance_account_foreign_keys.sql` now define SQL account/role/session tables, soft deletion, and referential integrity between staff attendance and accounts.
+- A local read-only preflight command (`npm run preflight:accounts -- /path/to/db.json`) reports counts only and does not write or expose account data.
+- Transaction-scoped account/session repositories, owner/admin QR management services, and credential-bound QR check-in/check-out primitives have been added and are covered by CI.
+- QR scans follow a deliberate lock order: resolve token hash without locking, lock the account row, then revalidate/share-lock the QR credential. Account changes use account-first locking before session/QR revocation. Session resolution likewise locks account before session. This avoids reverse-order deadlocks.
+- GitHub Actions run 50343803012 passed both `verify` and disposable PostgreSQL migration smoke jobs.
+
+Still not implemented: real-snapshot backfill/reconciliation, SQL account/session route cutover, QR HTTP endpoints, rate-limited scan API, employee QR management UI, live database verification, production migration, or deployment.

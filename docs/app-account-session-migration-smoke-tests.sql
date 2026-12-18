@@ -21,7 +21,7 @@ VALUES ('qr-account-smoke-1', 'ustaz');
 SET CONSTRAINTS app_accounts_require_role, app_account_roles_require_role IMMEDIATE;
 SET CONSTRAINTS app_accounts_require_role, app_account_roles_require_role DEFERRED;
 
-DO $
+DO $$
 BEGIN
   BEGIN
     INSERT INTO app_accounts (
@@ -38,7 +38,7 @@ BEGIN
   EXCEPTION WHEN check_violation THEN
     SET CONSTRAINTS app_accounts_require_role DEFERRED;
   END;
-END $;
+END $$;
 
 DO $$
 DECLARE

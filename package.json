@@ -20,7 +20,8 @@
     "test:tuition-proof-review": "tsx --test src/db/tuitionPaymentProofReview.test.ts",
     "test:tuition-payment-audit": "tsx --test src/db/tuitionPaymentAudit.test.ts",
     "test:finance-idempotency": "tsx --test src/db/financeIdempotency.test.ts",
-    "test:tuition-proof-image": "tsx --test src/shared/tuitionProofImage.test.ts"
+    "test:tuition-proof-image": "tsx --test src/shared/tuitionProofImage.test.ts",
+    "test:tuition-proof-image-route": "tsx --test src/shared/tuitionProofImageHandler.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

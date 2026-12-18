@@ -76,8 +76,8 @@ test('resolves and locks a session only while account, role, and expiry remain v
       assert.match(sql, /FOR SHARE/);
       return { rows: [{ id: 'staff-1', is_active: true, deleted_at: null, sessions_revoked_before: null }] };
     }
-    assert.match(sql, /s\\.revoked_at IS NULL/);
-    assert.match(sql, /s\\.expires_at > NOW\\(\\)/);
+    assert.match(sql, /s\.revoked_at IS NULL/);
+    assert.match(sql, /s\.expires_at > NOW\(\)/);
     assert.match(sql, /FOR SHARE OF s/);
     return { rows: [{ user_id: 'staff-1', active_role: 'ustaz', issued_at: now, expires_at: later }] };
   });

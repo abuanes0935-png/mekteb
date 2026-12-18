@@ -18,6 +18,28 @@ INSERT INTO app_accounts (
 INSERT INTO app_account_roles (user_id, role)
 VALUES ('qr-account-smoke-1', 'ustaz');
 
+SET CONSTRAINTS app_accounts_require_role, app_account_roles_require_role IMMEDIATE;
+SET CONSTRAINTS app_accounts_require_role, app_account_roles_require_role DEFERRED;
+
+DO $
+BEGIN
+  BEGIN
+    INSERT INTO app_accounts (
+      id, email_normalized, password_hash, full_name, created_at
+    ) VALUES (
+      'qr-account-smoke-roleless',
+      'roleless@example.test',
+      'scrypt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      'Roleless Account',
+      NOW()
+    );
+    SET CONSTRAINTS app_accounts_require_role IMMEDIATE;
+    RAISE EXCEPTION 'account without roles unexpectedly accepted';
+  EXCEPTION WHEN check_violation THEN
+    SET CONSTRAINTS app_accounts_require_role DEFERRED;
+  END;
+END $;
+
 DO $$
 DECLARE
   locked_account_id TEXT;

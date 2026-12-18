@@ -99,7 +99,8 @@ import {
   submissionTarget,
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
-import { canReadTuitionProofImage, decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
+import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
+import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -5703,32 +5704,11 @@ async function startServer() {
   });
 
   app.get('/api/finance/tuition-proofs/:id/image', requireAuth, (req: AuthedRequest, res) => {
-    const db = loadDb();
-    const proof = db.studentTuitionProofs.find((item) => item.id === req.params.id);
-    // Use the same not-found response for unknown, non-pending and unauthorized
-    // requests so this endpoint does not disclose proof existence to other roles.
-    if (!proof || !canReadTuitionProofImage(req.activeRole, proof.status)) {
-      res.status(404).json({ error: 'Payment proof image not found' });
-      return;
-    }
-    const image = decodeTuitionProofImageDataUrl(proof.image_data_url);
-    if (!image) {
-      res.status(404).json({ error: 'Payment proof image not found' });
-      return;
-    }
-    res.set({
-      'Content-Type': image.contentType,
-      'Content-Length': String(image.bytes.length),
-      'Cache-Control': 'private, no-store, max-age=0',
-      'Pragma': 'no-cache',
-      'Expires': '0',
-      'Vary': 'Origin, Authorization',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; sandbox",
-      'Referrer-Policy': 'no-referrer',
-      'Content-Disposition': 'inline',
-    });
-    res.status(200).send(image.bytes);
+    handleTuitionProofImageRequest(
+      { proofId: req.params.id, role: req.activeRole },
+      (proofId) => loadDb().studentTuitionProofs.find((item) => item.id === proofId),
+      res
+    );
   });
 
   app.get('/api/finance/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {

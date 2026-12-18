@@ -26,6 +26,8 @@ test('normalized tuition migration enforces composite student ownership like Dri
 test('disposable SQL schema and valid allocation fixture include student ownership', () => {
   assert.match(disposableSchema, /billing_period CHAR\(7\) NOT NULL CHECK/);
   assert.match(disposableSchema, /tuition_payment_proofs_test_one_pending_per_student_period/);
+  assert.match(disposableSchema, /last_number BIGINT NOT NULL DEFAULT 0/);
+  assert.doesNotMatch(disposableSchema, /next_number/);
   assert.match(disposableSchema, /CREATE TABLE IF NOT EXISTS tuition_payment_allocations_test \([\s\S]*?student_id TEXT NOT NULL/);
   assert.match(disposableSchema, /FOREIGN KEY \(payment_id, student_id\) REFERENCES tuition_payments_test\(id, student_id\)/);
   assert.match(disposableSchema, /FOREIGN KEY \(charge_id, student_id\) REFERENCES tuition_charges_test\(id, student_id\)/);

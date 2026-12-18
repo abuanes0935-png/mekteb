@@ -26,6 +26,8 @@ jobs:
         run: npm run test:finance-reconciliation
       - name: Tuition allocation validation tests
         run: npm run test:tuition-validation
+      - name: Transaction-scoped finance ledger tests
+        run: npm run test:finance-transaction-posting
       - name: Security audit diagnostics
         run: |
           npm audit --json > npm-audit.json || true

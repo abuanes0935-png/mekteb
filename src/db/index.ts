@@ -10,8 +10,8 @@ export const createPool = () => {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
       host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
+      user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'],
+      password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
       max: 10,
       connectionTimeoutMillis: 15000,

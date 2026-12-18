@@ -7,7 +7,11 @@ import type { AccountRecord } from './types.ts';
 import { createSessionAuthMiddleware } from './sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './tuitionProofImageHandler.ts';
 
-const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0x01, 0x02, 0xff, 0xd9]);
+const imageBytes = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff]),
+  Buffer.alloc(100, 0x01),
+  Buffer.from([0xff, 0xd9]),
+]);
 const dataUrl = `data:image/jpeg;base64,${imageBytes.toString('base64')}`;
 const account = {
   id: 'test-user',

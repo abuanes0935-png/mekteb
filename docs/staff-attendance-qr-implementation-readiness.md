@@ -73,3 +73,14 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 - Important detail from the source audit: ordinary logout deletes the session-map entry, but portable signed tokens can be reconstructed if otherwise valid. The SQL session migration must deliberately preserve or improve logout semantics and test it.
 - The preflight helper has only been tested against synthetic fixtures. It has not read a real account snapshot and must not be treated as a completed data reconciliation.
 
+
+
+## SQL account/session foundation (draft, CI-only)
+
+- Added draft migration `drizzle/0008_account_sessions.sql` and disposable smoke checks in `docs/account-session-migration-smoke-tests.sql`.
+- The schema separates accounts, assigned roles, and hashed-token sessions. It enforces normalized email uniqueness, canonical role values, at least one role per committed account, session role membership, scrypt-only password/PIN hashes, and session expiry.
+- Added `src/db/accountSession.ts` transaction-scoped primitives and unit tests for account creation, access/role updates, password rotation, session issue/resolution, and revocation.
+- Session creation locks the active account row and requires the requested role to exist. Removing a role removes sessions bound to that role; deactivation and password rotation revoke all sessions.
+- CI has been extended to apply migration 0008 and run its smoke tests on disposable PostgreSQL, and to run the account/session repository unit tests.
+- The existing login, Firebase, portal-link, logout, password-reset, user CRUD, and startup account paths still use JSON. No route has been switched to SQL. This is not yet a functioning production account service.
+

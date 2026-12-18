@@ -249,7 +249,7 @@ export function PayrollPage() {
   function handleExportTransactions() {
     const header = ['Date', 'Type', 'Category', 'Description', 'Payment method', 'Reference', 'Amount ETB'];
     // Prevent spreadsheet formula injection from user-controlled text fields.
-    const safeCsvText = (value: string) => /^\s*[=+\-@]/.test(value) ? `'${value}\` : value;
+    const safeCsvText = (value: string) => /^\s*[=+\-@]/.test(value) ? "'" + value : value;
     const rows = transactions.map((item) => [
       item.occurred_at.slice(0, 10), item.type, safeCsvText(item.category), safeCsvText(item.description),
       safeCsvText(item.payment_method), safeCsvText(item.reference ?? ''), item.amount_etb.toFixed(2),

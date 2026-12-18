@@ -259,36 +259,53 @@ export async function upsertSqlExamPayment(payment: StudyExamPayment): Promise<v
 }
 
 export async function upsertSqlFinanceTransaction(transaction: FinanceTransaction): Promise<void> {
+  const values = {
+    externalId: transaction.id,
+    type: transaction.type,
+    category: transaction.category,
+    amountEtb: roundMoney(transaction.amount_etb).toFixed(2),
+    description: transaction.description,
+    paymentMethod: transaction.payment_method,
+    reference: transaction.reference ?? null,
+    occurredAt: transaction.occurred_at,
+    createdBy: transaction.created_by,
+    createdAt: transaction.created_at,
+  };
+
+  let stored: typeof financeTransactions.$inferSelect | undefined;
   try {
+    // Ledger entries are immutable: a repeated external ID may confirm an
+    // identical retry, but must never rewrite an already-posted transaction.
     await db
       .insert(financeTransactions)
-      .values({
-        externalId: transaction.id,
-        type: transaction.type,
-        category: transaction.category,
-        amountEtb: (roundMoney(transaction.amount_etb)).toFixed(2),
-        description: transaction.description,
-        paymentMethod: transaction.payment_method,
-        reference: transaction.reference ?? null,
-        occurredAt: transaction.occurred_at,
-        createdBy: transaction.created_by,
-        createdAt: transaction.created_at,
-      })
-      .onConflictDoUpdate({
-        target: financeTransactions.externalId,
-        set: {
-          type: transaction.type,
-          category: transaction.category,
-          amountEtb: (roundMoney(transaction.amount_etb)).toFixed(2),
-          description: transaction.description,
-          paymentMethod: transaction.payment_method,
-          reference: transaction.reference ?? null,
-          occurredAt: transaction.occurred_at,
-          createdBy: transaction.created_by,
-        },
-      });
+      .values(values)
+      .onConflictDoNothing({ target: financeTransactions.externalId });
+
+    [stored] = await db
+      .select()
+      .from(financeTransactions)
+      .where(eq(financeTransactions.externalId, transaction.id))
+      .limit(1);
   } catch (error) {
     sanitizeDbError('upsertSqlFinanceTransaction', error);
+  }
+
+  if (!stored) {
+    throw new Error('Finance transaction could not be verified after insert.');
+  }
+
+  const matchesRequest = stored.type === values.type
+    && stored.category === values.category
+    && Number(stored.amountEtb) === Number(values.amountEtb)
+    && stored.description === values.description
+    && stored.paymentMethod === values.paymentMethod
+    && (stored.reference ?? null) === values.reference
+    && stored.occurredAt === values.occurredAt
+    && stored.createdBy === values.createdBy
+    && stored.createdAt === values.createdAt;
+
+  if (!matchesRequest) {
+    throw new Error('Finance transaction ID already exists with different immutable data.');
   }
 }
 

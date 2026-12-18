@@ -120,3 +120,10 @@ The same bounded decoder is now also used during student proof submission, so an
 The image response logic has been extracted into a small handler with an injected proof lookup. The Express route still mounts the application's existing `requireAuth` middleware before calling it. Automated tests now exercise the handler's response behavior for Finance/Admin/Owner, non-finance roles, unknown IDs, non-pending statuses, malformed stored images, and security response headers.
 
 **Test boundary:** these are handler-level tests with a fake proof lookup and response object. They do not start an HTTP server, execute the real session-token middleware, or test persistent storage. Anonymous/invalid-token behavior therefore remains dependent on the existing `requireAuth` middleware and still needs an HTTP integration test. No live data or deployment was touched.
+
+
+## HTTP authentication integration coverage (2026-12-18)
+
+The production session-role middleware has been extracted into `src/shared/sessionAuthMiddleware.ts` and the server now instantiates it with the existing database loader and session-token resolver. This preserves the existing session validation and role-selection logic while making the middleware testable.
+
+A real Express HTTP test server now exercises the protected image route composition: missing bearer token (401), invalid token (401), unassigned requested role (403), authenticated Student role (404 from the image authorization boundary), and authenticated Finance role (200 with private/no-store headers and image bytes). These tests use a deterministic injected session resolver and an in-memory proof lookup; they do not test the cryptographic session-token resolver against production accounts or the live data store. No production data, credentials, migrations, or deployment were used.

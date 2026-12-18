@@ -13,6 +13,7 @@ import { I18nProvider, useI18n } from './lib/i18n.tsx';
 import { AppShell } from './pages/AppShell.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
+const LearningContentMaintenancePage = React.lazy(() => import('./pages/LearningContentMaintenancePage.tsx').then((m) => ({ default: m.LearningContentMaintenancePage })));
 import { hasTab, isValidRole } from './shared/roles.ts';
 import type { NavTab } from './shared/types.ts';
 
@@ -34,22 +35,13 @@ const MeetingsPage = React.lazy(() => import('./pages/MeetingsPage.tsx').then((m
 const MyExamsPage = React.lazy(() => import('./pages/MyExamsPage.tsx').then((m) => ({ default: m.MyExamsPage })));
 const NotificationsPage = React.lazy(() => import('./pages/NotificationsPage.tsx').then((m) => ({ default: m.NotificationsPage })));
 const PayrollPage = React.lazy(() => import('./pages/PayrollPage.tsx').then((m) => ({ default: m.PayrollPage })));
-const PublicAdhkarPage = React.lazy(() => import('./pages/PublicAdhkarPage.tsx').then((m) => ({ default: m.PublicAdhkarPage })));
 const PublicLiveWatchPage = React.lazy(() => import('./pages/PublicLiveWatchPage.tsx').then((m) => ({ default: m.PublicLiveWatchPage })));
-const PublicNooraniyaPage = React.lazy(() => import('./pages/PublicNooraniyaPage.tsx').then((m) => ({ default: m.PublicNooraniyaPage })));
 const PublicQuranPage = React.lazy(() => import('./pages/PublicQuranPage.tsx').then((m) => ({ default: m.PublicQuranPage })));
-const PublicSafinatPage = React.lazy(() => import('./pages/PublicSafinatPage.tsx').then((m) => ({ default: m.PublicSafinatPage })));
 const ReportsPage = React.lazy(() => import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })));
 const ResetPasswordPage = React.lazy(() => import('./pages/ResetPasswordPage.tsx').then((m) => ({ default: m.ResetPasswordPage })));
 const SetupPage = React.lazy(() => import('./pages/SetupPage.tsx').then((m) => ({ default: m.SetupPage })));
 const StudentsPage = React.lazy(() => import('./pages/StudentsPage.tsx').then((m) => ({ default: m.StudentsPage })));
-const StudyAudioPage = React.lazy(() => import('./pages/StudyAudioPage.tsx').then((m) => ({ default: m.StudyAudioPage })));
-const StudyBookPage = React.lazy(() => import('./pages/StudyBookPage.tsx').then((m) => ({ default: m.StudyBookPage })));
 const StudyCertificatePage = React.lazy(() => import('./pages/StudyCertificatePage.tsx').then((m) => ({ default: m.StudyCertificatePage })));
-const StudyHomePage = React.lazy(() => import('./pages/StudyHomePage.tsx').then((m) => ({ default: m.StudyHomePage })));
-const StudyLibraryPage = React.lazy(() => import('./pages/StudyLibraryPage.tsx').then((m) => ({ default: m.StudyLibraryPage })));
-const StudyManagePage = React.lazy(() => import('./pages/StudyManagePage.tsx').then((m) => ({ default: m.StudyManagePage })));
-const StudyQuizPage = React.lazy(() => import('./pages/StudyQuizPage.tsx').then((m) => ({ default: m.StudyQuizPage })));
 const SubmissionsPage = React.lazy(() => import('./pages/SubmissionsPage.tsx').then((m) => ({ default: m.SubmissionsPage })));
 const UsersPage = React.lazy(() => import('./pages/UsersPage.tsx').then((m) => ({ default: m.UsersPage })));
 const WebsiteCmsPage = React.lazy(() => import('./pages/WebsiteCmsPage.tsx').then((m) => ({ default: m.WebsiteCmsPage })));
@@ -94,9 +86,9 @@ export default function App() {
                   <Route path="/class/:roomId" element={<DirectClassJoinPage />} />
                   <Route path="/join/:roomId" element={<DirectClassJoinPage />} />
                   <Route path="/quran" element={<PublicQuranPage />} />
-                  <Route path="/nooraniya" element={<PublicNooraniyaPage />} />
-                  <Route path="/adhkar" element={<PublicAdhkarPage />} />
-                  <Route path="/kitab" element={<PublicSafinatPage />} />
+                  <Route path="/nooraniya" element={<LearningContentMaintenancePage />} />
+                  <Route path="/adhkar" element={<LearningContentMaintenancePage />} />
+                  <Route path="/kitab" element={<LearningContentMaintenancePage />} />
                   <Route path="/embed/live" element={<EmbedLivePage />} />
                   <Route path="/embed/register" element={<EmbedRegisterPage />} />
                   <Route path="/embed/feed" element={<EmbedFeedPage />} />
@@ -269,7 +261,7 @@ export default function App() {
                       path="study"
                       element={
                         <Guard tab="studyHome">
-                          <StudyHomePage />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />
@@ -277,7 +269,7 @@ export default function App() {
                       path="study/library"
                       element={
                         <Guard tab="studyLibrary">
-                          <StudyLibraryPage />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />
@@ -285,7 +277,7 @@ export default function App() {
                       path="study/book"
                       element={
                         <Guard tab="studyBook">
-                          <StudyBookPage />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />
@@ -293,7 +285,7 @@ export default function App() {
                       path="study/audio"
                       element={
                         <Guard tab="studyAudio">
-                          <StudyAudioPage />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />
@@ -301,7 +293,7 @@ export default function App() {
                       path="study/quiz"
                       element={
                         <Guard tab="studyQuiz">
-                          <StudyQuizPage />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />
@@ -309,7 +301,7 @@ export default function App() {
                       path="study/manage"
                       element={
                         <Guard tab="studyAdmin">
-                          <StudyManagePage />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />
@@ -333,7 +325,7 @@ export default function App() {
                       path="nooraniya"
                       element={
                         <Guard tab="nooraniyaStudy">
-                          <PublicNooraniyaPage embedded />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />
@@ -341,7 +333,7 @@ export default function App() {
                       path="adhkar"
                       element={
                         <Guard tab="adhkarStudy">
-                          <PublicAdhkarPage embedded />
+                          <LearningContentMaintenancePage />
                         </Guard>
                       }
                     />

@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS tuition_charges_test (
     CHECK (status IN ('open','partially_paid','paid','waived','cancelled')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_by TEXT NOT NULL,
-  UNIQUE (student_id, billing_period)
+  UNIQUE (student_id, billing_period),
+  UNIQUE (id, student_id)
 );
 
 CREATE INDEX IF NOT EXISTS tuition_charges_test_student_period_idx
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS tuition_payments_test (
   status TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('pending','posted','reversed')),
   idempotency_key TEXT NOT NULL UNIQUE,
   received_by TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, student_id)
 );
 
 CREATE INDEX IF NOT EXISTS tuition_payments_test_student_paid_idx
@@ -43,12 +45,17 @@ CREATE INDEX IF NOT EXISTS tuition_payments_test_student_paid_idx
 
 CREATE TABLE IF NOT EXISTS tuition_payment_allocations_test (
   id TEXT PRIMARY KEY,
-  payment_id TEXT NOT NULL REFERENCES tuition_payments_test(id),
-  charge_id TEXT NOT NULL REFERENCES tuition_charges_test(id),
+  payment_id TEXT NOT NULL,
+  charge_id TEXT NOT NULL,
+  student_id TEXT NOT NULL,
   allocated_amount NUMERIC(18,2) NOT NULL CHECK (allocated_amount > 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_by TEXT NOT NULL,
-  UNIQUE (payment_id, charge_id)
+  UNIQUE (payment_id, charge_id),
+  CONSTRAINT tuition_allocations_test_payment_student_fkey
+    FOREIGN KEY (payment_id, student_id) REFERENCES tuition_payments_test(id, student_id),
+  CONSTRAINT tuition_allocations_test_charge_student_fkey
+    FOREIGN KEY (charge_id, student_id) REFERENCES tuition_charges_test(id, student_id)
 );
 
 CREATE TABLE IF NOT EXISTS tuition_payment_proofs_test (

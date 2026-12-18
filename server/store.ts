@@ -132,9 +132,14 @@ export interface PushSubscriptionRecord {
   last_sent_at?: string | null;
 }
 
-const ROOT_DATA_DIR = fs.existsSync(path.resolve(process.cwd(), 'data'))
-  ? path.resolve(process.cwd(), 'data')
-  : path.resolve(import.meta.dirname, '..', 'data');
+// Set DATA_DIR to a persistent mounted directory on hosts that support durable volumes.
+// Without it, the app keeps the existing project-local data directory behavior.
+const CONFIGURED_DATA_DIR = (process.env.DATA_DIR ?? '').trim();
+const ROOT_DATA_DIR = CONFIGURED_DATA_DIR
+  ? path.resolve(CONFIGURED_DATA_DIR)
+  : fs.existsSync(path.resolve(process.cwd(), 'data'))
+    ? path.resolve(process.cwd(), 'data')
+    : path.resolve(import.meta.dirname, '..', 'data');
 const DATA_DIR = ROOT_DATA_DIR;
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const FALLBACK_DATA_DIR = path.join(os.tmpdir(), 'alfewz-data');

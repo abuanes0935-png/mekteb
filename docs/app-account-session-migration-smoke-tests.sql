@@ -116,6 +116,17 @@ UPDATE staff_attendance_qr_credentials
    SET revoked_at = COALESCE(revoked_at, NOW())
  WHERE staff_user_id = 'qr-account-smoke-1' AND revoked_at IS NULL;
 
+INSERT INTO staff_attendance_records (
+  id, staff_user_id, attendance_date, status, check_in_at, created_by
+) VALUES (
+  'qr-attendance-smoke-1',
+  'qr-account-smoke-1',
+  CURRENT_DATE,
+  'present',
+  NOW(),
+  'qr-account-smoke-1'
+);
+
 DO $
 BEGIN
   IF NOT EXISTS (
@@ -176,9 +187,20 @@ BEGIN
   END;
 END $$;
 
+DO $
+BEGIN
+  BEGIN
+    DELETE FROM app_accounts WHERE id = 'qr-account-smoke-1';
+    RAISE EXCEPTION 'account with attendance history unexpectedly hard-deleted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+END $;
+
+DELETE FROM staff_attendance_records WHERE id = 'qr-attendance-smoke-1';
 DELETE FROM app_accounts WHERE id = 'qr-account-smoke-1';
 
-DO $$
+DO $
 BEGIN
   IF EXISTS (SELECT 1 FROM app_account_roles WHERE user_id = 'qr-account-smoke-1') THEN
     RAISE EXCEPTION 'account role rows were not cascade-deleted';
@@ -186,6 +208,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM app_sessions WHERE user_id = 'qr-account-smoke-1') THEN
     RAISE EXCEPTION 'session rows were not cascade-deleted';
   END IF;
-END $$;
+  IF EXISTS (SELECT 1 FROM staff_attendance_qr_credentials WHERE staff_user_id = 'qr-account-smoke-1') THEN
+    RAISE EXCEPTION 'QR credential rows were not cascade-deleted';
+  END IF;
+END $;
 
 ROLLBACK;

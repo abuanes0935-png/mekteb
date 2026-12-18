@@ -12,13 +12,14 @@
 - `perms.recordOwnAttendance` permits active staff roles to record their own attendance; student-only accounts are excluded.
 - `src/shared/staffAttendanceDate.ts` derives the attendance calendar date from `Africa/Addis_Ababa`, independent of the browser or server default timezone.
 - Draft migration `drizzle/0007_staff_attendance_qr.sql` provides one active credential row per staff account, revocation timestamp, and one attendance record per staff member per local date.
+- Draft migration `drizzle/0008_app_accounts_and_sessions.sql` adds SQL account identity, normalized unique email, hashed password storage, normalized role rows, and stateful session revocation rows keyed by a SHA-256 hash of the signed token identifier (not the bearer token).
 - `src/db/staffAttendanceQrCredential.ts` provides transaction-scoped SQL primitives to issue/rotate a hash-only credential, revoke an active credential idempotently, and resolve only active credentials. Unit tests use a fake `PoolClient`; they do not prove a live database connection.
 - Disposable PostgreSQL migration smoke tests cover the draft schema constraints.
 
 ## Latest automated verification
 
-- GitHub Actions run [50340656274](https://github.com/abuanes0935-png/mekteb/actions/runs/50340656274) completed successfully on the account-preflight implementation commit.
-- Both `verify` and `postgres-migration-smoke` passed, including account-preflight tests, TypeScript check, production build, and disposable PostgreSQL migration smoke tests.
+- GitHub Actions run [50341115353](https://github.com/abuanes0935-png/mekteb/actions/runs/50341115353) completed successfully.
+- Both `verify` and `postgres-migration-smoke` passed, including account-preflight tests, TypeScript check, production build, the draft account/session migration, and its disposable PostgreSQL integrity smoke tests.
 - The run included QR credential, identity, roster, permission, timezone, finance regression, TypeScript, production build, and disposable PostgreSQL migration checks.
 - This validates the commit tested by that run. It does not establish a live/staging database connection, production migration, or runtime API behavior.
 

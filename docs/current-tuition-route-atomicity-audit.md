@@ -147,14 +147,15 @@ Do **not** wire a partial SQL approval service into the current JSON route or pa
 
 A separate transaction-scoped service now exists at `src/db/tuitionProofReviewService.ts`. It:
 - requires an existing normalized SQL proof row and an active SQL Finance/Admin/Owner reviewer, verified from the SQL account-role tables;
+- reads the proof's required `billing_period` and maps `(student_id, billing_period)` to exactly one SQL charge;
 - serializes and checks normalized provider references against SQL payments, proofs, and ledger rows;
 - locks the proof and the single monthly charge row on the caller's transaction;
-- preserves the current one-payment-per-student/month policy by requiring one full open monthly charge per proof;
+- preserves the current one-payment-per-student/month policy by requiring one full open monthly charge per proof; the new schema also permits only one pending proof per student/month;
 - rejects charges with any adjustment rows until adjustment accounting semantics are defined;
 - creates the payment, allocation, receipt sequence, finance ledger row, proof transition, immutable audit events, and idempotency response using the same PoolClient;
 - leaves commit/rollback to the caller.
 
-The service uses a transaction-scoped advisory lock for duplicate-reference checks. Every future SQL proof-submission and direct-payment path must acquire the same lock before checking/inserting a provider reference; the existing JSON routes do not participate in that lock and remain a separate authority until cutover.
+The normalized proof schema now carries `billing_period` (mapped from the legacy proof's `covered_month`) and has a partial unique index preventing duplicate pending proofs for one student/month. The disposable PostgreSQL smoke test exercises this rule. The service uses a transaction-scoped advisory lock for duplicate-reference checks. Every future SQL proof-submission and direct-payment path must acquire the same lock before checking/inserting a provider reference; the existing JSON routes do not participate in that lock and remain a separate authority until cutover.
 
 The service has automated fake-client unit tests, but it is **not wired to an HTTP route**, does not import or reconcile legacy JSON proofs/payments, does not update the legacy JSON student prepaid balance fields, and does not validate student status against a canonical SQL student table. It is a normalized-SQL service foundation, not a production cutover. The current JSON route remains authoritative.
 

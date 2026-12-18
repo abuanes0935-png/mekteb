@@ -103,6 +103,7 @@ test('validates roles and identifiers before any database call', async () => {
   await assert.rejects(() => replaceSqlAppAccountRoles(client, 'staff-1', ['superuser']), /unsupported/);
   await assert.rejects(() => replaceSqlAppAccountRoles(client, 'staff-1', ['ustaz', 'ustaz']), /duplicates/);
   await assert.rejects(() => setSqlAppAccountActive(client, '', false), /User ID/);
+  await assert.rejects(() => setSqlAppAccountActive(client, ' staff-1 ', false), /User ID/);
   assert.equal(calls.length, 0);
 });
 

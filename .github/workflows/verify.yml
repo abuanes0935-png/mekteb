@@ -132,6 +132,8 @@ jobs:
         run: npm run test:staff-attendance-account-preflight
       - name: SQL account backfill preparation tests
         run: npm run test:account-backfill
+      - name: SQL account backfill CLI safety tests
+        run: npm run test:account-backfill-cli
       - name: SQL app account eligibility tests
         run: npm run test:app-account-db
       - name: SQL app session tests

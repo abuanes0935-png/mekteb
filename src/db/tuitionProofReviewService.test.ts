@@ -26,6 +26,7 @@ class FakeClient {
   ledger: Record<string, unknown> | null = null;
   proofRow = { ...proof };
   adjustmentCount = 0;
+  duplicateReference = false;
   chargeStudentId = 'student-1';
   allocated = '0.00';
   replayResponse: Record<string, unknown> | null = null;
@@ -66,6 +67,9 @@ class FakeClient {
     }
     if (sql.includes('SUM(a.allocated_amount)')) {
       return { rows: [{ allocated: this.allocated }], rowCount: 1 };
+    }
+    if (sql.includes('SELECT EXISTS')) {
+      return { rows: [{ duplicate: this.duplicateReference }], rowCount: 1 };
     }
     if (sql.includes('COUNT(*)::int AS adjustment_count')) {
       return { rows: [{ adjustment_count: this.adjustmentCount }], rowCount: 1 };
@@ -250,4 +254,15 @@ test('preserves one full monthly charge per proof and blocks partial or multi-ch
     allocations: [{ chargeId: 'charge-1', amount: '100.00' }],
   }), /CURRENT_TUITION_POLICY_REQUIRES_FULL_MONTHLY_CHARGE/);
   assert.equal(partial.calls.some((call) => call.sql.includes('INSERT INTO tuition_payments')), false);
+});
+
+test('serializes and rejects duplicate normalized transfer references', async () => {
+  const fake = new FakeClient();
+  fake.duplicateReference = true;
+  await assert.rejects(() => reviewTuitionPaymentProof(asClient(fake), {
+    proofId: 'proof-1', reviewerId: 'finance-1', decision: 'approved',
+    receiptYear: '2026', allocations: [{ chargeId: 'charge-1', amount: '100.00' }],
+  }), /DUPLICATE_PAYMENT_REFERENCE/);
+  assert.ok(fake.calls.some((call) => call.sql.includes('pg_advisory_xact_lock')));
+  assert.equal(fake.calls.some((call) => call.sql.includes('INSERT INTO tuition_payments')), false);
 });

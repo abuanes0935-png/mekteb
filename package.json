@@ -26,7 +26,8 @@
     "test:tuition-proof-image-route": "tsx --test src/shared/tuitionProofImageHandler.test.ts",
     "test:tuition-proof-image-http": "tsx --test src/shared/sessionAuthMiddleware.http.test.ts",
     "test:tuition-schema-consistency": "tsx --test src/db/tuitionSchemaMigrationConsistency.test.ts",
-    "test:staff-attendance-qr": "tsx --test src/shared/staffAttendanceQr.test.ts"
+    "test:staff-attendance-qr": "tsx --test src/shared/staffAttendanceQr.test.ts",
+    "test:staff-attendance-qr-access": "tsx --test src/shared/staffAttendanceQrAccess.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

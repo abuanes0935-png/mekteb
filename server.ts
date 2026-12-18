@@ -5273,7 +5273,8 @@ async function startServer() {
     const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
     const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
-      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
+      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt
+      && paidAt <= getTrustedEthiopiaTimeInfo().date;
     if (!student || student.status !== 'approved' || student.enrollment_type === 'trial'
       || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
       || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
@@ -5355,7 +5356,8 @@ async function startServer() {
     const image = typeof body.image_data_url === 'string' ? body.image_data_url : '';
     const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
-      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
+      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt
+      && paidAt <= getTrustedEthiopiaTimeInfo().date;
     const imageMatch = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
     const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
     const imageFormatValid = !!(imageMatch && imageBytes && (

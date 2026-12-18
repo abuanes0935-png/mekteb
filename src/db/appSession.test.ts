@@ -57,6 +57,23 @@ test('rejects session creation for inactive accounts or unassigned roles', async
   assert.equal(calls.length, 1);
 });
 
+test('rejects session issue times older than the account revocation cutoff', async () => {
+  const cutoff = new Date('2026-12-18T12:30:00.000Z');
+  const { client, calls } = fakeClient((sql) => {
+    if (sql.includes('SELECT a.id')) {
+      return { rows: [{
+        id: 'staff-1', is_active: true, role: 'ustaz',
+        sessions_revoked_before: cutoff,
+      }] };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+  await assert.rejects(() => createSqlAppSession(client, {
+    tokenIdHash, userId: 'staff-1', activeRole: 'ustaz', issuedAt: now, expiresAt: later,
+  }), /revocation cutoff/);
+  assert.equal(calls.length, 1);
+});
+
 test('rejects invalid token hashes and session times before SQL', async () => {
   const { client, calls } = fakeClient(() => ({ rows: [] }));
   await assert.rejects(() => createSqlAppSession(client, {

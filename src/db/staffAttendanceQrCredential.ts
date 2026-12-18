@@ -60,11 +60,34 @@ export async function revokeStaffAttendanceQrCredential(
 }
 
 /**
- * Resolve and lock only an active QR credential; never return its stored hash.
- * Call inside the same transaction as account eligibility and attendance writes
- * so concurrent revoke/reissue cannot race a scan.
+ * Resolve an active QR credential without taking a row lock. A scan must then
+ * lock the account first and call lockStaffAttendanceQrCredential to revalidate
+ * and share-lock the credential, preserving the global account-then-credential
+ * lock order used by deactivation and reissue.
  */
 export async function findStaffAttendanceQrCredential(
+  client: PoolClient,
+  tokenHash: string
+): Promise<{ staff_user_id: string; issued_by: string } | null> {
+  if (typeof tokenHash !== 'string' || !HASH_PATTERN.test(tokenHash)) {
+    throw new Error('QR token hash must be a lowercase SHA-256 hexadecimal digest.');
+  }
+  const result = await client.query<{ staff_user_id: string; issued_by: string }>(
+    `SELECT staff_user_id, issued_by
+       FROM staff_attendance_qr_credentials
+     WHERE token_hash = $1 AND revoked_at IS NULL
+     LIMIT 1`,
+    [tokenHash]
+  );
+  return result.rows[0] ?? null;
+}
+
+/**
+ * Revalidate and share-lock an active QR credential after its account row has
+ * been locked. This lock order avoids deadlocks with account deactivation and
+ * role changes, which lock the account before revoking the credential.
+ */
+export async function lockStaffAttendanceQrCredential(
   client: PoolClient,
   tokenHash: string
 ): Promise<{ staff_user_id: string; issued_by: string } | null> {

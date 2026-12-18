@@ -16,7 +16,13 @@ Provide one transactional source of truth for account identity, active status, a
 - optional `student_pin_hash`, optional `sessions_revoked_before`
 - `created_at`
 
-The JSON `DatabaseState` also stores sessions as a record keyed by token, with user ID, optional role, and creation time. Authentication middleware currently resolves a session to an `AccountRecord` before checking active role membership. Account state is therefore not yet SQL-authoritative.
+Authentication currently supports both:
+- JSON-backed session entries keyed by the raw bearer token; and
+- stateless `v2` bearer tokens signed with HMAC-SHA256. The signed payload includes user ID, role, password-version tag, issued/expiry timestamps, and a random token identifier (`jti`). When a valid signed token is not in the JSON session map, the resolver verifies it and reconstructs a JSON session entry.
+
+The signing secret is read from `SESSION_SECRET`, but the current code falls back to a newly generated random secret when the environment variable is absent. That fallback is not stable across restarts or multiple server instances. Production SQL session cutover must require a stable, sufficiently random secret from the deployment secret manager and fail startup if it is missing; do not silently generate a process-local production secret.
+
+The JSON resolver checks that the account is active, that the password-version tag still matches, and that the issued time is not older than `sessions_revoked_before`. Middleware separately checks that the selected role remains assigned. Account state is therefore not yet SQL-authoritative.
 
 Account lifecycle changes are distributed across initial admin setup, `POST /api/users`, `PATCH /api/users/:id`, `DELETE /api/users/:id`, and automatic student-account provisioning. Startup normalization also changes some legacy/demo account fields. All must be covered by any cutover.
 
@@ -39,13 +45,18 @@ Account lifecycle changes are distributed across initial admin setup, `POST /api
 Add a check that roles is non-empty and contains no duplicate values. Do not add a foreign key to a student table until the student record's authoritative storage and deletion semantics have been confirmed.
 
 ### `app_sessions`
-- `token_hash BYTEA PRIMARY KEY` (store only a cryptographic hash of the bearer token; never persist the raw token)
+Use stateful SQL sessions after cutover, even though the current application also accepts stateless signed tokens.
+
+- `token_id_hash BYTEA PRIMARY KEY` (SHA-256 hash of the signed token's random `jti`; never store the raw bearer token)
 - `user_id TEXT NOT NULL REFERENCES app_accounts(id)`
-- `active_role TEXT NULL`
-- `created_at TIMESTAMPTZ NOT NULL`
+- `active_role TEXT NOT NULL`
+- `issued_at TIMESTAMPTZ NOT NULL`
+- `expires_at TIMESTAMPTZ NOT NULL`
 - `revoked_at TIMESTAMPTZ NULL`
 
-Resolve sessions by token hash and join the current account row. Reject revoked sessions, inactive accounts, roles no longer assigned, and sessions older than `sessions_revoked_before`. This makes role removal and deactivation effective immediately on the next request.
+On every request, verify the token signature and expiry, hash the `jti`, find a non-revoked session row, then join the current account row. Reject inactive accounts, roles no longer assigned, and sessions older than the account-wide revocation cutoff. Account-wide deactivation/password reset can update the cutoff and revoke rows in the same transaction. Role-specific revocation updates the corresponding session rows. Keep the HMAC signing key stable across all instances.
+
+For a simpler and safer first cutover, invalidate all pre-cutover bearer sessions and require users to sign in again. Do not attempt to import stateless sessions without a reliable way to reconcile their `jti`, issue time, expiry, and revocation state.
 
 ### Account eligibility and QR credentials
 
@@ -53,22 +64,23 @@ QR issuance must lock the account row (`SELECT ... FOR UPDATE`) and verify `is_a
 
 ## Migration and cutover stages
 
-1. **Inventory and freeze contract** — enumerate all account creation, update, deletion, setup, import, startup-normalization, login, portal-link login, logout, and session-revocation paths. Identify any other service writing the JSON account list.
+1. **Inventory and freeze contract** — enumerate all account creation, update, deletion, setup, import, startup-normalization, login, portal-link login, logout, and session-revocation paths. Identify any other service writing the JSON account list. Inventory the separate student portal-link token flow as well.
 2. **Read-only preflight** — report total accounts, malformed IDs, duplicate IDs, normalized-email collisions, empty/invalid roles, unsupported role values, missing password hashes, and dangling student references. Do not auto-correct or discard records.
 3. **Schema and repository layer** — add tables, transaction-scoped repositories, and tests. Keep current JSON routes as source of truth until the cutover plan is approved internally by CI and staging verification.
 4. **Backfill rehearsal** — load a copy of a real snapshot into a disposable database. Preserve IDs, compare counts and normalized fields, and produce a deterministic reconciliation report. Never use demo seed data as a substitute for a production snapshot.
 5. **Dual-read verification (read-only)** — compare SQL results with JSON for a controlled period. Do not dual-write across independent stores and assume atomicity.
-6. **Cutover** — use a controlled maintenance window or a proven transactional outbox/change-log strategy. Switch account writes and session resolution together; do not leave account writes in JSON while SQL is treated as authoritative.
+6. **Cutover** — use a controlled maintenance window or a proven transactional outbox/change-log strategy. Switch account writes and session resolution together. Invalidate all pre-cutover sessions and require fresh login unless a fully verified token migration is available.
 7. **Post-cutover checks** — verify login, role switching, password changes, account deactivation, deletion, portal links, session revocation, and QR eligibility. Keep a documented rollback path that cannot resurrect revoked accounts or sessions.
 8. **Enable QR** — only after the account/session cutover is stable, add owner/admin issuance and revocation routes, staff self-scan endpoints, rate limits, replay protections, audit events, and integration tests.
 
 ## Security and operational requirements
 
-- No plaintext passwords or bearer tokens in SQL, logs, audit metadata, or diagnostics.
+- No plaintext passwords, bearer tokens, or portal-link tokens in SQL, logs, audit metadata, or diagnostics.
 - Normalize email consistently with existing login behavior.
 - Validate roles using the canonical role enum/list; never trust arbitrary client-supplied role strings.
 - Never let student-only accounts obtain staff QR credentials.
 - Account deactivation, staff-role removal, deletion, and session revocation must revoke or invalidate QR eligibility immediately.
+- Require a stable production session-signing secret; fail closed if it is absent or weak.
 - Require least-privilege database credentials and encrypted transport.
 - Use transactions for account changes, session revocation, QR credential changes, and attendance writes.
 - Include concurrency tests for simultaneous deactivation/scan and role-removal/issuance.

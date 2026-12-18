@@ -117,6 +117,11 @@ This design can move to implementation only when the full account mutation inven
 
 
 
+
+## Signed SQL session resolver
+
+`src/shared/signedSessionToken.ts` now owns the v2 HMAC token format and password-version tag used by the existing JSON resolver. `src/db/sqlSessionAuth.ts` verifies the signature, hashes the token's 16-hex-character `jti`, resolves the matching SQL session, compares user/role/issue/expiry fields, loads the current SQL account and roles, and verifies the password-version tag. The resolver requires a stable secret of at least 32 characters and is covered by the real PostgreSQL account/session integration test. It is not yet wired into the application's global authentication middleware or login route.
+
 ## Guarded backfill utility
 
 `scripts/backfill-sql-accounts.ts` and `src/db/accountBackfill.ts` now provide a dry-run-first account backfill path:

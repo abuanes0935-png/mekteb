@@ -95,7 +95,7 @@ export async function reviewTuitionPaymentProof(
   }
   if (input.reviewNote != null && typeof input.reviewNote !== 'string') throw new Error('Review note must be text.');
   const reviewNote = input.reviewNote?.trim() || null;
-  if (reviewNote && reviewNote.length > 2000) throw new Error('Review note is too long.');
+  if (reviewNote && reviewNote.length > 400) throw new Error('Review note is too long.');
 
   let receiptYear: string | null = null;
   let normalizedAllocations: Array<{ chargeId: string; amount: string }> = [];
@@ -262,7 +262,7 @@ export async function reviewTuitionPaymentProof(
   const ledger: FinanceTransaction = {
     id: paymentId,
     type: 'income',
-    category: 'Tuition',
+    category: 'Student tuition',
     amount_etb: Number(amount),
     description: 'Tuition payment ' + receiptNumber,
     payment_method: paymentMethod,

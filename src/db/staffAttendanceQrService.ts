@@ -33,8 +33,8 @@ async function lockTargetAndActorAccounts(
 
 /**
  * Issue or rotate a staff QR credential. The caller must provide a transaction
- * client. Target account is locked first, then issuer; credential upsert follows
- * those account locks. Raw token is returned once and must never be logged.
+ * client. Target and issuer account rows are locked in stable ID order before
+ * credential upsert. Raw token is returned once and must never be logged.
  */
 export async function issueSqlStaffAttendanceQrCredential(
   client: PoolClient,
@@ -72,12 +72,11 @@ export async function revokeSqlStaffAttendanceQrCredential(
   const revokedBy = requireId(input?.revokedBy, 'Revoker ID');
 
   const accounts = await lockTargetAndActorAccounts(client, staffUserId, revokedBy);
-  const target = accounts.get(staffUserId);
-  if (!target) return false;
-
   const issuer = accounts.get(revokedBy);
   if (!issuer || !issuer.is_active || !canManageStaffAttendance(issuer.roles)) {
     throw new Error('Revoker is not authorized to manage staff attendance QR.');
   }
+  const target = accounts.get(staffUserId);
+  if (!target) return false;
   return revokeStaffAttendanceQrCredential(client, staffUserId);
 }

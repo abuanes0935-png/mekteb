@@ -2,5 +2,6 @@ export interface NooraniyaItem { id: string; arabic: string; phonetic?: string; 
 export interface NooraniyaLesson { number: number; title_ar?: string; title_en?: string; title_am?: string; items: NooraniyaItem[]; [key: string]: any; }
 export type NooraniyaRuleTag = string;
 export const NOORANIYA_LESSONS: NooraniyaLesson[] = [];
-export const NOORANIYA_RULE_META: Record<string, { color: string; darkColor: string }> = {};
+export interface NooraniyaRuleMeta { color: string; darkColor: string; bgTint?: string; label_ar?: string; label_en?: string; label_am?: string; }
+export const NOORANIYA_RULE_META: Record<string, NooraniyaRuleMeta> = {};
 export function colorizeNooraniyaWord(_word: string): Array<{text:string;color:string;darkColor:string}> { return []; }

@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS tuition_adjustments_test (
 
 CREATE TABLE IF NOT EXISTS finance_receipt_sequences_test (
   scope_key TEXT PRIMARY KEY,
-  next_number BIGINT NOT NULL CHECK (next_number > 0),
+  last_number BIGINT NOT NULL DEFAULT 0 CHECK (last_number >= 0),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

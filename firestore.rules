@@ -522,7 +522,7 @@ service cloud.firestore {
         && incoming().date == existing().date
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isAdmin() || existing().ownerUid == request.auth.uid)
+        && (isAdmin() || (existing().ownerUid == request.auth.uid && incoming().status in ['present', 'late', 'remote', 'excused']))
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInTime', 'checkOutTime', 'note', 'updatedAt']);
 
       allow delete: if isValidId(attendanceId) && isAdmin();

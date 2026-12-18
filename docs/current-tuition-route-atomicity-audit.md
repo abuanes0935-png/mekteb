@@ -141,9 +141,19 @@ A further source inspection compared the current Express proof-review handler wi
 - The normalized proof table requires an opaque `private_file_key`; the current JSON proof record still carries an embedded `image_data_url`. There is no verified migration/backfill that maps every legacy proof and image to a private storage key.
 - The SQL ledger helper and the legacy JSON finance transaction collection are separate write paths. A SQL transaction around the normalized tables would not make the current JSON review route atomic.
 
-### Decision
+### Decision and new SQL-only service boundary
 
-Do **not** implement a partial SQL approval service that accepts a legacy JSON proof ID and assumes a corresponding SQL proof row exists. Do not dual-write JSON and SQL and call that atomic. The correct cutover requires an explicit import/reconciliation stage that establishes a one-to-one mapping for students, proofs, payments, receipts, and ledger events, followed by one authoritative transactional SQL route.
+Do **not** wire a partial SQL approval service into the current JSON route or pass a legacy JSON proof ID and assume a corresponding SQL proof row exists. Do not dual-write JSON and SQL and call that atomic.
+
+A separate transaction-scoped service now exists at `src/db/tuitionProofReviewService.ts`. It:
+- requires an existing normalized SQL proof row and an active SQL Finance/Admin/Owner reviewer;
+- locks the proof and the single monthly charge row on the caller's transaction;
+- preserves the current one-payment-per-student/month policy by requiring one full open monthly charge per proof;
+- rejects charges with any adjustment rows until adjustment accounting semantics are defined;
+- creates the payment, allocation, receipt sequence, finance ledger row, proof transition, immutable audit events, and idempotency response using the same PoolClient;
+- leaves commit/rollback to the caller.
+
+The service has automated fake-client unit tests, but it is **not wired to an HTTP route**, does not import or reconcile legacy JSON proofs/payments, does not update the legacy JSON student prepaid balance fields, and does not validate student status against a canonical SQL student table. It is a normalized-SQL service foundation, not a production cutover. The current JSON route remains authoritative.
 
 ### Required evidence before a transactional route can be safely completed
 

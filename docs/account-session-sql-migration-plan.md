@@ -26,7 +26,9 @@ The JSON resolver checks that the account is active, that the password-version t
 
 Account lifecycle changes are distributed across initial admin setup, `POST /api/users`, `PATCH /api/users/:id`, `DELETE /api/users/:id`, and automatic student-account provisioning. Startup normalization also changes some legacy/demo account fields. All must be covered by any cutover.
 
-## Proposed PostgreSQL model (design, not migration)
+## Proposed PostgreSQL model (draft migration implemented; not production-applied)
+
+The additive draft schema is in `drizzle/0008_app_accounts_and_sessions.sql`. Its constraints are exercised by `docs/app-account-session-migration-smoke-tests.sql` in the disposable PostgreSQL CI job. This verifies the schema mechanics only; it does not migrate the JSON snapshot, wire application routes, or authorize production use.
 
 ### `app_accounts`
 - `id TEXT PRIMARY KEY` (preserve existing stable IDs; never synthesize replacement IDs during migration)
@@ -88,7 +90,7 @@ QR issuance must lock the account row (`SELECT ... FOR UPDATE`) and verify `is_a
 
 ## Explicit non-goals in this change
 
-- No account schema migration is being applied.
+- Draft migration `0008_app_accounts_and_sessions.sql` exists and passes disposable PostgreSQL smoke tests; it has not been applied to staging or production.
 - No existing JSON account or session data is being changed.
 - No new login/session routes are being switched to SQL.
 - No QR issuance or scan endpoint is being enabled.

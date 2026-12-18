@@ -123,3 +123,16 @@ Do not connect these services to live routes until all are complete:
 - disposable PostgreSQL migration, smoke tests, and multi-connection tests pass;
 - backup/restore and JSON-to-SQL reconciliation are signed off;
 - Finance and technical owners approve the cutover and rollback plan.
+
+## Charge creation and legacy fee source (verified 2026-12-18)
+
+The current application model does not yet provide a reliable historical monthly-charge source for backfill:
+
+- A course may define `monthly_fee_etb`; student registration reads the selected course's current monthly fee, falling back to 1,500 ETB when the course has no configured fee.
+- Registration calculates `fee_amount_etb` as that monthly fee multiplied by the number of prepaid months. The student record also stores `paid_months`, but it does not store an immutable per-month fee schedule or a fee snapshot for each billing period.
+- The course's monthly fee can be changed later. Reading the current course fee therefore cannot prove what a student owed in a historical month.
+- The normalized `tuition_charges` table requires a fixed `amount_due` per student and billing period. Do not populate historical charges by multiplying current course fees, dividing `fee_amount_etb`, or assuming the 1,500 ETB fallback was always applicable.
+- Before charge backfill, reconcile each student's enrollment terms, course-fee history, approved discounts/scholarships, start month, prepaid months, and recorded payments. Preserve the verified amount and its evidence for each month; route unresolved cases to Finance review.
+- For new enrollments, the application should snapshot the agreed monthly fee and effective date at approval/enrollment, then create future monthly charges from that immutable agreement. This requires an approved business rule and data model change; it is not implemented by this migration.
+
+This is an additional cutover blocker. The normalized tables remain schema-only, and no charges or payments have been created in PostgreSQL.

@@ -26,7 +26,7 @@ function makeApp(resolveSession: (_db: { test: true }, token: string) => Resolve
 ) {
   const app = express();
   const auth = createSessionAuthMiddleware({
-    getDb: () => ({ test: true }),
+    getDb: () => ({ test: true as const }),
     resolveSession,
   });
   app.get('/api/finance/tuition-proofs/:id/image', auth, (req, res) => {

@@ -165,3 +165,10 @@ Use `finance_idempotency_keys` as the single authoritative idempotency claim and
 - Do not expire or delete completed keys while clients may still retry. Any retention policy requires an explicit Finance/technical decision and a proof that duplicate posting remains impossible after expiry.
 
 This resolves the earlier ambiguity in the design contract only. No service implementation, route cutover, or database migration has been performed by this documentation change.
+
+
+## Transaction-scoped immutable ledger posting helper (added 2026-12-18)
+
+The helper `src/db/financeTransactionPosting.ts` provides `insertOrVerifyFinanceTransaction(client, transaction)` for a future tuition-payment service. It accepts the already checked-out PostgreSQL `PoolClient`, inserts by the unique `external_id` with `ON CONFLICT DO NOTHING`, then reads the row back on that same connection and compares every immutable ledger field. Identical retries are accepted; reuse of an external ID with different data is rejected. Amount comparison is performed in integer cents, and the helper neither opens a connection nor commits a transaction.
+
+Unit tests cover the insert/query contract, identical retries, immutable-data conflicts, invalid precision, and missing-row verification. CI runs these tests. This is a reusable transaction primitive only: no tuition service or live route calls it yet, and it does not replace the required multi-connection PostgreSQL integration tests.

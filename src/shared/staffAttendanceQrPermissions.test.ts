@@ -23,9 +23,8 @@ test('only owner and admin may issue, reissue, or revoke staff QR credentials', 
   }
 });
 
-test('active staff roles may record their own attendance but students may not', () => {
+test('roles explicitly granted self-attendance permission may record attendance', () => {
   const allowed = new Set<Role>([
-    'owner',
     'admin',
     'finance',
     'supervisor',

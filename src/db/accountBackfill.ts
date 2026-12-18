@@ -29,6 +29,7 @@ export interface SqlAccountBackfillResult {
     invalidEmails: number;
     duplicateEmails: number;
     missingPasswords: number;
+    invalidPasswordHashes: number;
     legacyPasswords: number;
     invalidStudentPinHashes: number;
     invalidRoleSets: number;
@@ -63,6 +64,7 @@ export function prepareSqlAccountBackfill(
     invalidEmails: 0,
     duplicateEmails: 0,
     missingPasswords: 0,
+    invalidPasswordHashes: 0,
     legacyPasswords: 0,
     invalidStudentPinHashes: 0,
     invalidRoleSets: 0,
@@ -111,6 +113,8 @@ export function prepareSqlAccountBackfill(
       issues.missingPasswords++;
     } else if (SCRYPT_HASH.test(raw.password)) {
       passwordHash = raw.password;
+    } else if (raw.password.startsWith('scrypt:')) {
+      issues.invalidPasswordHashes++;
     } else {
       issues.legacyPasswords++;
       if (options.rehashLegacyPasswords) {
@@ -196,7 +200,7 @@ export function prepareSqlAccountBackfill(
 
   const blockingIssues =
     issues.invalidEntries + issues.invalidIds + issues.duplicateIds +
-    issues.invalidEmails + issues.duplicateEmails + issues.missingPasswords +
+    issues.invalidEmails + issues.duplicateEmails + issues.missingPasswords + issues.invalidPasswordHashes +
     issues.invalidStudentPinHashes + issues.invalidRoleSets + issues.invalidAccountFields;
   const legacyBlocked = issues.legacyPasswords > 0 && !options.rehashLegacyPasswords;
 

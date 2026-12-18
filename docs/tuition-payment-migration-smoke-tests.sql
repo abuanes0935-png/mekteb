@@ -18,9 +18,9 @@ VALUES
    'SMOKE-RECEIPT-001', now(), 'smoke-idempotency-001', 'smoke-test');
 
 INSERT INTO tuition_payment_allocations
-  (id, payment_id, charge_id, allocated_amount, created_by)
+  (id, payment_id, charge_id, student_id, allocated_amount, created_by)
 VALUES
-  ('smoke-allocation-001', 'smoke-payment-001', 'smoke-charge-001', 500.00, 'smoke-test');
+  ('smoke-allocation-001', 'smoke-payment-001', 'smoke-charge-001', 'smoke-student-001', 500.00, 'smoke-test');
 
 INSERT INTO tuition_payment_proofs
   (id, student_id, amount, payment_method, paid_at, private_file_key)

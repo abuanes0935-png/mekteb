@@ -21,6 +21,7 @@ const TAB_PATH: Record<NavTab, string> = {
   attendance: 'attendance',
   activity: 'activity',
   payroll: 'payroll',
+  financeReconciliation: 'finance-reconciliation',
   students: 'students',
   groups: 'groups',
   courses: 'courses',

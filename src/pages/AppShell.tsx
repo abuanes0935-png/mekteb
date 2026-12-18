@@ -54,6 +54,8 @@ import {
 import { E2eeProvider, useE2ee } from '../lib/e2eeContext.tsx';
 import { useFirebase } from '../lib/firebaseProvider.tsx';
 import { useI18n } from '../lib/i18n.tsx';
+import { StudyAudioProvider } from '../lib/studyAudio.tsx';
+import { StudyProvider } from '../lib/studyProgress.tsx';
 import { ROLE_TABS, isAdminOrOwnerRole, isValidRole, perms } from '../shared/roles.ts';
 import type { NavTab, Role, StudentMeetingAssignment } from '../shared/types.ts';
 
@@ -485,7 +487,11 @@ export function AppShell() {
   return (
     <AppDataProvider role={role}>
       <E2eeProvider role={role}>
-        <ShellInner role={role} />
+        <StudyProvider>
+          <StudyAudioProvider>
+            <ShellInner role={role} />
+          </StudyAudioProvider>
+        </StudyProvider>
       </E2eeProvider>
     </AppDataProvider>
   );

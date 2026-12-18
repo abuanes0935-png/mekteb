@@ -64,6 +64,17 @@ For a simpler and safer first cutover, invalidate all pre-cutover bearer session
 
 QR issuance must lock the account row (`SELECT ... FOR UPDATE`) and verify `is_active = true` and at least one non-student role before inserting or rotating the credential. Scan/check-in must resolve the token hash, lock the account row, re-check eligibility, and write the attendance event in the same transaction. Deactivation, role removal, QR revocation, and scan must serialize on the same account/credential rows.
 
+## Implemented draft foundations
+
+- Draft SQL migrations `0008_app_accounts_and_sessions.sql` and `0009_staff_attendance_account_foreign_keys.sql` are present and pass disposable PostgreSQL smoke tests. Account soft deletion is represented by `deleted_at`; attendance history restricts hard deletion, while QR credentials and sessions are linked to accounts.
+- `src/db/appAccount.ts` provides transaction-scoped account eligibility, role replacement, deactivation, and soft-delete primitives.
+- `src/db/appSession.ts` provides `jti` hashing and stateful SQL session create/resolve/revoke primitives. Resolution locks account before session to match the account-mutation lock order.
+- `src/db/staffAttendanceQrService.ts` provides owner/admin issue/reissue/revoke services and deterministic account lock ordering.
+- `src/db/staffAttendanceQrFlow.ts` provides a transaction-scoped check-in/check-out flow that resolves the presented token hash, locks account before credential revalidation, and writes attendance.
+- `scripts/preflight-account-snapshot.ts` runs a local, read-only, counts-only preflight against a copied JSON snapshot.
+
+These are persistence/service foundations only. No current JSON-backed account/session route has been cut over and no HTTP route or UI is connected to them.
+
 ## Migration and cutover stages
 
 1. **Inventory and freeze contract** — enumerate all account creation, update, deletion, setup, import, startup-normalization, login, portal-link login, logout, and session-revocation paths. Identify any other service writing the JSON account list. Inventory the separate student portal-link token flow as well.

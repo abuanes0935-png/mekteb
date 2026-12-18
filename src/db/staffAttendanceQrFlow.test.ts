@@ -119,6 +119,16 @@ test('validates IDs, local date format, and timestamps before SQL', async () => 
   assert.equal(calls.length, 0);
 });
 
+test('rejects a whitespace-padded staff account ID from a stored QR credential', async () => {
+  const { client, calls } = fakeClient((sql) => sql.includes('FROM staff_attendance_qr_credentials')
+    ? { rows: [{ staff_user_id: ' staff-1 ', issued_by: 'admin-1' }] }
+    : { rows: [] });
+  await assert.rejects(() => recordStaffAttendanceQrCheckIn(client, {
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
+  }), /Staff user ID/);
+  assert.equal(calls.length, 1);
+});
+
 test('rejects an unknown or revoked QR credential before account lookup', async () => {
   const { client, calls } = fakeClient(() => ({ rows: [] }));
   const result = await recordStaffAttendanceQrCheckIn(client, {

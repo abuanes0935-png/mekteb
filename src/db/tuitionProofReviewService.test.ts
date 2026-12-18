@@ -233,6 +233,14 @@ test('requires an active SQL Finance/Admin/Owner reviewer before claiming an ope
   assert.equal(fake.calls.some((call) => call.sql.includes('INSERT INTO finance_idempotency_keys')), false);
 });
 
+test('requires receipt year to match the proof payment timestamp in UTC', async () => {
+  const fake = new FakeClient();
+  await assert.rejects(() => reviewTuitionPaymentProof(asClient(fake), {
+    proofId: 'proof-1', reviewerId: 'finance-1', decision: 'approved', receiptYear: '2025',
+  }), /TUITION_RECEIPT_YEAR_MISMATCH/);
+  assert.equal(fake.calls.some((call) => call.sql.includes('INSERT INTO tuition_payments')), false);
+});
+
 test('rejects invalid receipt year and unsafe ledger amounts before posting', async () => {
   const noReceiptYear = new FakeClient();
   await assert.rejects(() => reviewTuitionPaymentProof(asClient(noReceiptYear), {

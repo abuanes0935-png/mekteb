@@ -32,6 +32,9 @@ class FakeClient {
 
   async query(sql: string, values: unknown[] = []) {
     this.calls.push({ sql, values });
+    if (sql.includes('SELECT a.id')) {
+      return { rows: [{ id: 'finance-1', is_active: true, role: 'finance' }], rowCount: 1 };
+    }
     if (sql.includes('INSERT INTO finance_idempotency_keys')) {
       return this.replayResponse
         ? { rows: [], rowCount: 0 }
@@ -159,6 +162,7 @@ test('replays a completed idempotent review without locking or rewriting the pro
   }), 'utf8').digest('hex');
   fake.query = async (sql: string, values: unknown[] = []) => {
     fake.calls.push({ sql, values });
+    if (sql.includes('SELECT a.id')) return { rows: [{ id: 'finance-1', is_active: true, role: 'finance' }], rowCount: 1 };
     if (sql.includes('INSERT INTO finance_idempotency_keys')) return { rows: [], rowCount: 0 };
     if (sql.includes('SELECT request_hash, response_json, completed_at')) {
       return { rows: [{
@@ -211,4 +215,17 @@ test('rejects invalid receipt years, malformed allocation entries and unsafe led
     receiptYear: '2026', allocations: [null as unknown as { chargeId: string; amount: string }],
   }), /allocation/);
   assert.equal(malformed.calls.length, 0);
+});
+
+test('requires an active SQL Finance/Admin/Owner reviewer before claiming an operation', async () => {
+  const fake = new FakeClient();
+  fake.query = async (sql: string, values: unknown[] = []) => {
+    fake.calls.push({ sql, values });
+    if (sql.includes('SELECT a.id')) return { rows: [{ id: 'finance-1', is_active: false, role: 'finance' }], rowCount: 1 };
+    return { rows: [], rowCount: 1 };
+  };
+  await assert.rejects(() => reviewTuitionPaymentProof(asClient(fake), {
+    proofId: 'proof-1', reviewerId: 'finance-1', decision: 'rejected',
+  }), /TUITION_PROOF_REVIEW_FORBIDDEN/);
+  assert.equal(fake.calls.some((call) => call.sql.includes('INSERT INTO finance_idempotency_keys')), false);
 });

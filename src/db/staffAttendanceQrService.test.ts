@@ -101,6 +101,9 @@ test('validates target and issuer IDs before database calls', async () => {
   await assert.rejects(() => issueSqlStaffAttendanceQrCredential(client, {
     staffUserId: '', issuedBy: 'admin-1',
   }), /Staff user ID/);
+  await assert.rejects(() => issueSqlStaffAttendanceQrCredential(client, {
+    staffUserId: ' staff-1 ', issuedBy: 'admin-1',
+  }), /Staff user ID/);
   await assert.rejects(() => revokeSqlStaffAttendanceQrCredential(client, {
     staffUserId: 'staff-1', revokedBy: '',
   }), /Revoker ID/);

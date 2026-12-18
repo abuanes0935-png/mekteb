@@ -36,6 +36,8 @@ jobs:
         run: npm run test:tuition-proof-image
       - name: Tuition proof image route handler tests
         run: npm run test:tuition-proof-image-route
+      - name: Tuition proof image HTTP authentication tests
+        run: npm run test:tuition-proof-image-http
       - name: Transaction-scoped tuition audit tests
         run: npm run test:tuition-payment-audit
       - name: Finance idempotency claim and replay tests

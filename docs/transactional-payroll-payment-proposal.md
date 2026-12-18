@@ -24,7 +24,7 @@ The current PostgreSQL mirror stores one row per payroll month in `finance_payro
 3. **Reference is not an idempotency key:** the descriptive ledger reference is not a sufficient concurrency guard by itself. A stable, unique source key must be enforced in the authoritative database.
 4. **Mutable payroll snapshot:** the payroll lines are stored as JSON in the mirror. The system needs a frozen, reviewable snapshot of the exact amounts approved for payment.
 5. **Money arithmetic:** the current payroll preparation logic sums JavaScript numbers and rounds the final total. Decimal currency calculations should not rely on binary floating-point arithmetic.
-6. **No per-employee payment evidence:** a run-level paid flag and one aggregate expense do not establish how each staff member was paid or whether a partial payment occurred.
+6. **Payment evidence:** the system should record the approved run total and confirm that each payroll line is fully settled when the single full payroll payment is recorded.
 
 ## Proposed authoritative records
 
@@ -41,7 +41,7 @@ Store one immutable line per staff member and run, containing:
 - base salary, bonuses, deductions, and net amount;
 - currency code (ETB by default);
 - source salary/adjustment identifiers where available;
-- whether the line is unpaid, partially paid, or fully paid.
+- whether the line is unpaid or fully paid. Partial settlement is not supported.
 
 A later salary or adjustment change must not silently rewrite a run that has already been approved. Corrections should create a new prepared run or an explicitly audited amendment before approval.
 
@@ -55,7 +55,7 @@ Record each actual disbursement, rather than relying only on the run status. Sug
 - idempotency key and request-payload hash;
 - reversal link and reason, when applicable.
 
-This supports full or partial disbursements without pretending that an aggregate run status proves every employee received the full amount.
+The academy has confirmed that payroll is paid in one full payment, not in installments. The event must therefore cover the complete approved payroll total; partial payment requests must be rejected.
 
 ### Finance ledger event
 
@@ -79,7 +79,7 @@ Once PostgreSQL (or another transactional database) is selected as the authorita
 1. Require an idempotency key for each payment request and validate the payload.
 2. Start a database transaction.
 3. Lock the payroll run row (or use a conditional update with a version/status predicate).
-4. Confirm that the run is approved and that the requested payment does not exceed the unpaid balance.
+4. Confirm that the run is approved and that the payment amount exactly equals the complete approved payroll total; reject partial or excess amounts.
 5. Insert the payment event using a unique idempotency key and stable source ID.
 6. Insert the matching immutable finance expense event using a unique source key.
 7. Update paid amounts/status and audit metadata.
@@ -113,7 +113,7 @@ If any step fails, roll back all database changes. A retry with the same key and
 - A client retries after a timeout with the same idempotency key: the original payment is returned.
 - Same idempotency key with different amount or currency: request is rejected.
 - Failure after payment insertion but before ledger insertion: the entire transaction rolls back.
-- Partial payment followed by a second payment: total paid never exceeds the approved net.
+- Any payment smaller or larger than the approved total is rejected; the payroll run is settled only by the complete payment.
 - Reversal: original payment and ledger event remain unchanged; linked reversing events reconcile.
 - A salary/adjustment change after approval does not change the approved payroll snapshot.
 - Decimal values reconcile exactly to two decimal places for ETB.

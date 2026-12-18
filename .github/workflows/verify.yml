@@ -27,3 +27,11 @@ jobs:
         run: npm run lint
       - name: Production build
         run: npm run build
+      - name: Upload regenerated lockfile for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regenerated-package-lock-${{ github.run_id }}
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1

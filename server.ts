@@ -848,11 +848,13 @@ const requireSqlAuth = createSessionAuthMiddleware({
     withSqlTransaction((client) => resolveSqlSessionFromToken(client, token, SESSION_SIGNING_SECRET)),
 });
 
-if (
-  process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true' &&
-  (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)
-) {
-  throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires an explicitly configured SESSION_SECRET of at least 32 characters.');
+if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.trim().length < 32) {
+    throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires an explicitly configured SESSION_SECRET of at least 32 characters.');
+  }
+  if (process.env.SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE !== 'true') {
+    throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires verified SQL account/session cutover.');
+  }
 }
 
 

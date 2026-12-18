@@ -2842,11 +2842,16 @@ async function startServer() {
       res.status(403).json({ error: 'INACTIVE' });
       return;
     }
-    const resolvedRole: Role = account.roles.includes(requestedRole)
-      ? requestedRole
-      : sec.transferCodeRole && account.roles.includes(sec.transferCodeRole)
-      ? sec.transferCodeRole
-      : 'admin';
+    const assignedRole = sec.transferCodeRole;
+    if (
+      !assignedRole ||
+      requestedRole !== assignedRole ||
+      !account.roles.includes(assignedRole)
+    ) {
+      res.status(403).json({ error: 'TRANSFER_CODE_ROLE_MISMATCH' });
+      return;
+    }
+    const resolvedRole: Role = assignedRole;
 
     sec.transferCodeHash = null;
     sec.transferCodeExpiresAt = null;

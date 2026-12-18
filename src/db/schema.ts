@@ -261,9 +261,12 @@ export const tuitionPaymentProofs = pgTable('tuition_payment_proofs', {
   createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
 }, (table) => [
   uniqueIndex('tuition_payment_proofs_id_student_unique').on(table.id, table.studentId),
-  uniqueIndex('tuition_payment_proofs_one_pending_per_student_period').on(table.studentId, table.billingPeriod).where(sql`${table.status} = 'pending'`),
+  uniqueIndex('tuition_payment_proofs_one_pending_per_student_period')
+    .on(table.studentId, table.billingPeriod)
+    .where(sql`${table.status} = 'pending'`),
   foreignKey({ name: 'tuition_proofs_payment_student_fkey', columns: [table.paymentId, table.studentId], foreignColumns: [tuitionPayments.id, tuitionPayments.studentId] }),
-  check('tuition_payment_proofs_billing_period_check', sql`${table.billingPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])
+  check('tuition_payment_proofs_billing_period_check', sql`${table.billingPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+  check('tuition_payment_proofs_amount_check', sql`${table.amount} > 0`),
   check('tuition_payment_proofs_currency_check', sql`${table.currency} = 'ETB'`),
   check('tuition_payment_proofs_method_check', sql`${table.paymentMethod} IN ('telebirr','bank')`),
   check('tuition_payment_proofs_status_check', sql`${table.status} IN ('pending','approved','rejected')`),

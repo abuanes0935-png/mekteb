@@ -6193,13 +6193,31 @@ async function startServer() {
       return;
     }
     const { entries } = req.body as { entries?: Array<{ student_id: string; score: number }> };
-    if (!Array.isArray(entries)) {
-      res.status(400).json({ error: 'Entries array required' });
+    if (!Array.isArray(entries) || entries.length > 500) {
+      res.status(400).json({ error: 'Entries array required (maximum 500)' });
       return;
     }
-    const now = new Date().toISOString();
+    const validatedEntries: Array<{ student_id: string; score: number }> = [];
+    const seenStudentIds = new Set<string>();
     for (const entry of entries) {
-      if (Number.isNaN(Number(entry.score))) continue;
+      const score = Number(entry?.score);
+      const studentId = String(entry?.student_id ?? '');
+      const st = db.students.find((student) => student.id === studentId);
+      const assigned =
+        Boolean(st) &&
+        st!.status === 'approved' &&
+        ((Boolean(st!.group_id) && exam.assigned_group_ids.includes(st!.group_id!)) ||
+          (Boolean(st!.course_id) && exam.assigned_course_ids.includes(st!.course_id!)));
+      if (!studentId || seenStudentIds.has(studentId) || !assigned ||
+          !Number.isFinite(score) || score < 0 || score > exam.total_points) {
+        res.status(400).json({ error: 'INVALID_EXAM_RESULT_ENTRY', student_id: studentId || null });
+        return;
+      }
+      seenStudentIds.add(studentId);
+      validatedEntries.push({ student_id: studentId, score });
+    }
+    const now = new Date().toISOString();
+    for (const entry of validatedEntries) {
       const existing = db.examResults.find(
         (r) => r.exam_id === exam.id && r.student_id === entry.student_id
       );
@@ -6259,20 +6277,24 @@ async function startServer() {
       }
       const key = parts[0].toLowerCase();
       const score = Number(parts[1]);
-      if (Number.isNaN(score)) {
+      if (!Number.isFinite(score) || score < 0 || score > exam.total_points) {
         unmatched.push(line);
         continue;
       }
       const normalizedDigits = key.replace(/\D/g, '');
-      const st = db.students.find(
+      const matches = db.students.filter(
         (s) =>
-          s.full_name.toLowerCase() === key ||
-          (normalizedDigits.length >= 6 && s.phone.replace(/\D/g, '').endsWith(normalizedDigits.slice(-9)))
+          s.status === 'approved' &&
+          ((Boolean(s.group_id) && exam.assigned_group_ids.includes(s.group_id!)) ||
+            (Boolean(s.course_id) && exam.assigned_course_ids.includes(s.course_id!))) &&
+          (s.full_name.toLowerCase() === key ||
+            (normalizedDigits.length >= 8 && s.phone.replace(/\D/g, '').endsWith(normalizedDigits.slice(-9))))
       );
-      if (!st) {
+      if (matches.length !== 1) {
         unmatched.push(line);
         continue;
       }
+      const st = matches[0];
       const existing = db.examResults.find((r) => r.exam_id === exam.id && r.student_id === st.id);
       if (existing) {
         existing.score = score;

@@ -1,5 +1,5 @@
-import { relations } from 'drizzle-orm';
-import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { relations, sql } from 'drizzle-orm';
+import { boolean, integer, numeric, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -53,6 +53,24 @@ export const savedContacts = pgTable('saved_contacts', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+export const financeTransactions = pgTable('finance_transactions', {
+  id: serial('id').primaryKey(),
+  externalId: text('external_id').notNull().unique(),
+  type: text('type').notNull(),
+  category: text('category').notNull(),
+  amountEtb: numeric('amount_etb', { precision: 14, scale: 2 }).notNull(),
+  description: text('description').notNull(),
+  paymentMethod: text('payment_method').notNull(),
+  reference: text('reference'),
+  occurredAt: text('occurred_at').notNull(),
+  createdBy: text('created_by').notNull(),
+  createdAt: text('created_at').notNull(),
+}, (table) => ({
+  referenceLowerUnique: uniqueIndex('finance_transactions_reference_lower_uidx')
+    .on(table.reference)
+    .where(sql` ${table.reference} IS NOT NULL `),
+}));
 
 export const financeSalaries = pgTable('finance_salaries', {
   id: serial('id').primaryKey(),

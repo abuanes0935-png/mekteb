@@ -185,6 +185,34 @@ const SESSION_SIGNING_SECRET =
   (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+function registerSession(
+  db: ReturnType<typeof loadDb>,
+  account: AccountRecord,
+  role: Role
+): string {
+  const now = Date.now();
+  for (const [key, session] of Object.entries(db.sessions)) {
+    const createdMs = Date.parse(session.createdAt);
+    if (!Number.isFinite(createdMs) || now - createdMs > SESSION_TTL_MS) {
+      delete db.sessions[key];
+    }
+  }
+  const sameRoleEntries = Object.entries(db.sessions)
+    .filter(([, session]) => session.userId === account.id && session.role === role)
+    .sort((a, b) => (a[1].createdAt < b[1].createdAt ? -1 : 1));
+  while (sameRoleEntries.length >= 8) {
+    const oldest = sameRoleEntries.shift();
+    if (oldest) delete db.sessions[oldest[0]];
+  }
+  const token = issueSessionToken(account, role);
+  db.sessions[token] = {
+    userId: account.id,
+    role,
+    createdAt: new Date(now).toISOString(),
+  };
+  return token;
+}
+
 function issueSessionToken(user: AccountRecord, role: Role): string {
   const now = Date.now();
   return signSignedSessionToken({

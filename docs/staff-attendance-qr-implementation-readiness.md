@@ -9,6 +9,7 @@
 - Existing permission policy already separates administration from self-attendance:
   - `perms.manageStaffAttendance`: owner and admin only.
   - `perms.recordOwnAttendance`: owner, admin, finance, supervisor, operator, media officer, QA, and ustaz.
+- `src/shared/staffAttendanceDate.ts` derives the attendance calendar date from the `Africa/Addis_Ababa` timezone, independent of the browser or server's default timezone. Boundary tests are included.
 - Draft migration `drizzle/0007_staff_attendance_qr.sql` provides one active credential row per staff account, revocation timestamp, and one attendance record per staff member per local date.
 - PostgreSQL disposable migration smoke tests cover the draft schema constraints.
 
@@ -27,7 +28,7 @@ Do not implement QR scan check-in/out as a JSON read-modify-write operation. Con
 5. Implement scan handling in one SQL transaction:
    - resolve only an active, non-revoked credential;
    - resolve an active non-student account;
-   - use the server clock and the agreed Africa/Addis_Ababa attendance-day boundary;
+   - use the server clock and `getStaffAttendanceDate` for the Africa/Addis_Ababa attendance-day boundary;
    - atomically insert check-in or conditionally update check-out;
    - rely on the unique staff/date constraint and conditional updates to reject duplicates and replay;
    - return generic invalid/revoked-token errors without exposing account details.

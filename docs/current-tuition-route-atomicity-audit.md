@@ -191,3 +191,18 @@ The workflow change has been committed, but its run result is not yet visible at
 The first real PostgreSQL 16 smoke run confirmed the migration applies successfully and all earlier constraints passed, but the proof/student mismatch fixture failed for the wrong reason: it reused a payment already linked to an approved proof, so the single-proof-per-payment unique constraint fired before the composite student-ownership foreign key could be exercised.
 
 The fixture now uses a second payment belonging to the other student and deliberately pairs it with the first student's proof record. This isolates the intended composite foreign-key violation. The fixture correction is committed; the next PostgreSQL CI run must pass before this smoke test is considered green.
+
+## CI verification result — disposable PostgreSQL and full verify (2026-12-18)
+
+The corrected working-branch commit `e66abc0216be046f5ac364635e40f4ef5f08273f` completed GitHub Actions run [50331004743](https://github.com/abuanes0935-png/mekteb/actions/runs/50331004743) successfully.
+
+Verified jobs and relevant steps:
+
+- `verify`: passed all finance reconciliation, tuition validation, transaction-scoped ledger and receipt sequence, proof review, schema consistency, proof-image decoder/handler/HTTP authentication, audit, and idempotency tests; security diagnostics; TypeScript check; and production build.
+- `postgres-migration-smoke`: PostgreSQL 16 service initialized; normalized tuition migration applied; all migration integrity smoke tests passed, including the deliberately mismatched student ownership cases for allocation, proof-payment link, and adjustment.
+
+This supersedes the earlier notes above that said the corrected fixture or smoke run was still awaiting verification.
+
+### Verification boundary
+
+The PostgreSQL service was a fresh disposable CI database only. This result does **not** mean the migration has been applied to production, that production database credentials or persistent storage are configured, or that the live tuition routes have been cut over. The current JSON-backed route remains authoritative. Private proof-image object storage, legacy-to-SQL identity/backfill mapping, Finance policy decisions, reconciliation, and independent-connection service-level integration tests remain blockers. No production database, payment records, or deployment were touched.

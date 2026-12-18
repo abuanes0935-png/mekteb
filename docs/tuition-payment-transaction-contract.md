@@ -4,6 +4,26 @@
 
 This document defines the application-service contract required before tuition payment routes are moved from the JSON snapshot to PostgreSQL. It is a design specification only: it does not change routes, write data, apply migrations, or enable payment processing.
 
+
+## Existing JSON-route behavior and cutover gap (verified 2026-12-18)
+
+The currently active application route is still the legacy JSON implementation. It currently:
+- permits only one direct tuition payment per student and covered month;
+- blocks a second payment when a proof for that student/month is pending;
+- checks duplicate provider/reference values by scanning the JSON payment, proof, and finance-transaction collections;
+- creates receipt numbers using the `ALF-TUI-<year>-<sequence>` format by scanning JSON payments;
+- writes the tuition payment and income ledger entry to the JSON snapshot before returning success.
+
+These checks are not concurrency-safe across multiple server processes. The route has not been switched to the normalized PostgreSQL tables.
+
+The normalized schema is more flexible than the legacy route: allocations can represent multiple payments against a charge and a payment can be allocated across charges. Do not silently change the user-visible installment policy during cutover. Finance must confirm whether partial installments, multiple payments per month, and one proof covering multiple months are allowed. Until that confirmation, the legacy single-payment-per-month behavior is a compatibility constraint, not proof that the business policy requires it.
+
+The migration also contains both a per-payment `idempotency_key` and a general `finance_idempotency_keys.operation_key`. The eventual service must define one canonical key strategy and ensure both mechanisms cannot diverge or permit duplicate payment creation.
+
+The legacy receipt prefix is known from code, but the receipt sequence scope and reset policy still require Finance confirmation before the SQL sequence is used. A calendar-year scope is implied by the existing format; it is not authorization to change historical numbering or issue numbers differently.
+
+The current proof route stores image data in the JSON snapshot. The normalized schema expects a private object-storage key. Do not migrate or approve proofs until a private storage provider, upload limits, access control, retention, and legacy proof migration strategy are implemented and tested.
+
 ## Required transaction boundary
 
 Every accepted tuition payment must be committed as one database transaction containing:

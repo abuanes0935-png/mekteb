@@ -24,4 +24,8 @@ test('disposable SQL schema and valid allocation fixture include student ownersh
   assert.match(disposableSchema, /FOREIGN KEY \(payment_id, student_id\) REFERENCES tuition_payments_test\(id, student_id\)/);
   assert.match(disposableSchema, /FOREIGN KEY \(charge_id, student_id\) REFERENCES tuition_charges_test\(id, student_id\)/);
   assert.match(disposableChecks, /\(id, payment_id, charge_id, student_id, allocated_amount, created_by\)/);
+  const smoke = readFileSync(new URL('../../docs/tuition-payment-migration-smoke-tests.sql', import.meta.url), 'utf8');
+  assert.match(smoke, /cross-student allocation was accepted/);
+  assert.match(smoke, /cross-student proof\/payment link was accepted/);
+  assert.match(smoke, /cross-student adjustment was accepted/);
 });

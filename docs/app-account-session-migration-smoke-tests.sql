@@ -139,16 +139,23 @@ VALUES ('qr-account-smoke-1', repeat('a', 64), 'qr-account-smoke-1');
 
 DO $$
 DECLARE
+  locked_account_id TEXT;
   locked_staff_user_id TEXT;
 BEGIN
+  SELECT id INTO locked_account_id
+    FROM app_accounts
+   WHERE id = 'qr-account-smoke-1' AND is_active = TRUE AND deleted_at IS NULL
+   FOR UPDATE;
+
   SELECT staff_user_id INTO locked_staff_user_id
     FROM staff_attendance_qr_credentials
    WHERE token_hash = repeat('a', 64) AND revoked_at IS NULL
    LIMIT 1
    FOR SHARE;
 
-  IF locked_staff_user_id IS DISTINCT FROM 'qr-account-smoke-1' THEN
-    RAISE EXCEPTION 'active QR credential did not resolve under shared lock';
+  IF locked_account_id IS DISTINCT FROM 'qr-account-smoke-1'
+     OR locked_staff_user_id IS DISTINCT FROM locked_account_id THEN
+    RAISE EXCEPTION 'active QR credential did not resolve under account-first shared lock';
   END IF;
 END $$;
 

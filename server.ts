@@ -4562,6 +4562,10 @@ async function startServer() {
     const db = loadDb();
     const role = req.activeRole!;
     const user = req.authUser!;
+    if (!['admin', 'owner', 'supervisor'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
     const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
     const cases =
       role === 'supervisor'
@@ -4573,7 +4577,11 @@ async function startServer() {
       role === 'supervisor'
         ? db.aiFollowupReviews.filter((r) => r.user_id === user.id)
         : db.aiFollowupReviews;
-    res.json({ cases, notes, reviews, students: db.students });
+    const students =
+      role === 'supervisor'
+        ? db.students.filter((st) => st.status === 'approved' && st.group_id && ownGroupIds.has(st.group_id))
+        : db.students;
+    res.json({ cases, notes, reviews, students });
   });
 
   app.post('/api/followups', requireAuth, (req: AuthedRequest, res) => {
@@ -4582,6 +4590,8 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
     const { student_id, student_name, group_id, category, details, outcome } = req.body as {
       student_id?: string | null;
       student_name?: string;
@@ -4590,10 +4600,38 @@ async function startServer() {
       details?: string;
       outcome?: 'case_open' | 'case_in_progress' | 'case_resolved';
     };
-    const resolvedStudent = student_id ? db.students.find((s) => s.id === student_id) : undefined;
-    const finalName = resolvedStudent?.full_name || student_name?.trim();
-    if (!finalName || !details?.trim()) {
-      res.status(400).json({ error: 'Student name and details required' });
+    const resolvedStudent = student_id ? db.students.find((st) => st.id === student_id) : undefined;
+    if (student_id && !resolvedStudent) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    if (role === 'supervisor') {
+      if (!resolvedStudent || resolvedStudent.status !== 'approved' || !resolvedStudent.group_id || !ownGroupIds.has(resolvedStudent.group_id)) {
+        res.status(403).json({ error: 'Student is outside your assigned groups' });
+        return;
+      }
+      if (group_id && group_id !== resolvedStudent.group_id) {
+        res.status(400).json({ error: 'Group must match the selected student' });
+        return;
+      }
+    }
+    const finalGroupId = resolvedStudent?.group_id ?? group_id ?? null;
+    if (finalGroupId && !db.groups.some((g) => g.id === finalGroupId)) {
+      res.status(400).json({ error: 'Invalid group' });
+      return;
+    }
+    const finalName = resolvedStudent?.full_name || (role === 'admin' ? student_name?.trim() : '');
+    if (!finalName || !details?.trim() || details.trim().length > 3000) {
+      res.status(400).json({ error: 'Student name and details (1–3000 characters) required' });
+      return;
+    }
+    if (category && !['dropout', 'returning', 'needs_help'].includes(category)) {
+      res.status(400).json({ error: 'Invalid category' });
+      return;
+    }
+    if (outcome && !['case_open', 'case_in_progress', 'case_resolved'].includes(outcome)) {
+      res.status(400).json({ error: 'Invalid outcome' });
       return;
     }
     const now = new Date().toISOString();
@@ -4601,13 +4639,13 @@ async function startServer() {
       id: makeId('case'),
       student_id: resolvedStudent?.id ?? null,
       student_name: finalName,
-      group_id: group_id ?? resolvedStudent?.group_id ?? null,
+      group_id: finalGroupId,
       category: category ?? 'needs_help',
       details: details.trim(),
       outcome: outcome ?? 'case_open',
       priority: null,
       next_action: null,
-      created_by: req.authUser!.id,
+      created_by: user.id,
       created_at: now,
       updated_at: now,
     };
@@ -4622,16 +4660,53 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
     const item = db.studentCases.find((c) => c.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Case not found' });
       return;
     }
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    if (role === 'supervisor' && (!item.group_id || !ownGroupIds.has(item.group_id))) {
+      res.status(403).json({ error: 'Case is outside your assigned groups' });
+      return;
+    }
     const { category, details, outcome, group_id } = req.body as Partial<typeof item>;
-    if (category) item.category = category;
+    if (category !== undefined && !['dropout', 'returning', 'needs_help'].includes(category)) {
+      res.status(400).json({ error: 'Invalid category' });
+      return;
+    }
+    if (outcome !== undefined && !['case_open', 'case_in_progress', 'case_resolved'].includes(outcome)) {
+      res.status(400).json({ error: 'Invalid outcome' });
+      return;
+    }
+    if (details !== undefined && (typeof details !== 'string' || !details.trim() || details.trim().length > 3000)) {
+      res.status(400).json({ error: 'Details must be 1–3000 characters' });
+      return;
+    }
+    if (group_id !== undefined) {
+      const nextGroupId = group_id || null;
+      if (nextGroupId && !db.groups.some((g) => g.id === nextGroupId)) {
+        res.status(400).json({ error: 'Invalid group' });
+        return;
+      }
+      if (role === 'supervisor' && (!nextGroupId || !ownGroupIds.has(nextGroupId))) {
+        res.status(403).json({ error: 'Cannot move a case outside your assigned groups' });
+        return;
+      }
+      if (item.student_id) {
+        const linkedStudent = db.students.find((st) => st.id === item.student_id);
+        if (linkedStudent && linkedStudent.group_id !== nextGroupId) {
+          res.status(400).json({ error: 'Group must match the linked student' });
+          return;
+        }
+      }
+      item.group_id = nextGroupId;
+    }
+    if (category !== undefined) item.category = category;
     if (details !== undefined) item.details = details.trim();
-    if (outcome) item.outcome = outcome;
-    if (group_id !== undefined) item.group_id = group_id || null;
+    if (outcome !== undefined) item.outcome = outcome;
     item.updated_at = new Date().toISOString();
     saveDb();
     res.json({ item });
@@ -4643,6 +4718,11 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const exists = db.studentCases.some((c) => c.id === req.params.id);
+    if (!exists) {
+      res.status(404).json({ error: 'Case not found' });
+      return;
+    }
     db.studentCases = db.studentCases.filter((c) => c.id !== req.params.id);
     db.caseNotes = db.caseNotes.filter((n) => n.case_id !== req.params.id);
     saveDb();
@@ -4655,23 +4735,34 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
     const item = db.studentCases.find((c) => c.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Case not found' });
+      return;
+    }
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    if (role === 'supervisor' && (!item.group_id || !ownGroupIds.has(item.group_id))) {
+      res.status(403).json({ error: 'Case is outside your assigned groups' });
       return;
     }
     const { contact_method, note } = req.body as {
       contact_method?: 'call' | 'visit' | 'message' | 'meeting' | 'other';
       note?: string;
     };
-    if (!note?.trim()) {
-      res.status(400).json({ error: 'Note text required' });
+    if (!note?.trim() || note.trim().length > 3000) {
+      res.status(400).json({ error: 'Note text (1–3000 characters) required' });
+      return;
+    }
+    if (contact_method && !['call', 'visit', 'message', 'meeting', 'other'].includes(contact_method)) {
+      res.status(400).json({ error: 'Invalid contact method' });
       return;
     }
     const created = {
       id: makeId('cn'),
       case_id: item.id,
-      author_id: req.authUser!.id,
+      author_id: user.id,
       contact_method: contact_method ?? 'call',
       note: note.trim(),
       created_at: new Date().toISOString(),

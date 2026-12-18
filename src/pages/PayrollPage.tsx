@@ -998,7 +998,7 @@ export function PayrollPage() {
               <Card>
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="font-semibold text-foreground">Student payment receipt review</h2>
-                  <span className="text-xs text-muted-foreground">{tuitionProofs.filter((proof) => proof.status === 'pending').length} pending</span>
+                  <span className="text-xs text-muted-foreground">{tuitionProofsUnavailable ? '—' : `${tuitionProofs.filter((proof) => proof.status === 'pending').length} pending`}</span>
                 </div>
                 {tuitionProofsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionProofs.filter((proof) => proof.status === 'pending').length === 0 ? <EmptyState message="No payment receipts waiting for review." /> : (
                   <div className="grid gap-4 md:grid-cols-2">
@@ -1016,7 +1016,7 @@ export function PayrollPage() {
               <Card>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-semibold text-foreground">{t('unpaidTuitionMonths')}</h2>
-                  <span className="text-xs text-muted-foreground">{tuitionArrears.length} {t('students')}</span>
+                  <span className="text-xs text-muted-foreground">{tuitionPaymentsUnavailable ? '—' : `${tuitionArrears.length} ${t('students')}`}</span>
                 </div>
                 <p className="mb-3 text-xs text-muted-foreground">{t('unpaidTuitionMonthsNote')}</p>
                 {tuitionPaymentsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionArrears.length === 0 ? <EmptyState message={t('noUnpaidTuitionMonths')} /> : (
@@ -1041,7 +1041,7 @@ export function PayrollPage() {
               <Card>
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="font-semibold text-foreground">{t('tuitionPaymentHistory')}</h2>
-                  <span className="text-xs text-muted-foreground">{tuitionPayments.length} {t('records')}</span>
+                  <span className="text-xs text-muted-foreground">{tuitionPaymentsUnavailable ? '—' : `${tuitionPayments.length} ${t('records')}`}</span>
                 </div>
                 {tuitionPaymentsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionPayments.length === 0 ? <EmptyState message={t('noTuitionPayments')} /> : (
                   <div className="overflow-x-auto">

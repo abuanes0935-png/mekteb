@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
+import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -184,43 +185,16 @@ const SESSION_SIGNING_SECRET =
   (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-function passwordVersionTag(storedPassword: string): string {
-  return crypto.createHash('sha256').update(storedPassword || '', 'utf8').digest('hex').slice(0, 12);
-}
-
 function issueSessionToken(user: AccountRecord, role: Role): string {
   const now = Date.now();
-  const payload = {
+  return signSignedSessionToken({
     uid: user.id,
     role,
     pv: passwordVersionTag(user.password),
     iat: now,
     exp: now + SESSION_TTL_MS,
     jti: crypto.randomBytes(8).toString('hex'),
-  };
-  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(b64).digest('base64url');
-  return `v2.${b64}.${sig}`;
-}
-
-function registerSession(db: ReturnType<typeof loadDb>, account: AccountRecord, role: Role): string {
-  const now = Date.now();
-  for (const [k, s] of Object.entries(db.sessions)) {
-    const createdMs = Date.parse(s.createdAt);
-    if (!Number.isFinite(createdMs) || now - createdMs > SESSION_TTL_MS) {
-      delete db.sessions[k];
-    }
-  }
-  const sameRoleEntries = Object.entries(db.sessions)
-    .filter(([, s]) => s.userId === account.id && s.role === role)
-    .sort((a, b) => (a[1].createdAt < b[1].createdAt ? -1 : 1));
-  while (sameRoleEntries.length >= 8) {
-    const oldest = sameRoleEntries.shift();
-    if (oldest) delete db.sessions[oldest[0]];
-  }
-  const token = issueSessionToken(account, role);
-  db.sessions[token] = { userId: account.id, role, createdAt: new Date(now).toISOString() };
-  return token;
+  }, SESSION_SIGNING_SECRET);
 }
 
 function resolveSessionFromToken(
@@ -243,45 +217,18 @@ function resolveSessionFromToken(
     }
     return { user, role: sess.role, issuedAtMs: createdMs };
   }
-  if (!token.startsWith('v2.')) return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [, b64, sig] = parts;
-  if (!b64 || !sig) return null;
-  try {
-    const expectedSig = crypto
-      .createHmac('sha256', SESSION_SIGNING_SECRET)
-      .update(b64)
-      .digest('base64url');
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    const actualBuf = Buffer.from(sig, 'utf8');
-    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-      return null;
-    }
-    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8')) as {
-      uid?: string;
-      role?: Role;
-      pv?: string;
-      iat?: number;
-      exp?: number;
-    };
-    if (!payload.uid || typeof payload.exp !== 'number' || typeof payload.iat !== 'number') {
-      return null;
-    }
-    if (Date.now() > payload.exp) return null;
-    const user = db.accounts.find((a) => a.id === payload.uid && a.is_active);
-    if (!user) return null;
-    if (payload.pv !== passwordVersionTag(user.password)) return null;
-    if (user.sessions_revoked_before && payload.iat < user.sessions_revoked_before) return null;
-    db.sessions[token] = {
-      userId: user.id,
-      role: payload.role,
-      createdAt: new Date(payload.iat).toISOString(),
-    };
-    return { user, role: payload.role, issuedAtMs: payload.iat };
-  } catch {
-    return null;
-  }
+  const payload = verifySignedSessionToken(token, SESSION_SIGNING_SECRET);
+  if (!payload) return null;
+  const user = db.accounts.find((a) => a.id === payload.uid && a.is_active);
+  if (!user) return null;
+  if (payload.pv !== passwordVersionTag(user.password)) return null;
+  if (user.sessions_revoked_before && payload.iat < user.sessions_revoked_before) return null;
+  db.sessions[token] = {
+    userId: user.id,
+    role: payload.role,
+    createdAt: new Date(payload.iat).toISOString(),
+  };
+  return { user, role: payload.role, issuedAtMs: payload.iat };
 }
 
 function hashStudentLinkToken(rawToken: string): string {

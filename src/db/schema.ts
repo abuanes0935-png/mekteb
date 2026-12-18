@@ -1,5 +1,5 @@
-import { relations, sql } from 'drizzle-orm';
-import { boolean, integer, numeric, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { relations } from 'drizzle-orm';
+import { boolean, integer, numeric, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -66,11 +66,7 @@ export const financeTransactions = pgTable('finance_transactions', {
   occurredAt: text('occurred_at').notNull(),
   createdBy: text('created_by').notNull(),
   createdAt: text('created_at').notNull(),
-}, (table) => ({
-  referenceLowerUnique: uniqueIndex('finance_transactions_reference_lower_uidx')
-    .on(sql`lower(${table.reference})`)
-    .where(sql`${table.reference} IS NOT NULL`),
-}));
+});
 
 export const financeSalaries = pgTable('finance_salaries', {
   id: serial('id').primaryKey(),

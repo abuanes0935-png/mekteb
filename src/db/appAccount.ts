@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { ROLES, isValidRole } from '../shared/roles.ts';
-import type { Role } from '../shared/types.ts';
+import type { AccountRecord, Role } from '../shared/types.ts';
 
 const ROLE_SET = new Set<string>(ROLES);
 
@@ -76,6 +76,67 @@ export async function lockSqlAppAccount(
 }
 
 /** Lock and return only active accounts with at least one non-student role. */
+export async function findSqlAccountForAuth(
+  client: PoolClient,
+  userIdInput: unknown
+): Promise<AccountRecord | null> {
+  const userId = requireId(userIdInput, 'User ID');
+  const result = await client.query<{
+    id: string;
+    email_normalized: string;
+    password_hash: string;
+    full_name: string;
+    phone: string;
+    is_active: boolean;
+    student_id: string | null;
+    student_pin_hash: string | null;
+    created_at: Date;
+    sessions_revoked_before: Date | null;
+    role: string | null;
+  }>(
+    'SELECT a.id, a.email_normalized, a.password_hash, a.full_name, a.phone, a.is_active, ' +
+      'a.student_id, a.student_pin_hash, a.created_at, a.sessions_revoked_before, r.role ' +
+      'FROM app_accounts a LEFT JOIN app_account_roles r ON r.user_id = a.id ' +
+      'WHERE a.id = $1 AND a.deleted_at IS NULL AND a.is_active = TRUE ' +
+      'ORDER BY r.role FOR SHARE OF a',
+    [userId]
+  );
+  if (!result.rows.length) return null;
+  const first = result.rows[0];
+  if (
+    first.id !== userId ||
+    typeof first.email_normalized !== 'string' ||
+    typeof first.password_hash !== 'string' ||
+    typeof first.full_name !== 'string' ||
+    typeof first.phone !== 'string' ||
+    first.is_active !== true ||
+    !(first.created_at instanceof Date) ||
+    !Number.isFinite(first.created_at.getTime())
+  ) {
+    throw new Error('SQL account auth record is malformed.');
+  }
+  const roles = [...new Set(result.rows.map((row) => row.role).filter((role): role is string => Boolean(role)))];
+  if (!roles.length || roles.some((role) => !isValidRole(role))) return null;
+  const revokedBefore = first.sessions_revoked_before ?? null;
+  if (revokedBefore !== null && (!(revokedBefore instanceof Date) || !Number.isFinite(revokedBefore.getTime()))) {
+    throw new Error('SQL account session revocation cutoff is malformed.');
+  }
+
+  return {
+    id: first.id,
+    email: first.email_normalized,
+    password: first.password_hash,
+    full_name: first.full_name,
+    phone: first.phone,
+    is_active: true,
+    roles: roles as Role[],
+    student_id: first.student_id,
+    student_pin_hash: first.student_pin_hash,
+    sessions_revoked_before: revokedBefore?.getTime(),
+    created_at: first.created_at.toISOString(),
+  };
+}
+
 export async function lockEligibleSqlStaffAccount(
   client: PoolClient,
   userId: string

@@ -10,28 +10,33 @@ export interface TuitionPaymentAllocationRequest {
 
 export type TuitionAllocationValidation =
   | { ok: true; amountCents: bigint; allocations: Array<{ chargeId: string; amountCents: bigint }> }
-  | { ok: false; code: 'invalid_amount' | 'invalid_allocations' | 'duplicate_charge' | 'allocation_total_mismatch'; message: string };
+  | { ok: false; code: 'invalid_request' | 'invalid_amount' | 'invalid_allocations' | 'duplicate_charge' | 'allocation_total_mismatch'; message: string };
 
-function parsePositiveEtbCents(value: string): bigint | null {
+function parsePositiveEtbCents(value: unknown): bigint | null {
   // Accept canonical decimal strings only; avoid JS floating-point currency math.
-  if (!/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,2})?$/.test(value)) return null;
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,2})?$/.test(value)) return null;
   const [whole, fraction = ''] = value.split('.');
   const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
   return cents > 0n ? cents : null;
 }
 
 /**
- * Pure request validation for the normalized tuition transaction boundary.
+ * Pure validation at the untrusted request boundary.
  * Database row locks must still re-check each charge's live outstanding balance.
  */
 export function validateTuitionPaymentAllocations(
-  input: TuitionPaymentAllocationRequest
+  input: unknown
 ): TuitionAllocationValidation {
-  const amountCents = parsePositiveEtbCents(input.amount);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, code: 'invalid_request', message: 'A valid payment request object is required.' };
+  }
+
+  const request = input as Record<string, unknown>;
+  const amountCents = parsePositiveEtbCents(request.amount);
   if (amountCents === null) {
     return { ok: false, code: 'invalid_amount', message: 'Payment amount must be a positive ETB decimal with at most two fraction digits.' };
   }
-  if (!Array.isArray(input.allocations) || input.allocations.length === 0 || input.allocations.length > 100) {
+  if (!Array.isArray(request.allocations) || request.allocations.length === 0 || request.allocations.length > 100) {
     return { ok: false, code: 'invalid_allocations', message: 'At least one and no more than 100 charge allocations are required.' };
   }
 
@@ -39,8 +44,12 @@ export function validateTuitionPaymentAllocations(
   const allocations: Array<{ chargeId: string; amountCents: bigint }> = [];
   let allocatedCents = 0n;
 
-  for (const allocation of input.allocations) {
-    if (!allocation || typeof allocation.chargeId !== 'string'
+  for (const candidate of request.allocations) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      return { ok: false, code: 'invalid_allocations', message: 'Each allocation must be a valid object.' };
+    }
+    const allocation = candidate as Record<string, unknown>;
+    if (typeof allocation.chargeId !== 'string'
       || allocation.chargeId.trim() !== allocation.chargeId
       || allocation.chargeId.length === 0 || allocation.chargeId.length > 200
       || typeof allocation.amount !== 'string') {

@@ -159,6 +159,8 @@ export async function reviewTuitionPaymentProof(
     return { status: 'rejected', proofId };
   }
 
+  if (!receiptYear) throw new Error('A receipt year is required for approval.');
+
   const validation = validateTuitionPaymentAllocations({
     amount: proof.amount,
     allocations: normalizedAllocations,

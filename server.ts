@@ -5242,15 +5242,42 @@ async function startServer() {
     const description = typeof body.description === 'string' ? body.description.trim() : '';
     const paymentMethod = body.payment_method;
     const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+    const idempotencyKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim().toLowerCase() : '';
     const amount = Number(body.amount_etb);
     const occurredAt = typeof body.occurred_at === 'string' ? body.occurred_at : '';
     if ((type !== 'income' && type !== 'expense') || !category || category.length > 80
       || !description || description.length > 500 || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
       || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
-      || reference.length > 120 || !/^\d{4}-\d{2}-\d{2}$/.test(occurredAt)
+      || reference.length > 120
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(idempotencyKey)
+      || !/^\d{4}-\d{2}-\d{2}$/.test(occurredAt)
       || Number.isNaN(Date.parse(occurredAt + 'T00:00:00Z'))
       || new Date(occurredAt + 'T00:00:00Z').toISOString().slice(0, 10) !== occurredAt) {
       res.status(400).json({ error: 'Enter a valid type, category, amount, payment method, description and date' });
+      return;
+    }
+    const transactionId = `fin_${idempotencyKey}`;
+    const existingRequest = db.financeTransactions.find((item) => item.id === transactionId);
+    if (existingRequest) {
+      const sameRequest = existingRequest.type === type
+        && existingRequest.category === category
+        && existingRequest.amount_etb === Math.round(amount * 100) / 100
+        && existingRequest.description === description
+        && existingRequest.payment_method === paymentMethod
+        && (existingRequest.reference ?? '') === reference
+        && existingRequest.occurred_at.slice(0, 10) === occurredAt;
+      if (!sameRequest) {
+        res.status(409).json({ error: 'This transaction request key was already used with different details' });
+        return;
+      }
+      try {
+        await upsertSqlFinanceTransaction(existingRequest);
+      } catch (error) {
+        console.error('[cloudsql:finance:transaction-retry]', error);
+        res.status(503).json({ error: 'Transaction is saved locally, but database synchronization is still unavailable. Please retry this same submission later.' });
+        return;
+      }
+      res.status(200).json({ transaction: existingRequest, duplicate: true });
       return;
     }
     if (reference && (
@@ -5262,7 +5289,7 @@ async function startServer() {
       return;
     }
     const transaction: FinanceTransaction = {
-      id: makeId('fin'),
+      id: transactionId,
       type,
       category,
       amount_etb: Math.round(amount * 100) / 100,

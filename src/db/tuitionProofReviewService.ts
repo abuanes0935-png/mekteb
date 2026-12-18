@@ -3,7 +3,6 @@ import type { PoolClient } from 'pg';
 import type { FinanceTransaction } from '../shared/types.ts';
 import { perms } from '../shared/roles.ts';
 import { lockSqlAppAccount } from './appAccount.ts';
-import { validateTuitionPaymentAllocations, type TuitionAllocationInput } from '../shared/tuitionPaymentValidation.ts';
 import { appendTuitionPaymentAuditEvent } from './tuitionPaymentAudit.ts';
 import { claimFinanceIdempotency, completeFinanceIdempotency } from './financeIdempotency.ts';
 import { allocateFinanceReceiptSequence } from './financeReceiptSequence.ts';
@@ -19,7 +18,6 @@ export interface ReviewTuitionPaymentProofInput {
   reviewerId: string;
   decision: 'approved' | 'rejected';
   reviewNote?: string | null;
-  allocations?: TuitionAllocationInput[];
   /** Required for approval; caller supplies the agreed receipt-year policy. */
   receiptYear?: string;
 }
@@ -32,6 +30,7 @@ export type ReviewTuitionPaymentProofResult =
 interface LockedCharge {
   id: string;
   student_id: string;
+  billing_period: string;
   amount_due: string;
   status: string;
 }
@@ -52,7 +51,7 @@ function parseEtbCents(value: string): bigint {
 }
 
 function formatEtbCents(cents: bigint): string {
-  if (cents < 0n) throw new Error('ETB amount cannot be negative.');
+  if (cents <= 0n) throw new Error('ETB payment amount must be positive.');
   return String(cents / 100n) + '.' + String(cents % 100n).padStart(2, '0');
 }
 
@@ -68,16 +67,15 @@ function canonicalRequestHash(input: {
   decision: 'approved' | 'rejected';
   reviewNote: string | null;
   receiptYear: string | null;
-  allocations: Array<{ chargeId: string; amount: string }>;
 }): string {
   return createHash('sha256').update(JSON.stringify(input), 'utf8').digest('hex');
 }
 
 /**
- * Approve or reject a pending proof using the caller's SQL transaction.
- * Approval requires explicit charge allocations and a receipt year. Any charge
- * with existing adjustments is rejected until adjustment accounting semantics
- * are implemented; this avoids silently miscalculating outstanding balances.
+ * Approve or reject a normalized SQL proof on the caller's transaction.
+ * Approval maps the proof's student_id + billing_period to exactly one monthly
+ * charge, preserving the current one-payment-per-student/month policy.
+ * Any adjustment row blocks approval until adjustment semantics are defined.
  */
 export async function reviewTuitionPaymentProof(
   client: PoolClient,
@@ -85,43 +83,29 @@ export async function reviewTuitionPaymentProof(
 ): Promise<ReviewTuitionPaymentProofResult> {
   if (!input || typeof input !== 'object') throw new Error('A valid proof review request is required.');
   const proofId = requiredId(input.proofId, 'proof ID');
-  const reviewerId = requiredId(input?.reviewerId, 'reviewer ID');
+  const reviewerId = requiredId(input.reviewerId, 'reviewer ID');
   if (input.decision !== 'approved' && input.decision !== 'rejected') {
     throw new Error('A valid proof review decision is required.');
   }
-  if (input.reviewNote != null && typeof input.reviewNote !== 'string') throw new Error('Review note must be text.');
+  if (input.reviewNote != null && typeof input.reviewNote !== 'string') {
+    throw new Error('Review note must be text.');
+  }
   const reviewNote = input.reviewNote?.trim() || null;
   if (reviewNote && reviewNote.length > 400) throw new Error('Review note is too long.');
 
   let receiptYear: string | null = null;
-  let normalizedAllocations: Array<{ chargeId: string; amount: string }> = [];
   if (input.decision === 'approved') {
     if (typeof input.receiptYear !== 'string' || !/^\d{4}$/.test(input.receiptYear) || Number(input.receiptYear) < 2000) {
-      throw new Error('A four-digit receipt year is required for approval.');
+      throw new Error('A valid four-digit receipt year is required for approval.');
     }
     receiptYear = input.receiptYear;
-    if (!Array.isArray(input.allocations) || input.allocations.length !== 1) {
-      throw new Error('CURRENT_TUITION_POLICY_REQUIRES_ONE_MONTHLY_CHARGE');
-    }
-    normalizedAllocations = input.allocations.map((item) => {
-      if (!item || typeof item !== 'object' || typeof item.amount !== 'string') {
-        throw new Error('Each charge allocation must contain a text amount.');
-      }
-      return {
-        chargeId: requiredId(item.chargeId, 'charge ID', 200),
-        amount: item.amount,
-      };
-    });
-  } else if (input.allocations && input.allocations.length > 0) {
-    throw new Error('Rejected proofs cannot include charge allocations.');
   }
-
-  const sortedForHash = [...normalizedAllocations].sort((a, b) => a.chargeId.localeCompare(b.chargeId));
 
   const reviewer = await lockSqlAppAccount(client, reviewerId);
   if (!reviewer || !reviewer.is_active || !reviewer.roles.some((role) => perms.manageStudyPayments(role))) {
     throw new Error('TUITION_PROOF_REVIEW_FORBIDDEN');
   }
+
   const operationKey = 'tuition-proof-review:' + proofId;
   const requestHash = canonicalRequestHash({
     proofId,
@@ -129,7 +113,6 @@ export async function reviewTuitionPaymentProof(
     decision: input.decision,
     reviewNote,
     receiptYear,
-    allocations: sortedForHash,
   });
   const claim = await claimFinanceIdempotency<Record<string, unknown>>(client, {
     operationKey,
@@ -143,11 +126,12 @@ export async function reviewTuitionPaymentProof(
     throw new Error('TUITION_PROOF_ALREADY_REVIEWED');
   }
   if (proof.currency !== 'ETB') throw new Error('UNSUPPORTED_TUITION_CURRENCY');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(proof.billing_period)) {
+    throw new Error('INVALID_TUITION_BILLING_PERIOD');
+  }
 
   const normalizedReference = proof.provider_reference?.trim().toLowerCase() || null;
   if (input.decision === 'approved' && normalizedReference) {
-    // Serialize approvals using the same normalized transfer reference.
-    // Other SQL payment/proof creation paths must use this lock as well.
     await client.query(
       'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
       [normalizedReference]
@@ -189,68 +173,50 @@ export async function reviewTuitionPaymentProof(
 
   const approvedReceiptYear = receiptYear;
   if (approvedReceiptYear === null) throw new Error('A receipt year is required for approval.');
-
-  const validation = validateTuitionPaymentAllocations({
-    amount: proof.amount,
-    allocations: normalizedAllocations,
-  });
-  if (!validation.ok) throw new Error('INVALID_TUITION_ALLOCATIONS:' + validation.code);
-  if (validation.amountCents > BigInt(Number.MAX_SAFE_INTEGER)) {
+  const paidAt = toIso(proof.paid_at, 'proof paid_at');
+  const amountCents = parseEtbCents(proof.amount);
+  if (amountCents <= 0n) throw new Error('TUITION_PAYMENT_AMOUNT_MUST_BE_POSITIVE');
+  if (amountCents > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new Error('TUITION_AMOUNT_EXCEEDS_SAFE_LEDGER_PRECISION');
   }
 
-  const chargeIds = validation.allocations.map((allocation) => allocation.chargeId).sort();
   const chargesResult = await client.query<LockedCharge>(
-    'SELECT id, student_id, amount_due::text AS amount_due, status ' +
-      'FROM tuition_charges WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE',
-    [chargeIds]
+    'SELECT id, student_id, billing_period, amount_due::text AS amount_due, status ' +
+      'FROM tuition_charges WHERE student_id = $1 AND billing_period = $2 ' +
+      'ORDER BY id FOR UPDATE',
+    [proof.student_id, proof.billing_period]
   );
-  const charges = new Map(chargesResult.rows.map((charge) => [charge.id, charge]));
-  if (charges.size !== chargeIds.length) throw new Error('TUITION_CHARGE_NOT_FOUND');
+  if (chargesResult.rows.length !== 1) throw new Error('TUITION_MONTHLY_CHARGE_NOT_FOUND');
+  const charge = chargesResult.rows[0];
+  if (charge.student_id !== proof.student_id || charge.billing_period !== proof.billing_period) {
+    throw new Error('TUITION_CHARGE_STUDENT_MONTH_MISMATCH');
+  }
+  if (charge.status !== 'open') throw new Error('TUITION_CHARGE_NOT_OPEN');
 
-  const allocationsForInsert: Array<{ chargeId: string; amountCents: bigint; newPaidCents: bigint; dueCents: bigint }> = [];
-  for (const allocation of validation.allocations) {
-    const charge = charges.get(allocation.chargeId);
-    if (!charge || charge.student_id !== proof.student_id) {
-      throw new Error('TUITION_CHARGE_STUDENT_MISMATCH');
-    }
-    if (charge.status !== 'open') {
-      throw new Error('TUITION_CHARGE_NOT_OPEN');
-    }
-
-    const paidResult = await client.query<{ allocated: string }>(
-      'SELECT COALESCE(SUM(a.allocated_amount), 0)::text AS allocated ' +
-        'FROM tuition_payment_allocations a ' +
-        'JOIN tuition_payments p ON p.id = a.payment_id ' +
-        'WHERE a.charge_id = $1 AND p.status = \'posted\'',
-      [charge.id]
-    );
-    const adjustmentResult = await client.query<{ adjustment_count: number }>(
-      'SELECT COUNT(*)::int AS adjustment_count FROM tuition_adjustments WHERE charge_id = $1',
-      [charge.id]
-    );
-    if ((adjustmentResult.rows[0]?.adjustment_count ?? 0) > 0) {
-      throw new Error('TUITION_CHARGE_ADJUSTMENT_POLICY_REQUIRED');
-    }
-    const dueCents = parseEtbCents(charge.amount_due);
-    const alreadyPaidCents = parseEtbCents(paidResult.rows[0]?.allocated ?? '0');
-    if (alreadyPaidCents !== 0n || allocation.amountCents !== dueCents) {
-      throw new Error('CURRENT_TUITION_POLICY_REQUIRES_FULL_MONTHLY_CHARGE');
-    }
-    const newPaidCents = dueCents;
-    allocationsForInsert.push({
-      chargeId: charge.id,
-      amountCents: allocation.amountCents,
-      newPaidCents,
-      dueCents,
-    });
+  const paidResult = await client.query<{ allocated: string }>(
+    'SELECT COALESCE(SUM(a.allocated_amount), 0)::text AS allocated ' +
+      'FROM tuition_payment_allocations a ' +
+      'JOIN tuition_payments p ON p.id = a.payment_id ' +
+      'WHERE a.charge_id = $1 AND p.status = \'posted\'',
+    [charge.id]
+  );
+  const adjustmentResult = await client.query<{ adjustment_count: number }>(
+    'SELECT COUNT(*)::int AS adjustment_count FROM tuition_adjustments WHERE charge_id = $1',
+    [charge.id]
+  );
+  if ((adjustmentResult.rows[0]?.adjustment_count ?? 0) > 0) {
+    throw new Error('TUITION_CHARGE_ADJUSTMENT_POLICY_REQUIRED');
+  }
+  const dueCents = parseEtbCents(charge.amount_due);
+  const alreadyPaidCents = parseEtbCents(paidResult.rows[0]?.allocated ?? '0');
+  if (alreadyPaidCents !== 0n || amountCents !== dueCents) {
+    throw new Error('CURRENT_TUITION_POLICY_REQUIRES_FULL_MONTHLY_CHARGE');
   }
 
   const receiptSequence = await allocateFinanceReceiptSequence(client, approvedReceiptYear);
   const receiptNumber = 'ALF-TUI-' + approvedReceiptYear + '-' + receiptSequence.padStart(6, '0');
   const paymentId = randomUUID();
-  const paidAt = toIso(proof.paid_at, 'proof paid_at');
-  const amount = formatEtbCents(validation.amountCents);
+  const amount = formatEtbCents(amountCents);
   const paymentMethod = proof.payment_method;
 
   await client.query(
@@ -264,23 +230,17 @@ export async function reviewTuitionPaymentProof(
     ]
   );
 
-  for (const allocation of allocationsForInsert) {
-    await client.query(
-      'INSERT INTO tuition_payment_allocations ' +
-        '(id, payment_id, charge_id, student_id, allocated_amount, created_by) ' +
-        'VALUES ($1,$2,$3,$4,$5,$6)',
-      [
-        randomUUID(), paymentId, allocation.chargeId, proof.student_id,
-        formatEtbCents(allocation.amountCents), reviewerId,
-      ]
-    );
-    await client.query(
-      'UPDATE tuition_charges SET status = $2 WHERE id = $1',
-      [allocation.chargeId, allocation.newPaidCents === allocation.dueCents ? 'paid' : 'partially_paid']
-    );
-  }
+  await client.query(
+    'INSERT INTO tuition_payment_allocations ' +
+      '(id, payment_id, charge_id, student_id, allocated_amount, created_by) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6)',
+    [randomUUID(), paymentId, charge.id, proof.student_id, amount, reviewerId]
+  );
+  await client.query(
+    'UPDATE tuition_charges SET status = \'paid\' WHERE id = $1',
+    [charge.id]
+  );
 
-  const now = new Date().toISOString();
   const ledger: FinanceTransaction = {
     id: paymentId,
     type: 'income',
@@ -291,7 +251,7 @@ export async function reviewTuitionPaymentProof(
     reference: proof.provider_reference ?? receiptNumber,
     occurred_at: paidAt,
     created_by: reviewerId,
-    created_at: now,
+    created_at: new Date().toISOString(),
   };
   await insertOrVerifyFinanceTransaction(client, ledger);
 
@@ -312,7 +272,7 @@ export async function reviewTuitionPaymentProof(
     entityId: paymentId,
     relatedPaymentId: paymentId,
     relatedProofId: proofId,
-    metadata: { receiptNumber, amount, currency: 'ETB', studentId: proof.student_id },
+    metadata: { receiptNumber, amount, currency: 'ETB', studentId: proof.student_id, billingPeriod: proof.billing_period },
   });
   await appendTuitionPaymentAuditEvent(client, {
     id: randomUUID(),
@@ -322,7 +282,7 @@ export async function reviewTuitionPaymentProof(
     entityId: proofId,
     relatedPaymentId: paymentId,
     relatedProofId: proofId,
-    metadata: { receiptNumber, amount, currency: 'ETB' },
+    metadata: { receiptNumber, amount, currency: 'ETB', billingPeriod: proof.billing_period },
   });
 
   const response = { status: 'approved', proofId, paymentId, receiptNumber, amount };

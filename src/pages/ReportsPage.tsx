@@ -108,7 +108,7 @@ export function ReportsPage() {
     // Quote every cell and neutralize formula-leading user-controlled values.
     const csvCell = (value: string | number) => {
       const raw = String(value);
-      const safe = /^\\s*[=+\\-@]/.test(raw) ? "'" + raw : raw;
+      const safe = /^\s*[=+\\-@]/.test(raw) ? "'" + raw : raw;
       return '"' + safe.replace(/"/g, '""') + '"';
     };
     const lines = [
@@ -127,7 +127,7 @@ export function ReportsPage() {
       ['Source', 'Count'].map(csvCell).join(','),
       ...report.registrationsBySource.map((s) => [s.source, s.count].map(csvCell).join(',')),
     ];
-    const blob = new Blob(['\\uFEFF' + lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

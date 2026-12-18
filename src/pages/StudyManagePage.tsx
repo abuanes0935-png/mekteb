@@ -45,6 +45,7 @@ export function StudyManagePage() {
   const [kindFilter, setKindFilter] = useState<'sections' | 'questions'>('sections');
   const [editingSec, setEditingSec] = useState<KitabSection | null>(null);
   const [editingQ, setEditingQ] = useState<QuizQuestion | null>(null);
+  const [creatingQuestion, setCreatingQuestion] = useState(false);
   const [editFields, setEditFields] = useState<Record<string, string>>({});
   const [noteInput, setNoteInput] = useState('');
   const [savingReview, setSavingReview] = useState(false);
@@ -106,6 +107,49 @@ export function StudyManagePage() {
       explanation: resolved.explanation ?? '',
     });
     setNoteInput('');
+  }
+
+  function openNewQuestionModal() {
+    setEditingSec(null);
+    setEditingQ(null);
+    setCreatingQuestion(true);
+    setEditFields({
+      chapter: SAFINAT_CHAPTERS[0]?.id ?? '',
+      type: 'mcq',
+      question: '',
+      options: '',
+      answer: '',
+      explanation: '',
+    });
+    setNoteInput('');
+  }
+
+  async function createQuestion() {
+    if (!role) return;
+    const options = (editFields.options ?? '').split(/\\r?\\n/).map((value) => value.trim()).filter(Boolean);
+    setSavingReview(true);
+    try {
+      await apiFetch('/api/study/questions', {
+        method: 'POST',
+        role,
+        body: JSON.stringify({
+          chapter: editFields.chapter,
+          type: editFields.type,
+          question: editFields.question,
+          options,
+          answer: editFields.answer,
+          explanation: editFields.explanation,
+        }),
+      });
+      toast.success('ጥያቄው ተመዝግቦ ለማረጋገጫ ተልኳል');
+      await refreshStudy(range);
+      setCreatingQuestion(false);
+      setEditFields({});
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('error'));
+    } finally {
+      setSavingReview(false);
+    }
   }
 
   async function saveContentReview(status: 'approved' | 'pending') {
@@ -308,6 +352,12 @@ export function StudyManagePage() {
                 {t('studyQuiz')} ({study.questions.length})
               </button>
             </div>
+
+            {kindFilter === 'questions' && (
+              <Button size="sm" onClick={openNewQuestionModal}>
+                አዲስ ጥያቄ ጨምር
+              </Button>
+            )}
 
             <Select
               value={chapterFilter}
@@ -558,16 +608,56 @@ export function StudyManagePage() {
 
       {/* Modal for editing & approving Kitab Section or Quiz Question */}
       <Modal
-        open={Boolean(editingSec || editingQ)}
+        open={Boolean(editingSec || editingQ || creatingQuestion)}
         onClose={() => {
           setEditingSec(null);
           setEditingQ(null);
+          setCreatingQuestion(false);
         }}
-        title={editingSec ? editingSec.title : editingQ ? `${editingQ.id} — ${t('studyQuiz')}` : ''}
+        title={creatingQuestion ? 'አዲስ ጥያቄ መፍጠር' : editingSec ? editingSec.title : editingQ ? `${editingQ.id} — ${t('studyQuiz')}` : ''}
         maxWidth="max-w-2xl"
       >
         <div className="space-y-4">
-          {editingSec && (
+                    {creatingQuestion && (
+            <>
+              <Field label="ምዕራፍ">
+                <Select
+                  value={editFields.chapter || ''}
+                  onChange={(e) => setEditFields((p) => ({ ...p, chapter: e.target.value }))}
+                >
+                  {SAFINAT_CHAPTERS.map((chapter) => (
+                    <option key={chapter.id} value={chapter.id}>{chapter.title}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="የጥያቄ ዓይነት">
+                <Select
+                  value={editFields.type || 'mcq'}
+                  onChange={(e) => setEditFields((p) => ({ ...p, type: e.target.value }))}
+                >
+                  <option value="mcq">ምርጫ ያለው</option>
+                  <option value="flashcard">ጥያቄና መልስ</option>
+                </Select>
+              </Field>
+              <Field label="ጥያቄ">
+                <Textarea rows={3} value={editFields.question || ''} onChange={(e) => setEditFields((p) => ({ ...p, question: e.target.value }))} />
+              </Field>
+              {editFields.type === 'mcq' && (
+                <Field label="የምርጫ አማራጮች (እያንዳንዱን በተለየ መስመር)">
+                  <Textarea rows={4} value={editFields.options || ''} onChange={(e) => setEditFields((p) => ({ ...p, options: e.target.value }))} />
+                </Field>
+              )}
+              <Field label="ትክክለኛ መልስ">
+                <Input value={editFields.answer || ''} onChange={(e) => setEditFields((p) => ({ ...p, answer: e.target.value }))} />
+              </Field>
+              <Field label="ማብራሪያ (ካለ)">
+                <Textarea rows={3} value={editFields.explanation || ''} onChange={(e) => setEditFields((p) => ({ ...p, explanation: e.target.value }))} />
+              </Field>
+              <p className="text-xs text-muted-foreground">ጥያቄው በመጀመሪያ ለማረጋገጫ ይቀመጣል፤ ከተፈቀደ በኋላ ብቻ ለተማሪዎች ይታያል።</p>
+            </>
+          )}
+
+{editingSec && (
             <>
               <div className="rounded-xl bg-muted/50 p-3">
                 <p dir="rtl" className="font-arabic text-lg leading-loose text-foreground">
@@ -629,6 +719,12 @@ export function StudyManagePage() {
             </>
           )}
 
+          {creatingQuestion ? (
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={savingReview} onClick={createQuestion}>ለማረጋገጫ አስቀምጥ</Button>
+              <Button variant="outline" disabled={savingReview} onClick={() => setCreatingQuestion(false)}>ዝጋ</Button>
+            </div>
+          ) : (
           <div className="flex flex-wrap gap-2">
             <Button disabled={savingReview} onClick={() => saveContentReview('approved')}>
               {t('approveAndSave')}
@@ -637,8 +733,9 @@ export function StudyManagePage() {
               {t('savePending')}
             </Button>
           </div>
+          )}
 
-          <div className="space-y-3 border-t border-border pt-4">
+          {!creatingQuestion && <div className="space-y-3 border-t border-border pt-4">
             <h4 className="text-xs font-semibold text-muted-foreground">{t('reviewerNotes')}</h4>
             {activeNotes.length === 0 ? (
               <p className="text-xs text-muted-foreground">{t('noNotes')}</p>
@@ -664,7 +761,7 @@ export function StudyManagePage() {
                 {t('add')}
               </Button>
             </form>
-          </div>
+          </div>}
         </div>
       </Modal>
 

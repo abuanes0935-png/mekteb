@@ -134,10 +134,14 @@ test('real PostgreSQL proof review is atomic, idempotent and reference-safe', { 
       proofId: sameReferenceB.proofId, reviewerId, decision: 'approved', receiptYear,
     })),
   ]);
-  assert.equal(duplicateResults.filter((item) => item.status === 'fulfilled').length, 1);
-  assert.equal(duplicateResults.filter((item) => item.status === 'rejected').length, 1);
-  const duplicateFailure = duplicateResults.find((item) => item.status === 'rejected');
-  assert.match(String(duplicateFailure && duplicateFailure.status === 'rejected' ? duplicateFailure.reason : ''), /DUPLICATE_PAYMENT_REFERENCE/);
+  assert.equal(duplicateResults.filter((item) => item.status === 'fulfilled').length, 0);
+  assert.equal(duplicateResults.filter((item) => item.status === 'rejected').length, 2);
+  for (const result of duplicateResults) {
+    assert.equal(result.status, 'rejected');
+    if (result.status === 'rejected') {
+      assert.match(String(result.reason), /DUPLICATE_PAYMENT_REFERENCE/);
+    }
+  }
 
   const adjusted = await makeProofAndCharge('adjusted', 'integration-adjusted-ref-' + suffix, true);
   await assert.rejects(

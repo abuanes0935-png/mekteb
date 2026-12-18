@@ -63,6 +63,72 @@ CREATE TABLE IF NOT EXISTS tuition_payment_allocations (
 CREATE TABLE IF NOT EXISTS tuition_payment_proofs (
   id TEXT PRIMARY KEY,
   student_id TEXT NOT NULL,
+  billing_period CHAR(7) NOT NULL CHECK (billing_period ~ '^[0-9]{4}-(0[1-9]|1[0-2]) NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+  currency CHAR(3) NOT NULL DEFAULT 'ETB' CHECK (currency = 'ETB'),
+  payment_method TEXT NOT NULL CHECK (payment_method IN ('telebirr','bank')),
+  provider TEXT,
+  provider_reference TEXT,
+  paid_at TIMESTAMPTZ NOT NULL,
+  private_file_key TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','approved','rejected')),
+  review_note TEXT,
+  reviewed_by TEXT,
+  reviewed_at TIMESTAMPTZ,
+  payment_id TEXT UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, student_id),
+  CONSTRAINT tuition_proofs_payment_student_fkey
+    FOREIGN KEY (payment_id, student_id) REFERENCES tuition_payments(id, student_id),
+  CHECK (
+    (status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL AND payment_id IS NULL)
+    OR
+    (status = 'approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND payment_id IS NOT NULL)
+    OR
+    (status = 'rejected' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND payment_id IS NULL)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS tuition_payment_proofs_one_pending_per_student_period
+  ON tuition_payment_proofs (student_id, billing_period)
+  WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS tuition_adjustments (
+  id TEXT PRIMARY KEY,
+  student_id TEXT NOT NULL,
+  charge_id TEXT NOT NULL,
+  adjustment_type TEXT NOT NULL
+    CHECK (adjustment_type IN ('discount','scholarship','waiver','correction')),
+  amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+  currency CHAR(3) NOT NULL DEFAULT 'ETB' CHECK (currency = 'ETB'),
+  reason TEXT NOT NULL,
+  approved_by TEXT NOT NULL,
+  approved_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT tuition_adjustments_charge_student_fkey
+    FOREIGN KEY (charge_id, student_id) REFERENCES tuition_charges(id, student_id)
+);
+
+-- Atomic receipt allocation: increment and read the counter in one SQL statement.
+-- The application must choose and freeze the scope_key policy before use.
+CREATE TABLE IF NOT EXISTS finance_receipt_sequences (
+  scope_key TEXT PRIMARY KEY,
+  last_number BIGINT NOT NULL DEFAULT 0 CHECK (last_number >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Stores request identity and the completed response for safe client retries.
+CREATE TABLE IF NOT EXISTS finance_idempotency_keys (
+  operation_key TEXT PRIMARY KEY,
+  request_hash CHAR(64) NOT NULL,
+  response_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS finance_idempotency_created_at_idx
+  ON finance_idempotency_keys (created_at);
+),
   amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
   currency CHAR(3) NOT NULL DEFAULT 'ETB' CHECK (currency = 'ETB'),
   payment_method TEXT NOT NULL CHECK (payment_method IN ('telebirr','bank')),

@@ -68,7 +68,7 @@ test('rejects invalid token hashes and session times before SQL', async () => {
   await assert.rejects(() => findSqlAppSession(client, Buffer.alloc(31)), /32-byte/);
   await assert.rejects(() => createSqlAppSession(client, {
     tokenIdHash, userId: ' staff-1 ', activeRole: 'ustaz', issuedAt: now, expiresAt: later,
-  }), /User ID/);
+  }), /Session user ID/);
   assert.equal(calls.length, 0);
 });
 

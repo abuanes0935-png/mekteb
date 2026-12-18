@@ -159,7 +159,8 @@ export async function reviewTuitionPaymentProof(
     return { status: 'rejected', proofId };
   }
 
-  if (!receiptYear) throw new Error('A receipt year is required for approval.');
+  const approvedReceiptYear = receiptYear;
+  if (approvedReceiptYear === null) throw new Error('A receipt year is required for approval.');
 
   const validation = validateTuitionPaymentAllocations({
     amount: proof.amount,
@@ -215,8 +216,8 @@ export async function reviewTuitionPaymentProof(
     });
   }
 
-  const receiptSequence = await allocateFinanceReceiptSequence(client, receiptYear);
-  const receiptNumber = 'ALF-TUI-' + receiptYear + '-' + receiptSequence.padStart(6, '0');
+  const receiptSequence = await allocateFinanceReceiptSequence(client, approvedReceiptYear);
+  const receiptNumber = 'ALF-TUI-' + approvedReceiptYear + '-' + receiptSequence.padStart(6, '0');
   const paymentId = randomUUID();
   const paidAt = toIso(proof.paid_at, 'proof paid_at');
   const amount = formatEtbCents(validation.amountCents);

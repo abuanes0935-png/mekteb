@@ -127,3 +127,31 @@ The image response logic has been extracted into a small handler with an injecte
 The production session-role middleware has been extracted into `src/shared/sessionAuthMiddleware.ts` and the server now instantiates it with the existing database loader and session-token resolver. This preserves the existing session validation and role-selection logic while making the middleware testable.
 
 A real Express HTTP test server now exercises the protected image route composition: missing bearer token (401), invalid token (401), unassigned requested role (403), authenticated Student role (404 from the image authorization boundary), and authenticated Finance role (200 with private/no-store headers and image bytes). These tests use a deterministic injected session resolver and an in-memory proof lookup; they do not test the cryptographic session-token resolver against production accounts or the live data store. No production data, credentials, migrations, or deployment were used.
+
+
+## SQL schema versus live tuition-review route boundary (2026-12-18)
+
+A further source inspection compared the current Express proof-review handler with the normalized PostgreSQL schema and its migration.
+
+### Confirmed separation
+
+- The current `POST /api/finance/tuition-proofs/:id/review` handler reads and mutates `loadDb().studentTuitionProofs`, `studentTuitionPayments`, and `financeTransactions`, then persists through `saveDb()`.
+- The normalized PostgreSQL tables (`tuition_payment_proofs`, `tuition_payments`, `tuition_charges`, `tuition_payment_allocations`, receipt sequences, idempotency keys, and audit events) are defined separately.
+- The current review route does not lock or update a row in `tuition_payment_proofs`, does not create a relational `tuition_payments` row, does not create charge allocations, and does not append a SQL audit event.
+- The normalized proof table requires an opaque `private_file_key`; the current JSON proof record still carries an embedded `image_data_url`. There is no verified migration/backfill that maps every legacy proof and image to a private storage key.
+- The SQL ledger helper and the legacy JSON finance transaction collection are separate write paths. A SQL transaction around the normalized tables would not make the current JSON review route atomic.
+
+### Decision
+
+Do **not** implement a partial SQL approval service that accepts a legacy JSON proof ID and assumes a corresponding SQL proof row exists. Do not dual-write JSON and SQL and call that atomic. The correct cutover requires an explicit import/reconciliation stage that establishes a one-to-one mapping for students, proofs, payments, receipts, and ledger events, followed by one authoritative transactional SQL route.
+
+### Required evidence before a transactional route can be safely completed
+
+1. A verified mapping from each legacy student ID to the canonical SQL student identity.
+2. A verified mapping or controlled backfill for every pending proof, including private image storage and `private_file_key`.
+3. A Finance-approved receipt scope and a reconciliation report proving no receipt collision.
+4. A decision on whether existing one-payment-per-student/month behavior remains the rule or is replaced by charge-based partial/multi-month allocations.
+5. A staging migration rehearsal with before/after counts, totals, duplicate detection, rollback, and restore evidence.
+6. Independent-connection integration tests proving concurrent approval, duplicate prevention, allocation limits, idempotent retries, and all-or-nothing ledger/audit/proof writes.
+
+No route was changed, no migration was applied, and no production database or records were accessed during this inspection.

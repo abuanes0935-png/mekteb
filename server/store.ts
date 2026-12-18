@@ -1844,6 +1844,7 @@ export function saveDb(next?: DatabaseState): void {
     }
   }
 
+  const persistenceErrors: string[] = [];
   for (const [dir, file] of [
     [path.dirname(activeDbFile), activeDbFile],
     [FALLBACK_DATA_DIR, FALLBACK_DB_FILE],
@@ -1856,9 +1857,13 @@ export function saveDb(next?: DatabaseState): void {
       activeDbFile = file;
       return;
     } catch (err) {
-      console.warn(`Unable to persist DB to ${file}:`, err);
+      persistenceErrors.push(file);
+      console.error(`Unable to persist DB to ${file}:`, err);
     }
   }
+  throw new Error(
+    `Database persistence failed for all configured storage locations: ${persistenceErrors.join(', ')}.`
+  );
 }
 
 export function sanitizeAccount(

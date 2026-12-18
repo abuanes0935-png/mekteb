@@ -6995,7 +6995,8 @@ async function startServer() {
             const stRec =
               (a.student_id ? db.students.find((s) => s.id === a.student_id) : undefined) ??
               db.students.find((s) => s.user_id === a.student_user_id);
-            if (!stRec) return true;
+            // Orphaned assignments have no verified group/registration ownership; keep them hidden from supervisors.
+            if (!stRec) return false;
             return (
               (stRec.group_id && ownSupervisorGroupIds?.has(stRec.group_id)) ||
               stRec.registered_by === user.id

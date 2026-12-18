@@ -21,6 +21,7 @@ test('locks proof row on the caller transaction connection', async () => {
   const proof = {
     id: 'proof-1',
     student_id: 'student-1',
+    billing_period: '2026-12',
     amount: '250.00',
     currency: 'ETB',
     payment_method: 'telebirr',

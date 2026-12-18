@@ -118,3 +118,6 @@ This design can move to implementation only when the full account mutation inven
 ## SQL service integration coverage
 
 `src/db/appAccountSession.integration.test.ts` runs against disposable PostgreSQL and verifies session creation/resolution, role-removal revocation, account deactivation, reactivation without reviving old sessions, explicit session revocation, soft deletion, and refusal to create sessions for deleted accounts. It uses hashed 32-byte session identifiers only.
+
+
+GitHub Actions run [50351762895](https://github.com/abuanes0935-png/mekteb/actions/runs/50351762895) passed the TypeScript/build verification and both disposable PostgreSQL service integration suites on commit `7ad73637c121c609ce7fb8a57ce356b53ce98f9d`.

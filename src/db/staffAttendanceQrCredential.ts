@@ -76,7 +76,7 @@ export async function findStaffAttendanceQrCredential(
        FROM staff_attendance_qr_credentials
      WHERE token_hash = $1 AND revoked_at IS NULL
      LIMIT 1
-     FOR UPDATE`,
+     FOR SHARE`,
     [tokenHash]
   );
   return result.rows[0] ?? null;

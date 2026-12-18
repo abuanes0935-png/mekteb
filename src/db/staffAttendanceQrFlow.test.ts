@@ -37,11 +37,12 @@ test('check-in locks and rechecks staff eligibility before inserting once per lo
     tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
   });
   assert.equal(result.status, 'recorded');
-  assert.equal(calls.length, 3);
-  assert.match(calls[0].sql, /FOR SHARE/);
+  assert.equal(calls.length, 4);
+  assert.doesNotMatch(calls[0].sql, /FOR SHARE/);
   assert.match(calls[1].sql, /FOR UPDATE OF a/);
-  assert.match(calls[2].sql, /ON CONFLICT \(staff_user_id, attendance_date\) DO NOTHING/);
-  assert.deepEqual(calls[2].values?.slice(1), ['staff-1', '2026-12-18', checkInAt]);
+  assert.match(calls[2].sql, /FOR SHARE/);
+  assert.match(calls[3].sql, /ON CONFLICT \(staff_user_id, attendance_date\) DO NOTHING/);
+  assert.deepEqual(calls[3].values?.slice(1), ['staff-1', '2026-12-18', checkInAt]);
 });
 
 test('check-in does not write for inactive or student-only accounts', async () => {
@@ -51,7 +52,7 @@ test('check-in does not write for inactive or student-only accounts', async () =
   const result = await recordStaffAttendanceQrCheckIn(client, {
     tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
   });
-  assert.deepEqual(result, { status: 'ineligible' });
+  assert.deepEqual(result, { status: 'invalid' });
   assert.equal(calls.length, 2);
 });
 
@@ -84,9 +85,9 @@ test('check-out requires an open check-in and updates it only once', async () =>
     tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedOutAt: checkOutAt,
   });
   assert.equal(result.status, 'recorded');
-  assert.match(calls[2].sql, /check_out_at IS NULL/);
+  assert.match(calls[3].sql, /check_out_at IS NULL/);
   assert.match(calls[1].sql, /check_in_at <= \$3/);
-  assert.deepEqual(calls[2].values, ['staff-1', '2026-12-18', checkOutAt]);
+  assert.deepEqual(calls[3].values, ['staff-1', '2026-12-18', checkOutAt]);
 });
 
 test('check-out without check-in or after a previous check-out is rejected', async () => {
@@ -123,6 +124,6 @@ test('rejects an unknown or revoked QR credential before account lookup', async 
   const result = await recordStaffAttendanceQrCheckIn(client, {
     tokenHash: 'b'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
   });
-  assert.deepEqual(result, { status: 'invalid_credential' });
+  assert.deepEqual(result, { status: 'invalid' });
   assert.equal(calls.length, 1);
 });

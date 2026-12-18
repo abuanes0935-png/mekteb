@@ -181,6 +181,34 @@ export function useToast(): ToastCtx {
   return ctx;
 }
 
+export async function apiFetchBlob(
+  path: string,
+  options: RequestInit & { role?: Role } = {}
+): Promise<Blob> {
+  const token = getStoredToken();
+  const headers = new Headers(options.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (options.role) headers.set('x-active-role', options.role);
+
+  const res = await fetch(resolveApiUrl(path), { ...options, headers, cache: 'no-store' });
+  if (!res.ok) {
+    const rawText = await res.text();
+    let message = `Request failed (${res.status})`;
+    try {
+      const parsed = JSON.parse(rawText) as { error?: string };
+      if (typeof parsed.error === 'string') message = parsed.error;
+    } catch {
+      // Keep the status-based error for non-JSON responses.
+    }
+    throw new ApiError(message, res.status);
+  }
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
+    throw new ApiError('INVALID_IMAGE_RESPONSE', res.status || 502);
+  }
+  return res.blob();
+}
+
 export interface BootstrapData {
   user: PublicUser;
   people: PublicUser[];

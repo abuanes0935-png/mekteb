@@ -73,7 +73,7 @@ test('resolves and locks a session only while account, role, and expiry remain v
   const { client, calls } = fakeClient((sql) => {
     assert.match(sql, /a.deleted_at IS NULL/);
     assert.match(sql, /a.sessions_revoked_before/);
-    assert.match(sql, /FOR UPDATE OF s, a/);
+    assert.match(sql, /FOR SHARE OF s, a/);
     return { rows: [{ user_id: 'staff-1', active_role: 'ustaz', issued_at: now, expires_at: later }] };
   });
   assert.deepEqual(await findSqlAppSession(client, tokenIdHash), {

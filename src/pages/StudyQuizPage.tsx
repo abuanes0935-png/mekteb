@@ -35,7 +35,7 @@ export function StudyQuizPage() {
   const { data } = useAppData();
   const toast = useToast();
   const { study, stats, refreshStudy, rateCard, recordAnswer, resolveQuestion } = useStudy();
-  const { firebaseUser, syncCloudPayment, syncCloudAttempt } = useFirebase();
+  const { firebaseUser, syncCloudPayment } = useFirebase();
 
   const [mode, setMode] = useState<'practice' | 'full'>('practice');
   const [chapterFilter, setChapterFilter] = useState<string>(initialChapter);
@@ -181,9 +181,6 @@ export function StudyQuizPage() {
           responses,
         }),
       });
-      if (firebaseUser?.emailVerified) {
-        void syncCloudAttempt(res.attempt);
-      }
       setSubmittedAttempt(res.attempt);
       toast.success(t('saved'));
       await refreshStudy();

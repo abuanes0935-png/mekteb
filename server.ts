@@ -5519,15 +5519,22 @@ async function startServer() {
       monthly_salary?: number;
       effective_from?: string;
     };
+    const salaryTarget = user_id ? db.accounts.find((account) => account.id === user_id) : undefined;
+    const effectiveDate = effective_from && /^\\d{4}-\\d{2}-\\d{2}$/.test(effective_from)
+      ? new Date(effective_from)
+      : null;
     if (
-      !user_id ||
+      !salaryTarget ||
+      !salaryTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
       monthly_salary === undefined ||
       monthly_salary === null ||
       !Number.isFinite(Number(monthly_salary)) ||
       Number(monthly_salary) < 0 ||
-      !effective_from
+      !effectiveDate ||
+      Number.isNaN(effectiveDate.getTime()) ||
+      effectiveDate.toISOString().slice(0, 10) !== effective_from
     ) {
-      res.status(400).json({ error: 'Staff member, salary, and effective date are required' });
+      res.status(400).json({ error: 'A valid staff member, non-negative salary, and real effective date are required' });
       return;
     }
     const rec = {
@@ -5557,8 +5564,20 @@ async function startServer() {
       amount?: number;
       reason?: string;
     };
-    if (!user_id || !month || !type || !amount || Number(amount) <= 0 || !reason?.trim()) {
-      res.status(400).json({ error: 'All adjustment fields required' });
+    const adjustmentTarget = user_id ? db.accounts.find((account) => account.id === user_id) : undefined;
+    if (
+      !adjustmentTarget ||
+      !adjustmentTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
+      !month ||
+      !/^\\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
+      (type !== 'bonus' && type !== 'deduction') ||
+      amount === undefined ||
+      !Number.isFinite(Number(amount)) ||
+      Number(amount) <= 0 ||
+      !reason?.trim() ||
+      reason.trim().length > 300
+    ) {
+      res.status(400).json({ error: 'A valid staff member, month, adjustment type, positive amount, and reason (max 300 characters) are required' });
       return;
     }
     const adj: PayrollAdjustment = {

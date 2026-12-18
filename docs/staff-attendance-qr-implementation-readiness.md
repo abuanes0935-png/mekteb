@@ -78,7 +78,7 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 ## QR router integration boundary
 
 - `server/staffAttendanceQrRouter.ts` implements `POST /issue`, `POST /revoke`, `POST /check-in`, and `POST /check-out`, with owner/admin checks for management, generic invalid-token responses, Addis Ababa date derivation, and a process-local scan attempt limiter.
-- `server/staffAttendanceQrRouter.test.ts` exercises the HTTP router, including the disabled feature gate, authorization, token hashing, date handling, and rate limiting.
+- `server/staffAttendanceQrRouter.test.ts` exercises the HTTP router, including the disabled feature gate, authorization, token hashing, date handling, and rate limiting. The in-process limiter is bounded to prevent unbounded memory growth from rotating source addresses, but a shared limiter is still required for multi-instance deployments.
 - Source inspection of `server.ts` found no import or mount of this router. The routes are therefore not exposed by the main server at this stage.
 - The QR router's dependencies are designed to call the SQL transaction services. Do not mount or enable it until the JSON account/session cutover, database configuration, distributed rate limiter, and end-to-end route tests are ready.
 

@@ -206,3 +206,23 @@ This supersedes the earlier notes above that said the corrected fixture or smoke
 ### Verification boundary
 
 The PostgreSQL service was a fresh disposable CI database only. This result does **not** mean the migration has been applied to production, that production database credentials or persistent storage are configured, or that the live tuition routes have been cut over. The current JSON-backed route remains authoritative. Private proof-image object storage, legacy-to-SQL identity/backfill mapping, Finance policy decisions, reconciliation, and independent-connection service-level integration tests remain blockers. No production database, payment records, or deployment were touched.
+
+## Private proof-storage provider assessment (2026-12-18)
+
+A source inspection checked the Firebase configuration and server dependencies before choosing a storage implementation.
+
+### Findings
+
+- `src/lib/firebase.ts` initializes the Firebase **client** SDK for Authentication and Firestore. It does not initialize Firebase Storage or expose a storage upload/read API.
+- The optional `FIREBASE_STORAGE_BUCKET` / `VITE_FIREBASE_STORAGE_BUCKET` setting only contributes the bucket name to the client Firebase configuration. A bucket name alone does not grant the server private read/write authority.
+- `firebase-admin` is present as a dependency, but no server-side Admin SDK initialization, service-account credential path, or authenticated bucket access was found in the inspected server code.
+- `.env.example` contains PostgreSQL connection placeholders and the public Firebase web configuration, but does not define a server-side storage credential or provider-specific private bucket configuration.
+- The normalized SQL proof table requires `private_file_key`; it does not store image bytes. The current JSON proof model still stores `image_data_url`.
+
+### Safe implementation decision
+
+Do not wire a browser Firebase Storage upload directly into the finance proof flow: that would require separately verified Storage Security Rules, ownership binding, immutable object naming, MIME/size verification, and server-side verification of the uploaded object before review. Do not expose public object URLs.
+
+The next implementation needs an explicitly provisioned private storage provider and a server-side identity with least-privilege read/write access. Before coding the adapter, obtain and verify the provider/bucket identifier, server credential delivery mechanism, allowed MIME types, maximum object size, retention/deletion policy, and staging access. Then implement private upload, metadata persistence, authenticated image streaming, orphan cleanup, and integration tests. No credential values should be committed to the repository.
+
+This assessment is source-based; it does not prove whether a bucket or secret is configured in the hosted runtime. No storage object was uploaded, no credentials were read, and no live environment was changed.

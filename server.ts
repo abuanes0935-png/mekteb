@@ -4330,7 +4330,11 @@ async function startServer() {
   });
 
   // Groups & Leave Reasons
-  app.get('/api/groups', requireAuth, (_req, res) => {
+  app.get('/api/groups', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
     const db = loadDb();
     res.json({ groups: db.groups, leaveReasons: db.leaveReasons, students: db.students });
   });

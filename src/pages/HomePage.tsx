@@ -31,7 +31,6 @@ import { PublicLivePlayer } from '../components/PublicLivePlayer.tsx';
 import { PublicRegisterForm } from '../components/PublicRegisterForm.tsx';
 import { PublicRegistrationLookup } from '../components/PublicRegistrationLookup.tsx';
 import { PWAInstallButton, PushAlertsButton } from '../components/PWAControls.tsx';
-import { SafinatAiAssistant } from '../components/SafinatAiAssistant.tsx';
 import {
   EmailBrandIcon,
   ImoBrandIcon,
@@ -1013,12 +1012,15 @@ export function HomePage() {
               </div>
             </div>
 
-            {/* Embedded Safinat & Academy AI Helper */}
-            <SafinatAiAssistant
-              activeChapterId={previewChapter.id}
-              initialPrompt={aiSeedPrompt}
-              onSelectChapter={(chId) => setPreviewChapterId(chId)}
-            />
+            <div className="flex flex-col justify-center rounded-2xl border border-dashed border-border bg-muted/30 p-6 text-center">
+              <BookOpen className="mx-auto size-7 text-muted-foreground" />
+              <p className="mt-3 text-sm font-semibold text-foreground">
+                {lang === 'am' ? 'የኪታብ ይዘት በጥገና ላይ ነው' : lang === 'ar' ? 'محتوى الكتاب قيد الصيانة' : 'Kitab content is under maintenance'}
+              </p>
+              <p className="mt-1 text-xs leading-6 text-muted-foreground">
+                {lang === 'am' ? 'የተረጋገጠው ይዘት እስኪመለስ ድረስ ይቆዩ።' : lang === 'ar' ? 'يرجى الانتظار حتى استعادة المحتوى الموثوق.' : 'Please check back when verified source content has been restored.'}
+              </p>
+            </div>
           </div>
         </section>
 
@@ -1833,14 +1835,9 @@ export function HomePage() {
         title={t('aiHelperTitle')}
         maxWidth="max-w-2xl"
       >
-        <SafinatAiAssistant
-          activeChapterId={previewChapterId}
-          compact
-          onSelectChapter={(chId) => {
-            setPreviewChapterId(chId);
-            setAiDrawerOpen(false);
-          }}
-        />
+        <p className="rounded-xl bg-muted/40 p-5 text-center text-sm text-muted-foreground">
+          {lang === 'am' ? 'የኪታብ ይዘት እና AI አጋዥ ለጊዜው በጥገና ላይ ናቸው።' : lang === 'ar' ? 'محتوى الكتاب والمساعد الذكي قيد الصيانة مؤقتًا.' : 'Kitab content and its AI helper are temporarily under maintenance.'}
+        </p>
       </Modal>
     </div>
   );

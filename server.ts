@@ -10839,8 +10839,16 @@ async function startServer() {
       note?: string;
     };
     const validStatuses: StaffAttendanceStatus[] = ['present', 'late', 'absent', 'excused', 'remote'];
-    if (!user_id || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !status || !validStatuses.includes(status)) {
-      res.status(400).json({ error: 'Valid staff member, date, and attendance status are required' });
+    const validCalendarDate = typeof date === 'string'
+      && /^\\d{4}-\\d{2}-\\d{2}$/.test(date)
+      && !Number.isNaN(Date.parse(`${date}T00:00:00.000Z`))
+      && new Date(`${date}T00:00:00.000Z`).toISOString().slice(0, 10) === date;
+    const validCheckIn = check_in_time === undefined || check_in_time === null
+      || check_in_time === '' || (typeof check_in_time === 'string' && parseMinutesHHMM(check_in_time.trim()) !== null);
+    const validCheckOut = check_out_time === undefined || check_out_time === null
+      || check_out_time === '' || (typeof check_out_time === 'string' && parseMinutesHHMM(check_out_time.trim()) !== null);
+    if (!user_id || !validCalendarDate || !status || !validStatuses.includes(status) || !validCheckIn || !validCheckOut) {
+      res.status(400).json({ error: 'Valid staff member, calendar date, attendance status, and HH:MM times are required' });
       return;
     }
     const targetAcc = db.accounts.find((a) => a.id === user_id && a.roles.some((r) => r !== 'student'));

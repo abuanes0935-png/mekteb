@@ -8,7 +8,8 @@ BEGIN;
 INSERT INTO tuition_charges
   (id, student_id, billing_period, amount_due, created_by)
 VALUES
-  ('smoke-charge-001', 'smoke-student-001', '2026-12', 1500.00, 'smoke-test');
+  ('smoke-charge-001', 'smoke-student-001', '2026-12', 1500.00, 'smoke-test'),
+  ('smoke-charge-002', 'smoke-student-002', '2026-12', 900.00, 'smoke-test');
 
 INSERT INTO tuition_payments
   (id, student_id, amount, payment_method, receipt_number, paid_at,
@@ -16,6 +17,13 @@ INSERT INTO tuition_payments
 VALUES
   ('smoke-payment-001', 'smoke-student-001', 500.00, 'bank',
    'SMOKE-RECEIPT-001', now(), 'smoke-idempotency-001', 'smoke-test');
+
+INSERT INTO tuition_payments
+  (id, student_id, amount, payment_method, receipt_number, paid_at,
+   idempotency_key, received_by)
+VALUES
+  ('smoke-payment-002', 'smoke-student-002', 100.00, 'bank',
+   'SMOKE-RECEIPT-002', now(), 'smoke-idempotency-002', 'smoke-test');
 
 INSERT INTO tuition_payment_allocations
   (id, payment_id, charge_id, student_id, allocated_amount, created_by)
@@ -79,6 +87,35 @@ BEGIN
        'SMOKE-RECEIPT-001', now(), 'smoke-idempotency-duplicate', 'smoke-test');
     RAISE EXCEPTION 'FAIL: duplicate receipt was accepted';
   EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+
+  BEGIN
+    INSERT INTO tuition_payment_allocations
+      (id, payment_id, charge_id, student_id, allocated_amount, created_by)
+    VALUES ('smoke-cross-student-allocation', 'smoke-payment-001', 'smoke-charge-002',
+      'smoke-student-001', 10, 'smoke-test');
+    RAISE EXCEPTION 'FAIL: cross-student allocation was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+
+  BEGIN
+    INSERT INTO tuition_payment_proofs
+      (id, student_id, amount, payment_method, paid_at, private_file_key,
+       status, reviewed_by, reviewed_at, payment_id)
+    VALUES ('smoke-cross-student-proof', 'smoke-student-002', 10, 'bank', now(),
+       'smoke/private/cross-student', 'approved', 'smoke-finance-user', now(),
+       'smoke-payment-001');
+    RAISE EXCEPTION 'FAIL: cross-student proof/payment link was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+
+  BEGIN
+    INSERT INTO tuition_adjustments
+      (id, student_id, charge_id, adjustment_type, amount, reason, approved_by, approved_at)
+    VALUES ('smoke-cross-student-adjustment', 'smoke-student-001', 'smoke-charge-002',
+      'discount', 10, 'smoke', 'smoke-finance-user', now());
+    RAISE EXCEPTION 'FAIL: cross-student adjustment was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
 
   BEGIN

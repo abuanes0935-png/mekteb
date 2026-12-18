@@ -5409,10 +5409,33 @@ async function startServer() {
     const from = typeof req.query.from === 'string' ? req.query.from : '';
     const to = typeof req.query.to === 'string' ? req.query.to : '';
     const studentId = typeof req.query.student_id === 'string' ? req.query.student_id : '';
+    const validDate = (value: string) => /^\\d{4}-\\d{2}-\\d{2}$/.test(value)
+      && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
+      && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+    if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) {
+      res.status(400).json({ error: 'የትምህርት ክፍያ የቀን ማጣሪያ ትክክል አይደለም።' });
+      return;
+    }
+    const businessDateOf = (timestamp: string) => {
+      const date = new Date(timestamp);
+      if (Number.isNaN(date.getTime())) return '';
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Addis_Ababa',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(date);
+      const part = (name: string) => parts.find((entry) => entry.type === name)?.value ?? '';
+      return `${part('year')}-${part('month')}-${part('day')}`;
+    };
     const payments = db.studentTuitionPayments
-      .filter((item) => (!from || item.paid_at.slice(0, 10) >= from)
-        && (!to || item.paid_at.slice(0, 10) <= to)
-        && (!studentId || item.student_id === studentId))
+      .filter((item) => {
+        const businessDate = businessDateOf(item.paid_at);
+        return Boolean(businessDate)
+          && (!from || businessDate >= from)
+          && (!to || businessDate <= to)
+          && (!studentId || item.student_id === studentId);
+      })
       .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
 
     // Show unpaid months from each student's recorded start month through the current month.

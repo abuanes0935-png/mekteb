@@ -1764,6 +1764,7 @@ const DICT: Record<string, [string, string]> = {
   transactionHistory: ['Transaction history', 'የገቢና ወጪ ታሪክ'],
   records: ['records', 'መዝገቦች'],
   noTransactionsYet: ['No transactions recorded yet.', 'እስካሁን ምንም ገቢ ወይም ወጪ አልተመዘገበም።'],
+  financeLedgerUnavailable: ['Finance transaction history is unavailable. Check the database connection and retry; do not treat this as an empty ledger.', 'የፋይናንስ ገቢና ወጪ ታሪክ አልተገኘም። የዳታቤዝ ግንኙነቱን ያረጋግጡና እንደገና ይሞክሩ፤ መዝገቡ ባዶ ነው ብለው አይቁጠሩ።'],
   examPaymentsTotal: ['Exam fee revenue', 'የፈተና ክፍያ ገቢ'],
   updateTuition: ['Update fee', 'ክፍያ አስተካክል'],
   ustazIncludedNote: ['Includes active Ustazes & staff', 'ኡስታዞችንና ሁሉንም ሰራተኞች ያካትታል'],

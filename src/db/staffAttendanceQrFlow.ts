@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { lockEligibleSqlStaffAccount } from './appAccount.ts';
-import { findStaffAttendanceQrCredential } from './staffAttendanceQrCredential.ts';
+import { findStaffAttendanceQrCredential, lockStaffAttendanceQrCredential } from './staffAttendanceQrCredential.ts';
 
 export interface StaffAttendanceQrRecord {
   id: string;
@@ -15,14 +15,12 @@ export interface StaffAttendanceQrRecord {
 export type StaffAttendanceQrCheckInResult =
   | { status: 'recorded'; record: StaffAttendanceQrRecord }
   | { status: 'already_recorded' }
-  | { status: 'ineligible' }
-  | { status: 'invalid_credential' };
+  | { status: 'invalid' };
 
 export type StaffAttendanceQrCheckOutResult =
   | { status: 'recorded'; record: StaffAttendanceQrRecord }
   | { status: 'not_checked_in' }
-  | { status: 'ineligible' }
-  | { status: 'invalid_credential' };
+  | { status: 'invalid' };
 
 function requireId(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 256) {
@@ -61,11 +59,13 @@ export async function recordStaffAttendanceQrCheckIn(
   const attendanceDate = requireDate(input?.attendanceDate);
   const checkedAt = requireTimestamp(input?.checkedAt, 'Check-in timestamp');
   const credential = await findStaffAttendanceQrCredential(client, input?.tokenHash);
-  if (!credential) return { status: 'invalid_credential' };
+  if (!credential) return { status: 'invalid' };
   const staffUserId = requireId(credential.staff_user_id);
 
   const account = await lockEligibleSqlStaffAccount(client, staffUserId);
-  if (!account) return { status: 'ineligible' };
+  if (!account) return { status: 'invalid' };
+  const lockedCredential = await lockStaffAttendanceQrCredential(client, input.tokenHash);
+  if (!lockedCredential || lockedCredential.staff_user_id !== staffUserId) return { status: 'invalid' };
 
   const result = await client.query<StaffAttendanceQrRecord>(
     `INSERT INTO staff_attendance_records
@@ -91,11 +91,13 @@ export async function recordStaffAttendanceQrCheckOut(
   const attendanceDate = requireDate(input?.attendanceDate);
   const checkedOutAt = requireTimestamp(input?.checkedOutAt, 'Check-out timestamp');
   const credential = await findStaffAttendanceQrCredential(client, input?.tokenHash);
-  if (!credential) return { status: 'invalid_credential' };
+  if (!credential) return { status: 'invalid' };
   const staffUserId = requireId(credential.staff_user_id);
 
   const account = await lockEligibleSqlStaffAccount(client, staffUserId);
-  if (!account) return { status: 'ineligible' };
+  if (!account) return { status: 'invalid' };
+  const lockedCredential = await lockStaffAttendanceQrCredential(client, input.tokenHash);
+  if (!lockedCredential || lockedCredential.staff_user_id !== staffUserId) return { status: 'invalid' };
 
   const result = await client.query<StaffAttendanceQrRecord>(
     `UPDATE staff_attendance_records

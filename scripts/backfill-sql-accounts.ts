@@ -49,15 +49,19 @@ async function main(): Promise<void> {
   }
 
   const inserted = await withSqlTransaction(async (client) => {
-    const [accountsCount, sessionsCount, rolesCount] = await Promise.all([
+    const [accountsCount, sessionsCount, rolesCount, qrCredentialsCount, attendanceCount] = await Promise.all([
       client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM app_accounts'),
       client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM app_sessions'),
       client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM app_account_roles'),
+      client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM staff_attendance_qr_credentials'),
+      client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM staff_attendance_records'),
     ]);
     if (
       Number(accountsCount.rows[0]?.count ?? 0) !== 0 ||
       Number(sessionsCount.rows[0]?.count ?? 0) !== 0 ||
-      Number(rolesCount.rows[0]?.count ?? 0) !== 0
+      Number(rolesCount.rows[0]?.count ?? 0) !== 0 ||
+      Number(qrCredentialsCount.rows[0]?.count ?? 0) !== 0 ||
+      Number(attendanceCount.rows[0]?.count ?? 0) !== 0
     ) {
       throw new Error('Target SQL account/session tables must be empty before backfill.');
     }

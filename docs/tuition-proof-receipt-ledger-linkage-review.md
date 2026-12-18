@@ -1,0 +1,62 @@
+# Tuition proof, receipt, and finance-ledger linkage review
+
+## Scope and status
+
+Static source review of direct tuition payment entry, student payment-proof submission, Finance proof approval, student tuition history, and printed receipts. No production data, application logic, database schema, or deployment was changed.
+
+## Confirmed flow
+
+### Direct Finance entry
+- Finance/Admin/Owner can record a tuition payment for an approved regular student.
+- The record includes amount, covered month, payment method, optional external reference, payment date, receipt number, and receiving staff member.
+- The same request creates a tuition payment record and a Finance income transaction whose reference is `TUITION:<payment-id>`.
+- Both JSON records are saved together in one JSON snapshot write.
+
+### Student proof submission and review
+- An approved regular student can submit a payment proof with amount, covered month, method (Telebirr or bank), optional reference, paid date, and a JPG/PNG/WebP image up to 2 MB.
+- Submission creates a pending proof only; it does not yet create a receipt or income transaction.
+- Finance approval creates a tuition payment and matching Finance income transaction, links the proof to the payment ID, and marks the proof approved before saving the JSON snapshot.
+- Rejection records reviewer, review time, and optional note; it does not create a payment or income entry.
+- Approval rechecks whether the student/month already has a payment and whether the submitted reference has since been recorded elsewhere.
+
+### Student history and printed receipt
+- The student tuition endpoint returns that student's payment history and proof metadata, excluding proof image data.
+- Finance can print a receipt containing receipt number, student name/phone, covered month, date, method, external reference, and amount.
+- The reviewed receipt is a locally generated print view. No public receipt lookup or independent verification endpoint was found.
+
+## Findings and risks
+
+1. **Receipt numbering can collide under concurrent requests.** Both direct entry and proof approval calculate the next annual number by scanning the JSON payment list. Two requests can read the same maximum before either saves.
+2. **Payment and ledger are only co-written to the JSON snapshot.** This is one file save, but there is no database transaction spanning the JSON primary store and PostgreSQL mirror. A later mirror sync can fail independently.
+3. **No public receipt verification.** A recipient cannot independently verify a receipt number and its current status through a controlled public endpoint.
+4. **The receipt does not show a verification token or QR code.** It relies on printed details and the receipt number.
+5. **One payment per student/month is enforced.** The same restriction applies to pending proof and direct payment, so installments and multiple allocations are not supported.
+6. **External reference matching is global and string-based.** This can prevent duplicate use, but bank/Telebirr reference formats, case/spacing normalization, provider scope, and legitimate reference reuse rules are not explicitly modeled.
+7. **Proof images are embedded in the JSON data store.** This increases snapshot size and couples sensitive evidence retention to application records.
+8. **The student history returns proof metadata but does not expose a receipt-verification status page.** Approved proof is linked to payment by ID internally; the student history response is not a substitute for public validation.
+
+## Recommended control design
+
+- Allocate receipt numbers from a database-backed sequence inside the same transaction that creates the payment and ledger entry; enforce a unique constraint on receipt number.
+- Use a single durable payment command with an idempotency key. It should create the payment, ledger transaction, receipt identity, and proof approval linkage atomically in the authoritative database.
+- Make posted payment and ledger facts immutable. Corrections should be reversals/refunds with actor, reason, timestamp, and linked original transaction.
+- Add an opaque, high-entropy receipt verification token. A public verification page should reveal only minimal details (receipt status, academy name, amount, date, covered period) and must not reveal student phone, image, or private account information.
+- Add a QR code only as a link to that verification endpoint; a QR image without a server-side verification record is not a security control.
+- Define external-reference normalization and uniqueness scope with the payment provider and method. Do not assume every provider reference is globally unique forever.
+- Move proof images to private object storage with access controls and retention policy; keep only an object key and verified metadata in the payment record.
+- Keep installment support disabled until payment allocation and amount-based arrears are implemented together.
+
+## Implementation order
+
+1. Decide the authoritative transactional store and verify backup/restore.
+2. Add payment, ledger, proof, and receipt-sequence tables with uniqueness and foreign-key constraints.
+3. Migrate and reconcile existing JSON records in a staging copy; compare totals and every payment-to-ledger relationship.
+4. Add idempotent transactional write paths for direct payments and proof approval.
+5. Add receipt verification and QR after the endpoint security/privacy review.
+6. Run concurrency, duplicate submission, approval race, rollback, and restore tests before deployment.
+
+## Not done
+
+- No live payment was created or modified.
+- No production migration, database write, gateway integration, QR/verification endpoint, or deployment was performed.
+- ETB remains the current base currency. International card payment integration remains deferred.

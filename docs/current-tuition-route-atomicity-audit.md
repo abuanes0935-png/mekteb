@@ -240,3 +240,11 @@ Do not wire a browser Firebase Storage upload directly into the finance proof fl
 The next implementation needs an explicitly provisioned private storage provider and a server-side identity with least-privilege read/write access. Before coding the adapter, obtain and verify the provider/bucket identifier, server credential delivery mechanism, allowed MIME types, maximum object size, retention/deletion policy, and staging access. Then implement private upload, metadata persistence, authenticated image streaming, orphan cleanup, and integration tests. No credential values should be committed to the repository.
 
 This assessment is source-based; it does not prove whether a bucket or secret is configured in the hosted runtime. No storage object was uploaded, no credentials were read, and no live environment was changed.
+
+## Verification added for the normalized SQL service
+
+- `src/db/tuitionProofReviewService.test.ts` covers approval/rejection, idempotent replay, active SQL reviewer authorization, duplicate references, monthly-charge mapping, adjustment blocking, and safe numeric precision.
+- `src/db/tuitionProofReviewService.integration.test.ts` runs against disposable PostgreSQL and verifies actual payment/allocation/charge/ledger/proof/audit writes, concurrent retries, duplicate-reference blocking, and full transaction rollback when an adjustment policy blocks approval.
+- GitHub Actions run [50349814951](https://github.com/abuanes0935-png/mekteb/actions/runs/50349814951) passed both the full verification job and PostgreSQL migration/integration job on commit `33f890f0ef106c060085dbb5a19552b3394e8a94`.
+- The integration database is disposable CI PostgreSQL. This does not test the production database, live proof storage, current JSON route, or deployment.
+

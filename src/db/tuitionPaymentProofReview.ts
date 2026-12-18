@@ -5,6 +5,7 @@ export type TuitionProofStatus = 'pending' | 'approved' | 'rejected';
 export interface LockedTuitionPaymentProof {
   id: string;
   student_id: string;
+  billing_period: string;
   amount: string;
   currency: string;
   payment_method: 'telebirr' | 'bank';
@@ -34,7 +35,7 @@ export async function lockTuitionPaymentProof(
   }
 
   const result = await client.query<LockedTuitionPaymentProof>(
-    `SELECT id, student_id, amount::text AS amount, currency, payment_method,
+    `SELECT id, student_id, billing_period, amount::text AS amount, currency, payment_method,
             provider, provider_reference, paid_at, private_file_key, status,
             review_note, reviewed_by, reviewed_at, payment_id
        FROM tuition_payment_proofs

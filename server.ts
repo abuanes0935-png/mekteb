@@ -1627,6 +1627,25 @@ function isRoomLiveFlagActive(db: ReturnType<typeof loadDb>, room: LiveRoomState
   return room.roomId === 'main' ? Boolean(db.liveStream.is_live) : Boolean(room.broadcast.active);
 }
 
+
+function getTrustedEthiopiaTimeInfo(): { time: string; date: string; minutes: number } {
+  const now = new Date();
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Addis_Ababa',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = formatter.formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? '';
+  const time = `${part('hour')}:${part('minute')}`;
+  const date = `${part('year')}-${part('month')}-${part('day')}`;
+  return { time, date, minutes: parseMinutesHHMM(time) ?? 0 };
+}
+
 function getLocalTimeInfo(localTime?: string, localDate?: string): { time: string; date: string; minutes: number } {
   const now = new Date();
   const validTime = typeof localTime === 'string' && parseMinutesHHMM(localTime) !== null ? localTime : null;
@@ -10697,15 +10716,13 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const { status, note, localTime, localDate } = req.body as {
+    const { status, note } = req.body as {
       status?: StaffAttendanceStatus;
       note?: string;
-      localTime?: string;
-      localDate?: string;
     };
     const allowedSelf: StaffAttendanceStatus[] = ['present', 'late', 'remote', 'excused'];
     const cleanStatus: StaffAttendanceStatus = status && allowedSelf.includes(status) ? status : 'present';
-    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    const timeInfo = getTrustedEthiopiaTimeInfo();
     const nowIso = new Date().toISOString();
     const cleanNote = note?.trim().slice(0, 400) ?? '';
 
@@ -10757,12 +10774,8 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const { note, localTime, localDate } = req.body as {
-      note?: string;
-      localTime?: string;
-      localDate?: string;
-    };
-    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    const { note } = req.body as { note?: string };
+    const timeInfo = getTrustedEthiopiaTimeInfo();
     const nowIso = new Date().toISOString();
     const cleanNote = note?.trim().slice(0, 400);
 

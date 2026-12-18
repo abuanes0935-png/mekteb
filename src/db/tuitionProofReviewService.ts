@@ -86,10 +86,6 @@ export async function reviewTuitionPaymentProof(
   if (!input || typeof input !== 'object') throw new Error('A valid proof review request is required.');
   const proofId = requiredId(input.proofId, 'proof ID');
   const reviewerId = requiredId(input?.reviewerId, 'reviewer ID');
-  const reviewer = await lockSqlAppAccount(client, reviewerId);
-  if (!reviewer || !reviewer.is_active || !reviewer.roles.some((role) => perms.manageStudyPayments(role))) {
-    throw new Error('TUITION_PROOF_REVIEW_FORBIDDEN');
-  }
   if (input.decision !== 'approved' && input.decision !== 'rejected') {
     throw new Error('A valid proof review decision is required.');
   }
@@ -121,6 +117,11 @@ export async function reviewTuitionPaymentProof(
   }
 
   const sortedForHash = [...normalizedAllocations].sort((a, b) => a.chargeId.localeCompare(b.chargeId));
+
+  const reviewer = await lockSqlAppAccount(client, reviewerId);
+  if (!reviewer || !reviewer.is_active || !reviewer.roles.some((role) => perms.manageStudyPayments(role))) {
+    throw new Error('TUITION_PROOF_REVIEW_FORBIDDEN');
+  }
   const operationKey = 'tuition-proof-review:' + proofId;
   const requestHash = canonicalRequestHash({
     proofId,

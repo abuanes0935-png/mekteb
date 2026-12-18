@@ -6,7 +6,7 @@ function account(overrides: Record<string, unknown> = {}) {
   return {
     id: 'staff-1',
     email: 'staff@example.test',
-    password: 'hashed-password',
+    password: 'scrypt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
     full_name: 'Private Name',
     phone: '+251900000000',
     is_active: true,
@@ -71,6 +71,16 @@ test('rejects missing hashes and malformed, empty, duplicate, or unknown role se
 
   assert.equal(result.issues.missingPasswordHashes, 1);
   assert.equal(result.issues.invalidRoleSets, 3);
+  assert.equal(result.safeToMigrateAccounts, false);
+});
+
+test('detects legacy plaintext passwords and malformed student PIN hashes', () => {
+  const result = inspectStaffAttendanceAccountSnapshot([
+    account({ id: 'legacy', password: 'LegacyPlaintext!' }),
+    account({ id: 'bad-pin', student_pin_hash: '123456' }),
+  ]);
+  assert.equal(result.issues.legacyPasswordValues, 1);
+  assert.equal(result.issues.invalidStudentPinHashes, 1);
   assert.equal(result.safeToMigrateAccounts, false);
 });
 

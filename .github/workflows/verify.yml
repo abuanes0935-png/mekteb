@@ -58,6 +58,11 @@ jobs:
           PGPASSWORD: test-only-password
         run: |
           psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d al_falah_test -f drizzle/0008_app_accounts_and_sessions.sql
+      - name: Apply draft staff attendance account foreign keys to disposable PostgreSQL
+        env:
+          PGPASSWORD: test-only-password
+        run: |
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d al_falah_test -f drizzle/0009_staff_attendance_account_foreign_keys.sql
       - name: Run account and session migration smoke tests
         env:
           PGPASSWORD: test-only-password

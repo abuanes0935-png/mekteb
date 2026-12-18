@@ -75,6 +75,7 @@ export function buildFinanceReconciliation(input: {
 }): FinanceReconciliationResult {
   const expected: ExpectedSource[] = [];
   let zeroValuePayrollExcluded = 0;
+  const zeroValuePayrollReferences = new Set<string>();
 
   for (const payment of input.tuitionPayments) {
     expected.push({
@@ -102,9 +103,10 @@ export function buildFinanceReconciliation(input: {
   for (const run of input.payrollRuns) {
     if (run.status !== 'paid') continue;
     const values = run.lines.map((line) => line.net);
-    const totalCents = values.every((value) => cents(value) !== null)
-      ? values.reduce((sum, value) => sum + (cents(value) ?? 0), 0)
-      : null;
+    const aggregate = values.every((value) => Number.isFinite(value))
+      ? values.reduce((sum, value) => sum + value, 0)
+      : Number.NaN;
+    const totalCents = cents(aggregate);
     if (totalCents === null || totalCents < 0) {
       expected.push({
         source_type: 'payroll',
@@ -116,6 +118,7 @@ export function buildFinanceReconciliation(input: {
       });
     } else if (totalCents === 0) {
       zeroValuePayrollExcluded += 1;
+      zeroValuePayrollReferences.add(`PAYROLL:${run.id}`);
     } else {
       expected.push({
         source_type: 'payroll',
@@ -182,6 +185,7 @@ export function buildFinanceReconciliation(input: {
       && input.examPayments.some((payment) =>
         reference === `EXAM:${payment.id}` && payment.status !== 'approved'
       );
+    const isZeroValuePayroll = zeroValuePayrollReferences.has(reference);
     rows.push({
       source_type: 'ledger',
       source_id: null,
@@ -192,7 +196,7 @@ export function buildFinanceReconciliation(input: {
       ledger_type: transaction.type,
       expected_date: null,
       ledger_date: businessDate(transaction.occurred_at),
-      flags: [isExamNotApproved ? 'review_required' : 'orphan_ledger'],
+      flags: [isExamNotApproved || isZeroValuePayroll ? 'review_required' : 'orphan_ledger'],
     });
   }
 
@@ -204,7 +208,7 @@ export function buildFinanceReconciliation(input: {
     source_counts: {
       tuition: input.tuitionPayments.length,
       exam: input.examPayments.filter((payment) => payment.status === 'approved').length,
-      payroll: input.payrollRuns.filter((run) => run.status === 'paid' && run.lines.some((line) => (cents(line.net) ?? 0) > 0)).length,
+      payroll: expected.filter((source) => source.source_type === 'payroll').length,
       zero_value_payroll_excluded: zeroValuePayrollExcluded,
     },
     ledger_rows_checked: recognizedLedger.length,

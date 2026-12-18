@@ -28,6 +28,7 @@ export interface SqlAppAccountEligibility {
   id: string;
   is_active: boolean;
   roles: Role[];
+  sessions_revoked_before: Date | null;
 }
 
 /**
@@ -40,8 +41,8 @@ export async function lockSqlAppAccount(
   userIdInput: string
 ): Promise<SqlAppAccountEligibility | null> {
   const userId = requireId(userIdInput, 'User ID');
-  const result = await client.query<{ id: string; is_active: boolean; role: string | null }>(
-    `SELECT a.id, a.is_active, r.role
+  const result = await client.query<{ id: string; is_active: boolean; role: string | null; sessions_revoked_before: Date | null }>(
+    `SELECT a.id, a.is_active, a.sessions_revoked_before, r.role
        FROM app_accounts a
        LEFT JOIN app_account_roles r ON r.user_id = a.id
       WHERE a.id = $1 AND a.deleted_at IS NULL
@@ -67,7 +68,11 @@ export async function lockSqlAppAccount(
   if (new Set(roles).size !== roles.length) {
     throw new Error('SQL account contains duplicate roles.');
   }
-  return { id: userId, is_active: first.is_active, roles };
+  const revokedBefore = first.sessions_revoked_before ?? null;
+  if (revokedBefore !== null && (!(revokedBefore instanceof Date) || !Number.isFinite(revokedBefore.getTime()))) {
+    throw new Error('SQL account session revocation cutoff is malformed.');
+  }
+  return { id: userId, is_active: first.is_active, roles, sessions_revoked_before: revokedBefore };
 }
 
 /** Lock and return only active accounts with at least one non-student role. */

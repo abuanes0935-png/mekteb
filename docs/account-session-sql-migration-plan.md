@@ -50,7 +50,7 @@ Roles are normalized into a separate table:
 - `role TEXT` constrained to the canonical application roles
 - primary key `(user_id, role)`
 
-This is not a `roles TEXT[]` column. Application services validate non-empty role sets and canonical role names before writing. Account rows and role rows must be created/updated in one caller-owned transaction.
+This is not a `roles TEXT[]` column. Application services validate non-empty role sets and canonical role names before writing. A deferred SQL constraint trigger also rejects any committed account with no role rows, while allowing account and role rows to be inserted/replaced in one caller-owned transaction.
 
 ### `app_sessions`
 

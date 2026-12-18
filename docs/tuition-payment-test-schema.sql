@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS tuition_payment_allocations_test (
 CREATE TABLE IF NOT EXISTS tuition_payment_proofs_test (
   id TEXT PRIMARY KEY,
   student_id TEXT NOT NULL,
-  billing_period CHAR(7) NOT NULL CHECK (billing_period ~ '^[0-9]{4}-(0[1-9]|1[0-2]) NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+  billing_period CHAR(7) NOT NULL
+    CHECK (billing_period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
+  amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
   currency CHAR(3) NOT NULL DEFAULT 'ETB' CHECK (currency = 'ETB'),
   payment_method TEXT NOT NULL CHECK (payment_method IN ('telebirr','bank')),
   provider TEXT,

@@ -1518,6 +1518,8 @@ function createSeedState(): DatabaseState {
 }
 
 let stateCache: DatabaseState | null = null;
+// Last known durable snapshot. Used to discard in-memory mutations after a failed save.
+let lastPersistedSnapshot: string | null = null;
 
 function ensureStudyCollections(db: DatabaseState): void {
   const seed = createSeedState();
@@ -1767,6 +1769,7 @@ export function loadDb(): DatabaseState {
       try {
         stateCache = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')) as DatabaseState;
         ensureStudyCollections(stateCache);
+        lastPersistedSnapshot = JSON.stringify(stateCache);
         activeDbFile = DB_FILE;
         return stateCache;
       } catch (err) {
@@ -1790,6 +1793,7 @@ export function loadDb(): DatabaseState {
         const raw = fs.readFileSync(candidate, 'utf-8');
         stateCache = JSON.parse(raw) as DatabaseState;
         ensureStudyCollections(stateCache);
+        lastPersistedSnapshot = JSON.stringify(stateCache);
         activeDbFile = candidate;
         return stateCache;
       }
@@ -1828,46 +1832,58 @@ function writeDbFileAtomically(file: string, serialized: string): void {
 export function saveDb(next?: DatabaseState): void {
   const target = next ?? stateCache;
   if (!target) return;
-  stateCache = target;
   const serialized = JSON.stringify(target, null, 2);
 
-  if (CONFIGURED_DATA_DIR) {
-    try {
+  try {
+    if (CONFIGURED_DATA_DIR) {
       const dirStat = fs.statSync(DATA_DIR);
       if (!dirStat.isDirectory()) {
         throw new Error('Configured DATA_DIR is not a directory.');
       }
       writeDbFileAtomically(DB_FILE, serialized);
       activeDbFile = DB_FILE;
-      return;
-    } catch (err) {
+    } else {
+      const persistenceErrors: string[] = [];
+      for (const [dir, file] of [
+        [path.dirname(activeDbFile), activeDbFile],
+        [FALLBACK_DATA_DIR, FALLBACK_DB_FILE],
+      ] as const) {
+        try {
+          if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+          }
+          writeDbFileAtomically(file, serialized);
+          activeDbFile = file;
+          break;
+        } catch (err) {
+          persistenceErrors.push(file);
+          console.error(`Unable to persist DB to ${file}:`, err);
+        }
+      }
+      if (persistenceErrors.length === 2) {
+        throw new Error(
+          `Database persistence failed for all configured storage locations: ${persistenceErrors.join(', ')}.`
+        );
+      }
+    }
+
+    // Publish the new in-memory state only after durable storage succeeds.
+    stateCache = target;
+    lastPersistedSnapshot = serialized;
+  } catch (err) {
+    // Callers often mutate loadDb()'s object in place before saving. Restore
+    // the last durable version so later requests cannot observe an unsaved write.
+    stateCache = lastPersistedSnapshot
+      ? (JSON.parse(lastPersistedSnapshot) as DatabaseState)
+      : null;
+    if (CONFIGURED_DATA_DIR) {
       console.error(`Unable to persist database in configured DATA_DIR at ${DB_FILE}:`, err);
       throw new Error('Database persistence failed. The configured durable storage is unavailable.', {
         cause: err,
       });
     }
+    throw err;
   }
-
-  const persistenceErrors: string[] = [];
-  for (const [dir, file] of [
-    [path.dirname(activeDbFile), activeDbFile],
-    [FALLBACK_DATA_DIR, FALLBACK_DB_FILE],
-  ] as const) {
-    try {
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      writeDbFileAtomically(file, serialized);
-      activeDbFile = file;
-      return;
-    } catch (err) {
-      persistenceErrors.push(file);
-      console.error(`Unable to persist DB to ${file}:`, err);
-    }
-  }
-  throw new Error(
-    `Database persistence failed for all configured storage locations: ${persistenceErrors.join(', ')}.`
-  );
 }
 
 export function sanitizeAccount(

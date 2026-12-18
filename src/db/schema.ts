@@ -229,7 +229,7 @@ export const tuitionPayments = pgTable('tuition_payments', {
 
 export const tuitionPaymentAllocations = pgTable('tuition_payment_allocations', {
   id: text('id').primaryKey(),
-  paymentId: text('payment_id').notNull().references(() => tuitionPayments.id),
+  paymentId: text('payment_id').notNull(),
   chargeId: text('charge_id').notNull(),
   studentId: text('student_id').notNull(),
   allocatedAmount: numeric('allocated_amount', { precision: 18, scale: 2 }).notNull(),

@@ -49,6 +49,7 @@ test('rejects inactive and student-only accounts', () => {
 
 test('rejects invalid or unknown IDs', () => {
   assert.equal(resolveStaffAttendanceQrAccount([account()], ''), null);
+  assert.equal(resolveStaffAttendanceQrAccount([account()], ' staff-1 '), null);
   assert.equal(resolveStaffAttendanceQrAccount([account()], 'missing'), null);
   assert.equal(resolveStaffAttendanceQrAccount([account()], 123), null);
 });

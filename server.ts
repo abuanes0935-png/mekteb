@@ -7249,10 +7249,13 @@ async function startServer() {
     }
     const user = req.authUser!;
     const role = req.activeRole!;
+    // Exam responses and scores are private learner records. Payment and
+    // general study-activity permissions do not grant access to another
+    // learner's complete exam attempt.
     const canView =
       attempt.user_id === user.id ||
-      perms.manageStudyPayments(role) ||
-      perms.viewStudyActivity(role);
+      role === 'admin' ||
+      role === 'owner';
     if (!canView) {
       res.status(403).json({ error: 'Forbidden' });
       return;

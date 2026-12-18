@@ -24,6 +24,8 @@ jobs:
         run: npm ci --legacy-peer-deps
       - name: Finance reconciliation tests
         run: npm run test:finance-reconciliation
+      - name: Tuition allocation validation tests
+        run: npm run test:tuition-validation
       - name: Security audit diagnostics
         run: |
           npm audit --json > npm-audit.json || true

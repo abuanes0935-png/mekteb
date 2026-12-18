@@ -74,3 +74,43 @@ CREATE TABLE IF NOT EXISTS app_sessions (
 CREATE INDEX IF NOT EXISTS app_sessions_user_active_idx
   ON app_sessions (user_id, expires_at)
   WHERE revoked_at IS NULL;
+
+-- A committed account must always have at least one canonical role.
+-- Deferred triggers allow account and role rows to be inserted/replaced in one
+-- transaction while preventing role-less accounts from being committed.
+CREATE OR REPLACE FUNCTION enforce_app_account_has_role()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  target_user_id TEXT;
+BEGIN
+  IF TG_TABLE_NAME = 'app_accounts' THEN
+    target_user_id := NEW.id;
+  ELSE
+    target_user_id := OLD.user_id;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM app_accounts WHERE id = target_user_id)
+     AND NOT EXISTS (
+       SELECT 1 FROM app_account_roles WHERE user_id = target_user_id
+     ) THEN
+    RAISE EXCEPTION 'Account % must have at least one role', target_user_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS app_accounts_require_role ON app_accounts;
+CREATE CONSTRAINT TRIGGER app_accounts_require_role
+AFTER INSERT OR UPDATE ON app_accounts
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION enforce_app_account_has_role();
+
+DROP TRIGGER IF EXISTS app_account_roles_require_role ON app_account_roles;
+CREATE CONSTRAINT TRIGGER app_account_roles_require_role
+AFTER DELETE ON app_account_roles
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION enforce_app_account_has_role();

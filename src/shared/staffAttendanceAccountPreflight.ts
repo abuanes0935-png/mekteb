@@ -10,6 +10,7 @@ export interface StaffAttendanceAccountPreflight {
     invalidEmails: number;
     duplicateEmails: number;
     missingPasswordHashes: number;
+    invalidPasswordHashes: number;
     legacyPasswordValues: number;
     invalidStudentPinHashes: number;
     invalidRoleSets: number;
@@ -37,6 +38,7 @@ export function inspectStaffAttendanceAccountSnapshot(
     invalidEmails: 0,
     duplicateEmails: 0,
     missingPasswordHashes: 0,
+    invalidPasswordHashes: 0,
     legacyPasswordValues: 0,
     invalidStudentPinHashes: 0,
     invalidRoleSets: 0,
@@ -84,7 +86,8 @@ export function inspectStaffAttendanceAccountSnapshot(
     if (typeof raw.password !== 'string' || !raw.password.trim()) {
       issues.missingPasswordHashes++;
     } else if (!/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(raw.password)) {
-      issues.legacyPasswordValues++;
+      if (raw.password.startsWith('scrypt:')) issues.invalidPasswordHashes++;
+      else issues.legacyPasswordValues++;
     }
     if (raw.student_pin_hash != null &&
         (typeof raw.student_pin_hash !== 'string' ||
@@ -132,6 +135,7 @@ export function inspectStaffAttendanceAccountSnapshot(
       issues.duplicateEmails === 0 &&
       issues.missingPasswordHashes === 0 &&
       issues.legacyPasswordValues === 0 &&
+      issues.invalidPasswordHashes === 0 &&
       issues.invalidStudentPinHashes === 0 &&
       issues.invalidRoleSets === 0,
   };

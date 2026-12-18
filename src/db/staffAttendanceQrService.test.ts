@@ -30,8 +30,8 @@ test('builds a privacy-minimal SQL staff QR roster and excludes inactive/student
   const { client, calls } = fakeClient((sql) => {
     if (sql.includes('array_agg')) {
       return { rows: [
-        { id: 'ustaz-1', is_active: true, roles: ['ustaz'] },
         { id: 'finance-1', is_active: true, roles: ['finance'] },
+        { id: 'ustaz-1', is_active: true, roles: ['ustaz'] },
         { id: 'student-1', is_active: true, roles: ['student'] },
         { id: 'inactive-1', is_active: false, roles: ['operator'] },
       ] };

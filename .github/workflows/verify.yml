@@ -140,6 +140,8 @@ jobs:
         run: npm run test:app-session-db
       - name: Signed session token tests
         run: npm run test:signed-session-token
+      - name: SQL session resolver security tests
+        run: npm run test:sql-session-auth
       - name: Staff attendance QR schema tests
         run: npm run test:staff-attendance-qr-schema
       - name: Staff attendance QR permission tests

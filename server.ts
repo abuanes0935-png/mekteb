@@ -100,6 +100,7 @@ import {
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
 import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
+import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
 import type {
   AccountRecord,
@@ -860,44 +861,7 @@ function getToken(req: Request): string | null {
   return null;
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const token = getToken(req);
-  if (!token) {
-    res.status(401).json({ error: 'Not signed in' });
-    return;
-  }
-  const db = loadDb();
-  const resolved = resolveSessionFromToken(db, token);
-  if (!resolved) {
-    res.status(401).json({ error: 'Session expired' });
-    return;
-  }
-  const user = resolved.user;
-  const requestedRole = (req.headers['x-active-role'] as string | undefined) || (req.query.role as string | undefined);
-  if (isValidRole(requestedRole)) {
-    if (!user.roles.includes(requestedRole)) {
-      res.status(403).json({ error: 'Role access denied' });
-      return;
-    }
-    if (isAdminOrOwnerRole(requestedRole) && !isExclusiveAdminEmail(user.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    req.activeRole = requestedRole;
-  } else {
-    const fallbackRole =
-      (resolved.role && user.roles.includes(resolved.role) ? resolved.role : undefined) ??
-      user.roles.find((r) => !isAdminOrOwnerRole(r) || isExclusiveAdminEmail(user.email)) ??
-      user.roles[0];
-    if (isAdminOrOwnerRole(fallbackRole) && !isExclusiveAdminEmail(user.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    req.activeRole = fallbackRole;
-  }
-  req.authUser = user;
-  next();
-}
+const requireAuth = createSessionAuthMiddleware({ getDb: loadDb, resolveSession: resolveSessionFromToken });
 
 const PAYROLL_STAFF_ROLES: Role[] = [
   'admin',

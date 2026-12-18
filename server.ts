@@ -11218,7 +11218,7 @@ async function startServer() {
     };
     const validStatuses: StaffAttendanceStatus[] = ['present', 'late', 'absent', 'excused', 'remote'];
     const validCalendarDate = typeof date === 'string'
-      && /^\\d{4}-\\d{2}-\\d{2}$/.test(date)
+      && /^\d{4}-\d{2}-\d{2}$/.test(date)
       && !Number.isNaN(Date.parse(`${date}T00:00:00.000Z`))
       && new Date(`${date}T00:00:00.000Z`).toISOString().slice(0, 10) === date;
     const validCheckIn = check_in_time === undefined || check_in_time === null

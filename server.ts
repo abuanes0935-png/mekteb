@@ -6303,7 +6303,7 @@ async function startServer() {
     const user = req.authUser!;
     const student = db.students.find((s) => s.id === user.student_id || s.user_id === user.id);
     if (!student) {
-      res.json({ student: null, exams: [], results: [], courses: db.courses });
+      res.json({ student: null, exams: [], results: [], courses: [] });
       return;
     }
     const exams = db.exams.filter(
@@ -6312,10 +6312,28 @@ async function startServer() {
         (student.course_id && ex.assigned_course_ids.includes(student.course_id))
     );
     const examIds = new Set(exams.map((e) => e.id));
-    const results = db.examResults.filter(
-      (r) => r.student_id === student.id && examIds.has(r.exam_id)
-    );
-    res.json({ student, exams, results, courses: db.courses });
+    const results = db.examResults
+      .filter((r) => r.student_id === student.id && examIds.has(r.exam_id))
+      .map((r) => ({ exam_id: r.exam_id, score: r.score }));
+    const visibleExams = exams.map((ex) => ({
+      id: ex.id,
+      title: ex.title,
+      course_id: ex.course_id,
+      total_points: ex.total_points,
+      pass_mark: ex.pass_mark,
+      instructions: ex.instructions,
+      form_link: ex.form_link,
+    }));
+    const visibleCourseIds = new Set(visibleExams.map((ex) => ex.course_id));
+    const visibleCourses = db.courses
+      .filter((course) => visibleCourseIds.has(course.id))
+      .map((course) => ({ id: course.id, title: course.title }));
+    res.json({
+      student: { id: student.id, full_name: student.full_name },
+      exams: visibleExams,
+      results,
+      courses: visibleCourses,
+    });
   });
 
   // 7. AUTOMATIC REPORTS

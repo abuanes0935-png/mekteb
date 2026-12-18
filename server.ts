@@ -6819,10 +6819,10 @@ async function startServer() {
       return;
     }
     const { chapter, type, question, options, answer, explanation } = req.body as {
-      chapter?: string; type?: 'mcq' | 'flashcard'; question?: string;
-      options?: string[]; answer?: string; explanation?: string;
+      chapter?: unknown; type?: unknown; question?: unknown;
+      options?: unknown; answer?: unknown; explanation?: unknown;
     };
-    if (!chapter || !SAFINAT_CHAPTERS.some((item) => item.id === chapter)) {
+    if (typeof chapter !== 'string' || !SAFINAT_CHAPTERS.some((item) => item.id === chapter)) {
       res.status(400).json({ error: 'A valid chapter is required' });
       return;
     }
@@ -6830,13 +6830,19 @@ async function startServer() {
       res.status(400).json({ error: 'Question type must be mcq or flashcard' });
       return;
     }
-    if (!question?.trim() || !answer?.trim()) {
-      res.status(400).json({ error: 'Question and answer are required' });
+    if (typeof question !== 'string' || !question.trim() || question.length > 2000 ||
+        typeof answer !== 'string' || !answer.trim() || answer.length > 2000 ||
+        (explanation !== undefined && (typeof explanation !== 'string' || explanation.length > 4000))) {
+      res.status(400).json({ error: 'Question, answer, or explanation is invalid' });
       return;
     }
-    const cleanOptions = Array.isArray(options) ? options.map((option) => String(option).trim()).filter(Boolean) : [];
+    if (options !== undefined && (!Array.isArray(options) || options.some((option) => typeof option !== 'string'))) {
+      res.status(400).json({ error: 'Options must be a list of text values' });
+      return;
+    }
+    const cleanOptions = Array.isArray(options) ? [...new Set(options.map((option) => option.trim()).filter(Boolean))] : [];
     if (type === 'mcq' && (cleanOptions.length < 2 || cleanOptions.length > 6 || !cleanOptions.includes(answer.trim()))) {
-      res.status(400).json({ error: 'MCQ requires 2–6 options and the correct answer must match one option' });
+      res.status(400).json({ error: 'MCQ requires 2–6 distinct options and the correct answer must match one option' });
       return;
     }
     const db = loadDb();
@@ -6878,10 +6884,47 @@ async function startServer() {
       edited_data?: Record<string, unknown> | null;
     };
     const existing = db.studyContentReviews[itemId];
+    const isQuestion = itemId.startsWith('q:');
+    const question = isQuestion ? db.studyQuestions.find((item) => item.id === itemId.slice(2)) : undefined;
+    if (isQuestion && !question) {
+      res.status(404).json({ error: 'Question not found' });
+      return;
+    }
+    const candidate = edited_data !== undefined ? edited_data : existing?.edited_data ?? null;
+    if (candidate !== null && (typeof candidate !== 'object' || Array.isArray(candidate))) {
+      res.status(400).json({ error: 'Edited content must be an object' });
+      return;
+    }
+    if (isQuestion && question && candidate) {
+      const edit = candidate as Record<string, unknown>;
+      const nextText = edit.question === undefined ? question.question : edit.question;
+      const nextAnswer = edit.answer === undefined ? question.answer : edit.answer;
+      const nextOptions = edit.options === undefined ? question.options ?? [] : edit.options;
+      const nextExplanation = edit.explanation === undefined ? question.explanation : edit.explanation;
+      if (typeof nextText !== 'string' || !nextText.trim() || nextText.length > 2000 ||
+          typeof nextAnswer !== 'string' || !nextAnswer.trim() || nextAnswer.length > 2000 ||
+          (nextExplanation !== undefined && nextExplanation !== null &&
+            (typeof nextExplanation !== 'string' || nextExplanation.length > 4000)) ||
+          !Array.isArray(nextOptions) || nextOptions.some((option) => typeof option !== 'string')) {
+        res.status(400).json({ error: 'Question edits contain invalid values' });
+        return;
+      }
+      const cleanOptions = [...new Set(nextOptions.map((option) => option.trim()).filter(Boolean))];
+      if (question.type === 'mcq' && (cleanOptions.length < 2 || cleanOptions.length > 6 || !cleanOptions.includes(nextAnswer.trim()))) {
+        res.status(400).json({ error: 'MCQ edits need 2–6 distinct options including the correct answer' });
+        return;
+      }
+      if (status === 'approved') {
+        edit.question = nextText.trim();
+        edit.answer = nextAnswer.trim();
+        edit.options = cleanOptions;
+        edit.explanation = typeof nextExplanation === 'string' ? nextExplanation.trim() : '';
+      }
+    }
     const next: StudyContentReviewItem = {
       id: itemId,
       status: status === 'approved' ? 'approved' : status === 'pending' ? 'pending' : existing?.status ?? 'pending',
-      edited_data: edited_data !== undefined ? edited_data : existing?.edited_data ?? null,
+      edited_data: candidate,
       updated_by: req.authUser!.id,
       updated_at: new Date().toISOString(),
     };

@@ -115,3 +115,23 @@ Other review notes:
 
 - The bootstrapped administrator check is tied to a fixed verified email address in the rules. Confirm that this address is the intended permanent owner identity and plan a controlled owner-transfer mechanism.
 - This was a static review of repository rules and client code. No live Firebase rules test, emulator test, or production rules deployment was performed.
+
+
+### Additional exam-grading issue found in the server endpoint
+
+A further static review of `POST /api/study/exam-attempts` found that:
+
+- For multiple-choice questions, the server compares the submitted option against the answer in the server-side question record.
+- For other question types, the server currently initializes correctness from the client-provided `correct` boolean. The flashcard UI sends this value from the learner's self-marking action.
+- Therefore, a modified client can submit `correct: true` for non-MCQ questions and inflate the score. This is especially serious if such questions are included in the full exam or certificate threshold.
+- The frontend question-bank module currently declares an empty `SAFINAT_QUESTIONS` array in the checked branch, while the server endpoint also relies on that constant for question lookup and certificate coverage. Confirm how the production question bank is populated before changing exam logic.
+
+Required safe remediation before relying on certificates:
+1. Define a server-owned exam question bank and supported exam question types.
+2. Grade every certificate-eligible answer on the server; never accept a client-supplied correctness boolean as authoritative.
+3. Exclude self-marked flashcards from certificate scoring unless a trusted, deterministic grading method is implemented for them.
+4. Require full coverage of the server-owned exam set and enforce payment eligibility on the server.
+5. Update Firestore rules so learners cannot create authoritative score/certificate records directly; write those records through a trusted server identity.
+6. Add tests for forged correctness flags, duplicate/unknown question IDs, incomplete exams, and attempts to claim certificates.
+
+No runtime code was changed for this finding because the correct question-bank source and production data-loading path must be confirmed first.

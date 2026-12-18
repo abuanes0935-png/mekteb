@@ -104,6 +104,9 @@ import { buildFinanceReconciliation } from './src/shared/financeReconciliation.t
 import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
 import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
+import { createStaffAttendanceQrRouter } from './src/shared/staffAttendanceQrRouter.ts';
+import { resolveSqlSessionFromToken } from './src/db/sqlSessionAuth.ts';
+import { withSqlTransaction } from './src/db/transaction.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -838,6 +841,20 @@ function getToken(req: Request): string | null {
 }
 
 const requireAuth = createSessionAuthMiddleware({ getDb: loadDb, resolveSession: resolveSessionFromToken });
+
+const requireSqlAuth = createSessionAuthMiddleware({
+  getDb: () => null,
+  resolveSession: (_db, token) =>
+    withSqlTransaction((client) => resolveSqlSessionFromToken(client, token, SESSION_SIGNING_SECRET)),
+});
+
+if (
+  process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true' &&
+  (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)
+) {
+  throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires an explicitly configured SESSION_SECRET of at least 32 characters.');
+}
+
 
 const PAYROLL_STAFF_ROLES: Role[] = [
   'admin',
@@ -2015,6 +2032,14 @@ async function startServer() {
   app.use('/api/live/public', applyPublicWebsiteCors);
   // Exact-origin CORS for explicitly configured portal domains (e.g. Altcloud + VITE_API_BASE_URL)
   app.use('/api', applyConfiguredPortalCors);
+
+  // SQL-backed staff QR endpoints remain disabled until account/session cutover is prepared.
+  if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {
+    app.use('/api', createStaffAttendanceQrRouter({
+      requireAuth: requireSqlAuth,
+      withTransaction: withSqlTransaction,
+    }));
+  }
 
   // Auth & setup endpoints
   app.get('/api/auth/setup-status', (_req, res) => {

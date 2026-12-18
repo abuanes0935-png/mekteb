@@ -69,10 +69,17 @@ export function ReportsPage() {
 
   const activeRole = isValidRole(role) ? role : 'admin';
 
+  const organizationDate = (date: Date) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Addis_Ababa',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
   const [from, setFrom] = useState(() =>
-    new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)
+    organizationDate(new Date(Date.now() - 30 * 86400000))
   );
-  const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [to, setTo] = useState(() => organizationDate(new Date()));
   const [report, setReport] = useState<ReportsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [drill, setDrill] = useState<DrillModal>(null);
@@ -99,7 +106,15 @@ export function ReportsPage() {
 
   const inRange = (iso?: string | null) => {
     if (!iso) return false;
-    const d = iso.slice(0, 10);
+    const dateOnly = /^\\d{4}-\\d{2}-\\d{2}$/.test(iso) ? iso : null;
+    const instant = dateOnly ? null : new Date(iso);
+    if (!dateOnly && (!instant || Number.isNaN(instant.getTime()))) return false;
+    const d = dateOnly || new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Addis_Ababa',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(instant!);
     return d >= from && d <= to;
   };
 

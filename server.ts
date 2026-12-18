@@ -5031,11 +5031,16 @@ async function startServer() {
       || !description || description.length > 500 || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
       || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
       || reference.length > 120 || !/^\d{4}-\d{2}-\d{2}$/.test(occurredAt)
-      || Number.isNaN(Date.parse(occurredAt + 'T00:00:00Z'))) {
+      || Number.isNaN(Date.parse(occurredAt + 'T00:00:00Z'))
+      || new Date(occurredAt + 'T00:00:00Z').toISOString().slice(0, 10) !== occurredAt) {
       res.status(400).json({ error: 'Enter a valid type, category, amount, payment method, description and date' });
       return;
     }
-    if (reference && db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())) {
+    if (reference && (
+      db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+    )) {
       res.status(409).json({ error: 'This transaction reference already exists' });
       return;
     }

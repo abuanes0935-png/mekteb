@@ -7147,6 +7147,10 @@ async function startServer() {
       res.status(400).json({ error: 'Valid unique exam responses are required' });
       return;
     }
+    if (wantFull && uniqueResponses.length !== questionMap.size) {
+      res.status(400).json({ error: 'A full exam must include every approved question exactly once' });
+      return;
+    }
 
     if (questionMap.size === 0) {
       res.status(503).json({ error: 'The approved exam question bank is not available yet' });
@@ -7176,8 +7180,10 @@ async function startServer() {
     // Self-marked flashcards and mixed question sets are not certificate eligible.
     const completeExam = total === questionMap.size && seenQIds.size === questionMap.size;
     const certificateQuestionsVerifiable = approvedQuestions.length > 0 && approvedQuestions.every((q) => q.type === 'mcq');
+    const coveredChapterIds = new Set(approvedQuestions.map((q) => q.chapter));
+    const allChaptersCovered = SAFINAT_CHAPTERS.every((chapter) => coveredChapterIds.has(chapter.id));
     const qualifiesCert =
-      wantFull && completeExam && certificateQuestionsVerifiable && scorePct >= 80;
+      wantFull && completeExam && certificateQuestionsVerifiable && allChaptersCovered && scorePct >= 80;
 
     const attempt: StudyExamAttempt = {
       id: makeId('satt'),

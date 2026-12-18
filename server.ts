@@ -5260,7 +5260,7 @@ async function startServer() {
     const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
       && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt;
-    const imageMatch = image.match(/^data:image\\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    const imageMatch = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
     const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
     const imageFormatValid = !!(imageMatch && imageBytes && (
       (imageMatch[1] === 'jpeg' && imageBytes.length >= 3 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8 && imageBytes[2] === 0xff)

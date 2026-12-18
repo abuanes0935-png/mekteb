@@ -5281,6 +5281,11 @@ async function startServer() {
       res.status(400).json({ error: 'Enter valid payment details and upload a JPG, PNG or WebP image up to 2 MB' });
       return;
     }
+    if (db.studentTuitionPayments.some((item) => item.student_id === student.id && item.covered_month === coveredMonth)
+      || db.studentTuitionProofs.some((item) => item.student_id === student.id && item.covered_month === coveredMonth && item.status === 'pending')) {
+      res.status(409).json({ error: 'A tuition payment or pending proof already exists for this student and month' });
+      return;
+    }
     if (reference && (db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
       || db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
       || db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase()))) {
@@ -5338,6 +5343,12 @@ async function startServer() {
     }
     if (proof.status !== 'pending') {
       res.status(409).json({ error: 'This payment proof has already been reviewed' });
+      return;
+    }
+    if (decision === 'approve' && db.studentTuitionPayments.some(
+      (item) => item.student_id === proof.student_id && item.covered_month === proof.covered_month
+    )) {
+      res.status(409).json({ error: 'This student already has a recorded tuition payment for that month' });
       return;
     }
     if (!['approve', 'reject'].includes(String(decision)) || note.length > 400) {

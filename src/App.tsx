@@ -41,6 +41,7 @@ const ReportsPage = React.lazy(() => import('./pages/ReportsPage.tsx').then((m) 
 const ResetPasswordPage = React.lazy(() => import('./pages/ResetPasswordPage.tsx').then((m) => ({ default: m.ResetPasswordPage })));
 const SetupPage = React.lazy(() => import('./pages/SetupPage.tsx').then((m) => ({ default: m.SetupPage })));
 const StudentsPage = React.lazy(() => import('./pages/StudentsPage.tsx').then((m) => ({ default: m.StudentsPage })));
+const StudyManagePage = React.lazy(() => import('./pages/StudyManagePage.tsx').then((m) => ({ default: m.StudyManagePage })));
 const StudyCertificatePage = React.lazy(() => import('./pages/StudyCertificatePage.tsx').then((m) => ({ default: m.StudyCertificatePage })));
 const SubmissionsPage = React.lazy(() => import('./pages/SubmissionsPage.tsx').then((m) => ({ default: m.SubmissionsPage })));
 const UsersPage = React.lazy(() => import('./pages/UsersPage.tsx').then((m) => ({ default: m.UsersPage })));
@@ -301,7 +302,7 @@ export default function App() {
                       path="study/manage"
                       element={
                         <Guard tab="studyAdmin">
-                          <LearningContentMaintenancePage />
+                          <StudyManagePage />
                         </Guard>
                       }
                     />

@@ -80,3 +80,15 @@ The future endpoint and page must allow only `finance`, `admin`, and `owner` rol
 ## Follow-up review — zero-value payroll handling
 
 The payroll write path only creates a ledger expense when the aggregate net amount is greater than zero. Therefore, zero-value paid runs are excluded from the expected-ledger population. This is a rule of the current implementation, not a general accounting principle. The report must display the excluded count transparently and flag any linked ledger row for manual review. Negative or invalid aggregate values must be classified as review required; the report must not silently normalize them.
+
+## Initial implementation — 2026-12-18
+
+- Added a pure comparison engine at `src/shared/financeReconciliation.ts`.
+- Added the read-only endpoint `GET /api/finance/reconciliation`.
+- Added the Finance Reconciliation page at `src/pages/FinanceReconciliationPage.tsx`, linked for Finance, Admin, and Owner roles.
+- The endpoint reads tuition payments, approved exam payments, paid payroll runs, and finance transactions from one `loadDb()` snapshot. It does not call SQL synchronization, write records, or perform repairs.
+- The page shows exact source references, expected and ledger amounts, Addis Ababa business dates, and discrepancy flags. It does not expose student names, phone numbers, or proof images.
+- Payroll remains one aggregate transaction per paid run. Zero-value runs are excluded from missing-ledger expectations; an unexpected linked row is marked for manual review.
+- Added unit tests in `src/shared/financeReconciliation.test.ts` and the `test:finance-reconciliation` package script.
+- GitHub Actions verification for commit `62c351a7e3a56224297d074aaca3f7d83d7dab8b` completed successfully: reconciliation tests, TypeScript check, and production build passed.
+- This is an initial implementation against the JSON snapshot only. It does not reconcile PostgreSQL mirror-only rows, has not been tested against live production data, and is not deployed. The branch/PR remains unmerged.

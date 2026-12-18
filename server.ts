@@ -5753,10 +5753,24 @@ async function startServer() {
       referral_by_role?: Partial<Record<Role, number>>;
       supervisor_penalty?: number;
     };
+    const nextReferralDefault = Number(referral_default ?? db.payrollSettings.referral_default);
+    const nextSupervisorPenalty = Number(supervisor_penalty ?? db.payrollSettings.supervisor_penalty);
+    const referralEntries = referral_by_role && typeof referral_by_role === 'object' && !Array.isArray(referral_by_role)
+      ? Object.entries(referral_by_role)
+      : [];
+    if (
+      !Number.isFinite(nextReferralDefault) || nextReferralDefault < 0 ||
+      !Number.isFinite(nextSupervisorPenalty) || nextSupervisorPenalty < 0 ||
+      (referral_by_role !== undefined && (typeof referral_by_role !== 'object' || referral_by_role === null || Array.isArray(referral_by_role))) ||
+      referralEntries.some(([role, value]) => !isValidRole(role) || !Number.isFinite(Number(value)) || Number(value) < 0)
+    ) {
+      res.status(400).json({ error: 'Payroll settings must contain valid roles and non-negative finite amounts' });
+      return;
+    }
     db.payrollSettings = {
-      referral_default: Number(referral_default ?? db.payrollSettings.referral_default),
+      referral_default: nextReferralDefault,
       referral_by_role: referral_by_role ?? db.payrollSettings.referral_by_role,
-      supervisor_penalty: Number(supervisor_penalty ?? db.payrollSettings.supervisor_penalty),
+      supervisor_penalty: nextSupervisorPenalty,
     };
     saveDb();
     void upsertSqlPayrollSettings(db.payrollSettings).catch((err) =>

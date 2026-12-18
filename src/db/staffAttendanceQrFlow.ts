@@ -21,7 +21,8 @@ export type StaffAttendanceQrCheckInResult =
 export type StaffAttendanceQrCheckOutResult =
   | { status: 'recorded'; record: StaffAttendanceQrRecord }
   | { status: 'not_checked_in' }
-  | { status: 'ineligible' };
+  | { status: 'ineligible' }
+  | { status: 'invalid_credential' };
 
 function requireId(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 256) {

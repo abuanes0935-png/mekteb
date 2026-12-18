@@ -6967,6 +6967,10 @@ async function startServer() {
       status?: 'approved' | 'pending';
       edited_data?: Record<string, unknown> | null;
     };
+    if (status !== 'approved' && status !== 'pending') {
+      res.status(400).json({ error: 'Review status must be approved or pending' });
+      return;
+    }
     const existing = db.studyContentReviews[itemId];
     const isQuestion = itemId.startsWith('q:');
     const question = isQuestion ? db.studyQuestions.find((item) => item.id === itemId.slice(2)) : undefined;

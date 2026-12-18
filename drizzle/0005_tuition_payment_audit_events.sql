@@ -38,3 +38,8 @@ DROP TRIGGER IF EXISTS tuition_payment_audit_events_no_update
 CREATE TRIGGER tuition_payment_audit_events_no_update
   BEFORE UPDATE OR DELETE ON tuition_payment_audit_events
   FOR EACH ROW EXECUTE FUNCTION prevent_tuition_payment_audit_event_mutation();
+
+-- TRUNCATE is statement-level and does not fire row-level DELETE triggers.
+CREATE TRIGGER tuition_payment_audit_events_no_truncate
+  BEFORE TRUNCATE ON tuition_payment_audit_events
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_tuition_payment_audit_event_mutation();

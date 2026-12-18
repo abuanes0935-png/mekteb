@@ -8,7 +8,7 @@ import type { FinanceReconciliationResult, FinanceReconciliationRow, FinanceReco
 
 interface ReconciliationResponse {
   report: FinanceReconciliationResult;
-  consistency: 'single_json_snapshot';
+  consistency: 'single_json_snapshot' | 'single_postgresql_snapshot';
   read_only: true;
 }
 
@@ -38,13 +38,16 @@ export function FinanceReconciliationPage() {
   const activeRole = isValidRole(role) ? role : 'finance';
   const toast = useToast();
   const [report, setReport] = useState<FinanceReconciliationResult | null>(null);
+  const [source, setSource] = useState<'json' | 'database'>('json');
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await apiFetch<ReconciliationResponse>('/api/finance/reconciliation', { role: activeRole });
-      if (response.consistency !== 'single_json_snapshot' || response.read_only !== true) {
+      const endpoint = source === 'database' ? '/api/finance/reconciliation/database' : '/api/finance/reconciliation';
+      const response = await apiFetch<ReconciliationResponse>(endpoint, { role: activeRole });
+      const expectedConsistency = source === 'database' ? 'single_postgresql_snapshot' : 'single_json_snapshot';
+      if (response.consistency !== expectedConsistency || response.read_only !== true) {
         throw new Error('የሪፖርቱ የመረጃ ቅጂ ደህንነት አልተረጋገጠም።');
       }
       setReport(response.report);
@@ -55,7 +58,7 @@ export function FinanceReconciliationPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeRole, toast]);
+  }, [activeRole, source, toast]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -67,10 +70,14 @@ export function FinanceReconciliationPage() {
         sub="የክፍያ ምንጮችን ከየገንዘብ መዝገቡ ጋር ያነጻጽራል። ይህ ሪፖርት መረጃን አይቀይርም።"
         actions={<Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className="size-4" /> እንደገና አድስ</Button>}
       />
+      <div className="mb-4 flex flex-wrap gap-2">
+        <Button variant={source === 'json' ? 'default' : 'outline'} onClick={() => setSource('json')} disabled={loading}>የስርዓቱ መረጃ</Button>
+        <Button variant={source === 'database' ? 'default' : 'outline'} onClick={() => setSource('database')} disabled={loading}>የዳታቤዝ መረጃ</Button>
+      </div>
       <Card className="mb-5">
         <div className="flex items-start gap-3 text-sm text-muted-foreground">
           <ShieldCheck className="mt-0.5 size-5 shrink-0 text-primary" />
-          <p>ሪፖርቱ ከአንድ የመረጃ ቅጂ ብቻ ተዘጋጅቷል። ምንም መዝገብ አይፈጥርም፣ አይሰርዝም፣ አያስተካክልም። ልዩነቶች በኃላፊ ሰው ተመርምረው በተለየ ሂደት መፍታት አለባቸው።</p>
+          <p>{source === 'database' ? 'ሪፖርቱ ከአንድ የዳታቤዝ ቅጂ ተዘጋጅቷል። የትምህርት ክፍያ ምንጭ መዝገቦች ግን በዳታቤዙ ውስጥ ገና ስለሌሉ አይካተቱም።' : 'ሪፖርቱ ከአንድ የስርዓቱ መረጃ ቅጂ ተዘጋጅቷል።'} ምንም መዝገብ አይፈጥርም፣ አይሰርዝም፣ አያስተካክልም። ልዩነቶች በኃላፊ ሰው ተመርምረው በተለየ ሂደት መፍታት አለባቸው።</p>
         </div>
       </Card>
       {loading ? <Card><EmptyState message="ሪፖርቱ በመዘጋጀት ላይ ነው…" /></Card> : !report ? <Card><EmptyState message="ሪፖርቱን ማምጣት አልተቻለም። እንደገና ይሞክሩ።" /></Card> : (
@@ -84,9 +91,9 @@ export function FinanceReconciliationPage() {
           <Card>
             <h2 className="mb-3 font-semibold">የምንጭ መዝገቦች ብዛት</h2>
             <div className="grid grid-cols-3 gap-3 text-sm">
-              <div><p className="text-muted-foreground">የትምህርት ክፍያ</p><p className="mt-1 text-xl font-semibold tabular-nums">{report.source_counts.tuition}</p></div>
-              <div><p className="text-muted-foreground">የፈተና ክፍያ</p><p className="mt-1 text-xl font-semibold tabular-nums">{report.source_counts.exam}</p></div>
-              <div><p className="text-muted-foreground">የደመወዝ ዙሮች</p><p className="mt-1 text-xl font-semibold tabular-nums">{report.source_counts.payroll}</p></div>
+              <div><p className="text-muted-foreground">የትምህርት ክፍያ</p><p className="mt-1 text-xl font-semibold tabular-nums">{report.source_availability.tuition ? report.source_counts.tuition : 'አልተደገፈም'}</p></div>
+              <div><p className="text-muted-foreground">የፈተና ክፍያ</p><p className="mt-1 text-xl font-semibold tabular-nums">{report.source_availability.exam ? report.source_counts.exam : 'አልተደገፈም'}</p></div>
+              <div><p className="text-muted-foreground">የደመወዝ ዙሮች</p><p className="mt-1 text-xl font-semibold tabular-nums">{report.source_availability.payroll ? report.source_counts.payroll : 'አልተደገፈም'}</p></div>
             </div>
             <p className="mt-4 text-xs text-muted-foreground">የሪፖርት ሰዓት፦ {new Date(report.generated_at).toLocaleString('am-ET', { timeZone: report.timezone })} · የጊዜ ክልል፦ አዲስ አበባ · ምንዛሬ፦ ብር</p>
           </Card>

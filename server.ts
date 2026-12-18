@@ -72,6 +72,7 @@ import {
   deleteSqlTuitionRecord,
   readSqlFinanceLedger,
   readSqlFinanceTransactions,
+  readSqlFinanceReconciliationSnapshot,
   upsertSqlFinanceTransaction,
   resolveStudentTuitionEtb,
   syncFinanceSnapshotToSql,
@@ -5281,6 +5282,38 @@ async function startServer() {
     } catch (error) {
       console.error('[finance:reconciliation-report]', error);
       res.status(503).json({ error: 'የማመሳከሪያ ሪፖርቱን ከአንድ የመረጃ ቅጂ ማዘጋጀት አልተቻለም። መረጃው አልተቀየረም።' });
+    }
+  });
+
+  // Database-side report: all three SQL collections are read in one repeatable-read,
+  // read-only PostgreSQL snapshot. Tuition payment rows are not normalized in SQL yet.
+  app.get('/api/finance/reconciliation/database', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const snapshot = await readSqlFinanceReconciliationSnapshot();
+      const report = buildFinanceReconciliation({
+        tuitionPayments: [],
+        examPayments: snapshot.examPayments,
+        payrollRuns: snapshot.payrollRuns,
+        transactions: snapshot.transactions,
+        generatedAt: snapshot.snapshotAt,
+        snapshotScope: 'postgresql_snapshot',
+        sourceAvailability: { tuition: false, exam: true, payroll: true, ledger: true },
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        report,
+        consistency: 'single_postgresql_snapshot',
+        read_only: true,
+        limitations: ['Tuition payment source records are not stored in a normalized PostgreSQL table yet.'],
+      });
+    } catch (error) {
+      console.error('[finance:reconciliation-database-report]', error);
+      res.status(503).json({ error: 'የዳታቤዙን ሪፖርት ማንበብ አልተቻለም። ምንም መዝገብ አልተቀየረም።' });
     }
   });
 

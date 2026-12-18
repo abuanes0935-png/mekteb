@@ -100,7 +100,9 @@ export async function reviewTuitionPaymentProof(
       throw new Error('A four-digit receipt year is required for approval.');
     }
     receiptYear = input.receiptYear;
-    if (!Array.isArray(input.allocations)) throw new Error('Explicit charge allocations are required for approval.');
+    if (!Array.isArray(input.allocations) || input.allocations.length !== 1) {
+      throw new Error('CURRENT_TUITION_POLICY_REQUIRES_ONE_MONTHLY_CHARGE');
+    }
     normalizedAllocations = input.allocations.map((item) => {
       if (!item || typeof item !== 'object' || typeof item.amount !== 'string') {
         throw new Error('Each charge allocation must contain a text amount.');
@@ -186,7 +188,7 @@ export async function reviewTuitionPaymentProof(
     if (!charge || charge.student_id !== proof.student_id) {
       throw new Error('TUITION_CHARGE_STUDENT_MISMATCH');
     }
-    if (charge.status !== 'open' && charge.status !== 'partially_paid') {
+    if (charge.status !== 'open') {
       throw new Error('TUITION_CHARGE_NOT_OPEN');
     }
 
@@ -206,8 +208,10 @@ export async function reviewTuitionPaymentProof(
     }
     const dueCents = parseEtbCents(charge.amount_due);
     const alreadyPaidCents = parseEtbCents(paidResult.rows[0]?.allocated ?? '0');
-    const newPaidCents = alreadyPaidCents + allocation.amountCents;
-    if (newPaidCents > dueCents) throw new Error('TUITION_ALLOCATION_EXCEEDS_OUTSTANDING');
+    if (alreadyPaidCents !== 0n || allocation.amountCents !== dueCents) {
+      throw new Error('CURRENT_TUITION_POLICY_REQUIRES_FULL_MONTHLY_CHARGE');
+    }
+    const newPaidCents = dueCents;
     allocationsForInsert.push({
       chargeId: charge.id,
       amountCents: allocation.amountCents,

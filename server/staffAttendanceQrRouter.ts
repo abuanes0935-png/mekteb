@@ -44,17 +44,17 @@ function readToken(body: unknown): string | null {
   return typeof value === 'string' && value.length <= 256 ? value : null;
 }
 
-function createIpRateLimiter(maxAttempts: number) {
+export function createIpRateLimiter(maxAttempts: number, maxEntries = 2000) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
   return (req: Request): boolean => {
     const now = Date.now();
     const ip = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 128);
-    if (buckets.size >= 2000) {
+    if (buckets.size >= maxEntries) {
       for (const [key, bucket] of buckets) {
         if (now >= bucket.resetAt) buckets.delete(key);
       }
       // Bound memory use if an attacker rotates source addresses inside a window.
-      if (!buckets.has(ip) && buckets.size >= 2000) return false;
+      if (!buckets.has(ip) && buckets.size >= maxEntries) return false;
     }
     const current = buckets.get(ip);
     if (!current || now >= current.resetAt) {

@@ -34,6 +34,8 @@ jobs:
         run: npm run test:tuition-proof-review
       - name: Transaction-scoped tuition audit tests
         run: npm run test:tuition-payment-audit
+      - name: Finance idempotency claim and replay tests
+        run: npm run test:finance-idempotency
       - name: Security audit diagnostics
         run: |
           npm audit --json > npm-audit.json || true

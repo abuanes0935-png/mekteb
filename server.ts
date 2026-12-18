@@ -4489,7 +4489,7 @@ async function startServer() {
     const role = req.activeRole!;
     const ownGroupIds = new Set(db.groups.filter((group) => group.supervisor_id === user.id).map((group) => group.id));
     const student = student_id ? db.students.find((item) => item.id === student_id) : undefined;
-    const validDate = (value?: string) => !!value && /^\\d{4}-\\d{2}-\\d{2}$/.test(value)
+    const validDate = (value?: string) => !!value && /^\d{4}-\d{2}-\d{2}$/.test(value)
       && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
       && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
     if (!student || student.status !== 'approved'

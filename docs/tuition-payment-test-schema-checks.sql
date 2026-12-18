@@ -30,16 +30,16 @@ VALUES
 
 -- Valid pending proof: no reviewer and no payment link yet.
 INSERT INTO tuition_payment_proofs_test
-  (id, student_id, amount, payment_method, paid_at, private_file_key)
+  (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key)
 VALUES
-  ('test-proof-pending', 'test-student-001', 500.00, 'bank', now(), 'test/private/proof-001');
+  ('test-proof-pending', 'test-student-001', '2026-12', 500.00, 'bank', now(), 'test/private/proof-001');
 
 -- Valid approved proof must have reviewer, timestamp, and a linked payment.
 INSERT INTO tuition_payment_proofs_test
-  (id, student_id, amount, payment_method, paid_at, private_file_key,
+  (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key,
    status, reviewed_by, reviewed_at, payment_id)
 VALUES
-  ('test-proof-approved', 'test-student-001', 500.00, 'bank', now(),
+  ('test-proof-approved', 'test-student-001', '2026-12', 500.00, 'bank', now(),
    'test/private/proof-002', 'approved', 'test-finance-user', now(), 'test-payment-001');
 
 DO $$
@@ -102,9 +102,9 @@ BEGIN
   -- A proof cannot link to another student's payment.
   BEGIN
     INSERT INTO tuition_payment_proofs_test
-      (id, student_id, amount, payment_method, paid_at, private_file_key,
+      (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key,
        status, reviewed_by, reviewed_at, payment_id)
-    VALUES ('test-proof-cross-student', 'test-student-001', 10, 'bank', now(),
+    VALUES ('test-proof-cross-student', 'test-student-001', '2026-12', 10, 'bank', now(),
       'test/private/cross-student', 'approved', 'test-finance-user', now(), 'test-payment-002');
     RAISE EXCEPTION 'FAIL: cross-student proof/payment link was accepted';
   EXCEPTION WHEN foreign_key_violation THEN
@@ -122,11 +122,22 @@ BEGIN
     NULL;
   END;
 
+  -- Only one pending proof per student/month may exist.
+  BEGIN
+    INSERT INTO tuition_payment_proofs_test
+      (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key)
+    VALUES ('test-proof-duplicate-pending', 'test-student-001', '2026-12', 10, 'bank',
+      now(), 'test/private/duplicate-pending');
+    RAISE EXCEPTION 'FAIL: duplicate pending proof for a student/month was accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
   -- An approved proof without reviewer and payment link must be rejected.
   BEGIN
     INSERT INTO tuition_payment_proofs_test
-      (id, student_id, amount, payment_method, paid_at, private_file_key, status)
-    VALUES ('test-proof-invalid-approved', 'test-student-001', 50, 'bank',
+      (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key, status)
+    VALUES ('test-proof-invalid-approved', 'test-student-001', '2026-12', 50, 'bank',
       now(), 'test/private/invalid', 'approved');
     RAISE EXCEPTION 'FAIL: incomplete approved proof was accepted';
   EXCEPTION WHEN check_violation THEN

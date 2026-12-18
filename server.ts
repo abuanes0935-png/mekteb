@@ -3787,7 +3787,7 @@ async function startServer() {
       list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id);
     } else if (role === 'student') {
       // A student account may only retrieve its own linked student record.
-      list = list.filter((s) => s.id === user.student_id);
+      list = list.filter((s) => s.id === user.student_id || s.user_id === user.id);
     }
     res.json({ students: list });
   });

@@ -6056,7 +6056,13 @@ async function startServer() {
       const results = db.examResults.filter(
         (r) => examIds.has(r.exam_id) && myStudentIds.has(r.student_id)
       );
-      res.json({ exams, results, students: myStudents, groups: db.groups, courses: db.courses });
+      const visibleGroups = db.groups.filter((group) => myGroupIds.has(group.id));
+      const visibleCourseIds = new Set([
+        ...myCourseIds,
+        ...exams.map((exam) => exam.course_id),
+      ]);
+      const visibleCourses = db.courses.filter((course) => visibleCourseIds.has(course.id));
+      res.json({ exams, results, students: myStudents, groups: visibleGroups, courses: visibleCourses });
       return;
     }
 

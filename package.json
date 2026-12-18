@@ -33,7 +33,8 @@
     "test:staff-attendance-date": "tsx --test src/shared/staffAttendanceDate.test.ts",
     "test:staff-attendance-qr-db": "tsx --test src/db/staffAttendanceQrCredential.test.ts",
     "test:staff-attendance-qr-identity": "tsx --test src/shared/staffAttendanceQrIdentity.test.ts",
-    "test:staff-attendance-qr-roster": "tsx --test src/shared/staffAttendanceQrRoster.test.ts"
+    "test:staff-attendance-qr-roster": "tsx --test src/shared/staffAttendanceQrRoster.test.ts",
+    "test:staff-attendance-account-preflight": "tsx --test src/shared/staffAttendanceAccountPreflight.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

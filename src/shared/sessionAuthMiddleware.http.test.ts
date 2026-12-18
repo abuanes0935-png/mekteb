@@ -4,7 +4,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import type { AccountRecord } from './types.ts';
-import { createSessionAuthMiddleware, type SessionAuthedRequest } from './sessionAuthMiddleware.ts';
+import { createSessionAuthMiddleware, type ResolvedSession, type SessionAuthedRequest } from './sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './tuitionProofImageHandler.ts';
 
 const imageBytes = Buffer.concat([
@@ -21,14 +21,13 @@ const account = {
   password: 'test-hash',
 } as unknown as AccountRecord;
 
-function makeApp() {
+function makeApp(resolveSession: (_db: { test: true }, token: string) => ResolvedSession | null | Promise<ResolvedSession | null> = (_db, token) =>
+  token === 'valid-token' ? { user: account, role: 'finance', issuedAtMs: Date.now() } : null
+) {
   const app = express();
   const auth = createSessionAuthMiddleware({
     getDb: () => ({ test: true }),
-    resolveSession: (_db, token) =>
-      token === 'valid-token'
-        ? { user: account, role: 'finance', issuedAtMs: Date.now() }
-        : null,
+    resolveSession,
   });
   app.get('/api/finance/tuition-proofs/:id/image', auth, (req, res) => {
     handleTuitionProofImageRequest(
@@ -42,8 +41,11 @@ function makeApp() {
   return app;
 }
 
-async function withServer(run: (baseUrl: string) => Promise<void>) {
-  const server = makeApp().listen(0, '127.0.0.1');
+async function withServer(
+  run: (baseUrl: string) => Promise<void>,
+  resolveSession?: (_db: { test: true }, token: string) => ResolvedSession | null | Promise<ResolvedSession | null>
+) {
+  const server = makeApp(resolveSession).listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
     const address = server.address() as AddressInfo;
@@ -91,5 +93,31 @@ test('HTTP endpoint denies a requested role not assigned to the authenticated ac
       headers: { Authorization: 'Bearer valid-token', 'x-active-role': 'admin' },
     });
     assert.equal(response.status, 403);
+  });
+});
+
+test('HTTP middleware awaits asynchronous SQL session resolution', async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/finance/tuition-proofs/proof-1/image`, {
+      headers: { Authorization: 'Bearer valid-token', 'x-active-role': 'finance' },
+    });
+    assert.equal(response.status, 200);
+  }, async (_db, token) => {
+    await Promise.resolve();
+    return token === 'valid-token'
+      ? { user: account, role: 'finance', issuedAtMs: Date.now() }
+      : null;
+  });
+});
+
+test('HTTP middleware fails closed when asynchronous SQL session storage is unavailable', async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/finance/tuition-proofs/proof-1/image`, {
+      headers: { Authorization: 'Bearer valid-token' },
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'AUTH_UNAVAILABLE' });
+  }, async () => {
+    throw new Error('database connection details must not reach the client');
   });
 });

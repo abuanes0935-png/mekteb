@@ -1832,9 +1832,11 @@ function writeDbFileAtomically(file: string, serialized: string): void {
 export function saveDb(next?: DatabaseState): void {
   const target = next ?? stateCache;
   if (!target) return;
-  const serialized = JSON.stringify(target, null, 2);
 
   try {
+    // Serialization can fail too (for example, if a circular value slips in).
+    // Keep it inside the rollback boundary so the cache is restored on every failure.
+    const serialized = JSON.stringify(target, null, 2);
     if (CONFIGURED_DATA_DIR) {
       const dirStat = fs.statSync(DATA_DIR);
       if (!dirStat.isDirectory()) {

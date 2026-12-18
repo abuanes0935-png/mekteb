@@ -71,8 +71,8 @@ export function FinanceReconciliationPage() {
         actions={<Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className="size-4" /> እንደገና አድስ</Button>}
       />
       <div className="mb-4 flex flex-wrap gap-2">
-        <Button variant={source === 'json' ? 'default' : 'outline'} onClick={() => setSource('json')} disabled={loading}>የስርዓቱ መረጃ</Button>
-        <Button variant={source === 'database' ? 'default' : 'outline'} onClick={() => setSource('database')} disabled={loading}>የዳታቤዝ መረጃ</Button>
+        <Button variant={source === 'json' ? 'primary' : 'outline'} onClick={() => setSource('json')} disabled={loading}>የስርዓቱ መረጃ</Button>
+        <Button variant={source === 'database' ? 'primary' : 'outline'} onClick={() => setSource('database')} disabled={loading}>የዳታቤዝ መረጃ</Button>
       </div>
       <Card className="mb-5">
         <div className="flex items-start gap-3 text-sm text-muted-foreground">

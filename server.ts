@@ -6603,7 +6603,7 @@ async function startServer() {
     }
 
     // Organization-wide report dates use the center's configured business timezone.
-    const reportTimeZone = process.env.ORGANIZATION_TIME_ZONE || 'Africa/Addis_Ababa';
+    const reportTimeZone = 'Africa/Addis_Ababa';
     const formatBusinessDate = (date: Date) => {
       const parts = new Intl.DateTimeFormat('en-CA', {
         timeZone: reportTimeZone,

@@ -55,3 +55,32 @@ The route allows Finance/Admin/Owner, requires a pending proof, rechecks same-mo
 - No route was switched to PostgreSQL.
 - No payment gateway or foreign currency feature was enabled.
 - No deployment or merge was performed.
+
+## Proof-image response and access review (2026-12-18)
+
+A follow-up static inspection traced every currently identified tuition-proof image response and the Finance review UI.
+
+- `POST /api/student/tuition-proofs` accepts `image_data_url`, persists it in the JSON snapshot, but omits the image from its success response.
+- The student tuition-summary response removes `image_data_url` from each proof before returning the proof history.
+- `POST /api/finance/tuition-proofs/:id/review` omits the image from its success response.
+- `GET /api/finance/tuition-proofs` is restricted to Finance/Admin/Owner and returns pending proof records including `image_data_url`. The Finance page currently depends on that data URL to display the submitted receipt image.
+- The Finance queue filters out approved/rejected proofs, which avoids sending their image payloads on routine queue loads.
+
+### Security interpretation
+
+The inspected routes do not show a public or student-facing read path for the raw proof image. The image is intentionally delivered to the authorized Finance/Admin/Owner review queue. This is an access-control boundary in the current application, not private object storage: the base64 image remains embedded in the general JSON snapshot, and every authorized queue response transfers the full image payload.
+
+Do not remove the image from the Finance queue until a replacement authenticated image-delivery path is implemented; doing so would silently break receipt review. Do not add a public static URL or unauthenticated object URL as a shortcut.
+
+### Required checks for the storage cutover
+
+1. Move proof bytes to a private bucket/container and keep only an opaque storage key plus verified metadata in the proof record.
+2. Replace the queue's embedded data URL with an authenticated, short-lived image retrieval mechanism.
+3. Enforce Finance/Admin/Owner authorization again on every image read; a guessed proof ID or storage key must not grant access.
+4. Ensure students can see their own proof metadata but cannot fetch another student's image; Finance/Admin/Owner can fetch pending evidence needed for review.
+5. Add route-level tests for anonymous denial, student ownership boundaries, Finance access, rejected/expired signed links, and absence of base64/public URLs in JSON API responses.
+6. Update the Finance page's image rendering only after the authenticated retrieval path is available and tested.
+
+### Scope and limitation
+
+This was a static source review of the working branch. It did not exercise live HTTP requests, inspect production configuration, verify deployed authorization behavior, or access production data. The current route behavior should therefore be treated as source-confirmed, not production-verified.

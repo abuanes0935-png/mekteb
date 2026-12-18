@@ -11,7 +11,7 @@ export function SetupPage() {
   const [hasAdmin, setHasAdmin] = useState<boolean | null>(null);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ fullName: '', email: '', password: '' });
+  const [form, setForm] = useState({ fullName: '', email: '', password: '', setupKey: '' });
 
   useEffect(() => {
     apiFetch<{ hasAdmin: boolean }>('/api/auth/setup-status')
@@ -94,6 +94,14 @@ export function SetupPage() {
                   required
                   value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
+                />
+              </Field>
+              <Field label="Initial setup key (required on production hosting)">
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={form.setupKey}
+                  onChange={(e) => setForm({ ...form, setupKey: e.target.value })}
                 />
               </Field>
               <Button type="submit" className="w-full" disabled={busy || hasAdmin === null}>

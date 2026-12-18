@@ -3922,12 +3922,14 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.students.unshift(student);
-    pushNotification(db, {
-      target_role: 'finance',
-      title_en: `Pending student registration: ${student.full_name}`,
-      title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
-      link: '/students',
-    });
+    for (const targetRole of ['admin', 'owner'] as Role[]) {
+      pushNotification(db, {
+        target_role: targetRole,
+        title_en: `Pending student registration: ${student.full_name}`,
+        title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
+        link: '/students',
+      });
+    }
     saveDb();
     void upsertSqlTuitionRecord(student, db.courses, user.id).catch((err) =>
       console.error('[cloudsql:finance:student-create]', err)

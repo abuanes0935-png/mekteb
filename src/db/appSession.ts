@@ -59,6 +59,9 @@ export async function createSqlAppSession(
   if (!account || !account.is_active || !account.roles.includes(input.activeRole)) {
     throw new Error('Cannot create a session for an inactive account or unassigned role.');
   }
+  if (account.sessions_revoked_before && input.issuedAt.getTime() < account.sessions_revoked_before.getTime()) {
+    throw new Error('Session issue time predates the account revocation cutoff.');
+  }
 
   await client.query(
     `INSERT INTO app_sessions

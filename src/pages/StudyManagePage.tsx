@@ -18,7 +18,7 @@ import {
   type TableCol,
 } from '../components/ui.tsx';
 import { SAFINAT_CHAPTERS, type KitabSection } from '../data/safinatChapters.ts';
-import { SAFINAT_QUESTIONS, type QuizQuestion } from '../data/safinatQuestions.ts';
+import type { QuizQuestion } from '../data/safinatQuestions.ts';
 import { apiFetch, formatDateTime, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { type LearnerSummaryRow, useStudy } from '../lib/studyProgress.tsx';
@@ -70,10 +70,10 @@ export function StudyManagePage() {
   }, [chapterFilter, resolveSection]);
 
   const questionRows = useMemo(() => {
-    return SAFINAT_QUESTIONS.filter((q) => chapterFilter === 'all' || q.chapter === chapterFilter).map(
+    return (study?.questions ?? []).filter((q) => chapterFilter === 'all' || q.chapter === chapterFilter).map(
       resolveQuestion
     );
-  }, [chapterFilter, resolveQuestion]);
+  }, [chapterFilter, resolveQuestion, study?.questions]);
 
   if (!study) {
     return (
@@ -305,7 +305,7 @@ export function StudyManagePage() {
                   kindFilter === 'questions' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'
                 )}
               >
-                {t('studyQuiz')} ({SAFINAT_QUESTIONS.length})
+                {t('studyQuiz')} ({study.questions.length})
               </button>
             </div>
 

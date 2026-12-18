@@ -22,9 +22,8 @@ const checkOutAt = new Date('2026-12-18T16:00:00.000Z');
 
 test('check-in locks and rechecks staff eligibility before inserting once per local date', async () => {
   const { client, calls } = fakeClient((sql) => {
-    if (sql.includes('SELECT a.id')) {
-      return { rows: [{ id: 'staff-1', is_active: true, role: 'ustaz' }] };
-    }
+    if (sql.includes('FROM staff_attendance_qr_credentials')) return { rows: [{ staff_user_id: 'staff-1', issued_by: 'admin-1' }] };
+    if (sql.includes('SELECT a.id')) return { rows: [{ id: 'staff-1', is_active: true, role: 'ustaz' }] };
     return { rows: [{
       id: 'record-1',
       staff_user_id: 'staff-1',
@@ -35,40 +34,45 @@ test('check-in locks and rechecks staff eligibility before inserting once per lo
     }] };
   });
   const result = await recordStaffAttendanceQrCheckIn(client, {
-    staffUserId: 'staff-1', attendanceDate: '2026-12-18', checkedAt: checkInAt,
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
   });
   assert.equal(result.status, 'recorded');
-  assert.equal(calls.length, 2);
-  assert.match(calls[0].sql, /FOR UPDATE OF a/);
-  assert.match(calls[1].sql, /ON CONFLICT \(staff_user_id, attendance_date\) DO NOTHING/);
-  assert.deepEqual(calls[1].values?.slice(1), ['staff-1', '2026-12-18', checkInAt]);
+  assert.equal(calls.length, 3);
+  assert.match(calls[0].sql, /FOR SHARE/);
+  assert.match(calls[1].sql, /FOR UPDATE OF a/);
+  assert.match(calls[2].sql, /ON CONFLICT \(staff_user_id, attendance_date\) DO NOTHING/);
+  assert.deepEqual(calls[2].values?.slice(1), ['staff-1', '2026-12-18', checkInAt]);
 });
 
 test('check-in does not write for inactive or student-only accounts', async () => {
-  const { client, calls } = fakeClient(() => ({
-    rows: [{ id: 'student-1', is_active: true, role: 'student' }],
-  }));
+  const { client, calls } = fakeClient((sql) => sql.includes('FROM staff_attendance_qr_credentials')
+    ? { rows: [{ staff_user_id: 'student-1', issued_by: 'admin-1' }] }
+    : { rows: [{ id: 'student-1', is_active: true, role: 'student' }] });
   const result = await recordStaffAttendanceQrCheckIn(client, {
-    staffUserId: 'student-1', attendanceDate: '2026-12-18', checkedAt: checkInAt,
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
   });
   assert.deepEqual(result, { status: 'ineligible' });
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test('duplicate check-in is rejected without overwriting the existing record', async () => {
-  const { client } = fakeClient((sql) => sql.includes('SELECT a.id')
-    ? { rows: [{ id: 'staff-1', is_active: true, role: 'finance' }] }
-    : { rows: [] });
+  const { client } = fakeClient((sql) => sql.includes('FROM staff_attendance_qr_credentials')
+    ? { rows: [{ staff_user_id: 'staff-1', issued_by: 'admin-1' }] }
+    : sql.includes('SELECT a.id')
+      ? { rows: [{ id: 'staff-1', is_active: true, role: 'finance' }] }
+      : { rows: [] });
   const result = await recordStaffAttendanceQrCheckIn(client, {
-    staffUserId: 'staff-1', attendanceDate: '2026-12-18', checkedAt: checkInAt,
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
   });
   assert.deepEqual(result, { status: 'already_recorded' });
 });
 
 test('check-out requires an open check-in and updates it only once', async () => {
-  const { client, calls } = fakeClient((sql) => sql.includes('SELECT a.id')
-    ? { rows: [{ id: 'staff-1', is_active: true, role: 'operator' }] }
-    : { rows: [{
+  const { client, calls } = fakeClient((sql) => sql.includes('FROM staff_attendance_qr_credentials')
+    ? { rows: [{ staff_user_id: 'staff-1', issued_by: 'admin-1' }] }
+    : sql.includes('SELECT a.id')
+      ? { rows: [{ id: 'staff-1', is_active: true, role: 'operator' }] }
+      : { rows: [{
         id: 'record-1',
         staff_user_id: 'staff-1',
         attendance_date: '2026-12-18',
@@ -77,7 +81,7 @@ test('check-out requires an open check-in and updates it only once', async () =>
         check_out_at: checkOutAt,
       }] });
   const result = await recordStaffAttendanceQrCheckOut(client, {
-    staffUserId: 'staff-1', attendanceDate: '2026-12-18', checkedOutAt: checkOutAt,
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedOutAt: checkOutAt,
   });
   assert.equal(result.status, 'recorded');
   assert.match(calls[1].sql, /check_out_at IS NULL/);
@@ -86,11 +90,13 @@ test('check-out requires an open check-in and updates it only once', async () =>
 });
 
 test('check-out without check-in or after a previous check-out is rejected', async () => {
-  const { client } = fakeClient((sql) => sql.includes('SELECT a.id')
-    ? { rows: [{ id: 'staff-1', is_active: true, role: 'ustaz' }] }
-    : { rows: [] });
+  const { client } = fakeClient((sql) => sql.includes('FROM staff_attendance_qr_credentials')
+    ? { rows: [{ staff_user_id: 'staff-1', issued_by: 'admin-1' }] }
+    : sql.includes('SELECT a.id')
+      ? { rows: [{ id: 'staff-1', is_active: true, role: 'ustaz' }] }
+      : { rows: [] });
   const result = await recordStaffAttendanceQrCheckOut(client, {
-    staffUserId: 'staff-1', attendanceDate: '2026-12-18', checkedOutAt: checkOutAt,
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedOutAt: checkOutAt,
   });
   assert.deepEqual(result, { status: 'not_checked_in' });
 });
@@ -98,16 +104,16 @@ test('check-out without check-in or after a previous check-out is rejected', asy
 test('validates IDs, local date format, and timestamps before SQL', async () => {
   const { client, calls } = fakeClient(() => ({ rows: [] }));
   await assert.rejects(() => recordStaffAttendanceQrCheckIn(client, {
-    staffUserId: '', attendanceDate: '2026-12-18', checkedAt: checkInAt,
-  }), /Staff user ID/);
+    tokenHash: 'bad', attendanceDate: '2026-12-18', checkedAt: checkInAt,
+  }), /SHA-256/);
   await assert.rejects(() => recordStaffAttendanceQrCheckIn(client, {
-    staffUserId: 'staff-1', attendanceDate: '2026-02-30', checkedAt: checkInAt,
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-02-30', checkedAt: checkInAt,
   }), /valid calendar date/);
   await assert.rejects(() => recordStaffAttendanceQrCheckOut(client, {
-    staffUserId: 'staff-1', attendanceDate: '18-12-2026', checkedOutAt: checkOutAt,
+    tokenHash: 'a'.repeat(64), attendanceDate: '18-12-2026', checkedOutAt: checkOutAt,
   }), /YYYY-MM-DD/);
   await assert.rejects(() => recordStaffAttendanceQrCheckOut(client, {
-    staffUserId: 'staff-1', attendanceDate: '2026-12-18', checkedOutAt: new Date('invalid'),
+    tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedOutAt: new Date('invalid'),
   }), /valid Date/);
   assert.equal(calls.length, 0);
 });

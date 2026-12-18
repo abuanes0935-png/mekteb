@@ -20,6 +20,17 @@ VALUES
 DO $$
 BEGIN
   BEGIN
+    INSERT INTO app_accounts
+      (id, email, password_hash, full_name, is_active, created_at)
+    VALUES
+      ('smoke-roleless', 'roleless@example.test', 'scrypt:test:test', 'Roleless', TRUE, now());
+    SET CONSTRAINTS app_accounts_require_role IMMEDIATE;
+    RAISE EXCEPTION 'account without roles unexpectedly accepted';
+  EXCEPTION WHEN check_violation THEN
+    SET CONSTRAINTS app_accounts_require_role DEFERRED;
+  END;
+
+  BEGIN
     INSERT INTO app_account_roles (account_id, role)
     VALUES ('smoke-account-1', 'not-a-real-role');
     RAISE EXCEPTION 'invalid role unexpectedly accepted';

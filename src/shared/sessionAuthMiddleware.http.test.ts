@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
+import { once } from 'node:events';
 import type { AccountRecord } from './types.ts';
 import { createSessionAuthMiddleware } from './sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './tuitionProofImageHandler.ts';
@@ -39,13 +40,16 @@ function makeApp() {
 
 async function withServer(run: (baseUrl: string) => Promise<void>) {
   const server = makeApp().listen(0, '127.0.0.1');
+  await once(server, 'listening');
   try {
     const address = server.address() as AddressInfo;
     await run(`http://127.0.0.1:${address.port}`);
   } finally {
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => error ? reject(error) : resolve())
-    );
+    if (server.listening) {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => error ? reject(error) : resolve())
+      );
+    }
   }
 }
 

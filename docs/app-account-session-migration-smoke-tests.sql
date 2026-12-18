@@ -18,6 +18,22 @@ INSERT INTO app_accounts (
 INSERT INTO app_account_roles (user_id, role)
 VALUES ('qr-account-smoke-1', 'ustaz');
 
+DO $
+DECLARE
+  locked_account_id TEXT;
+BEGIN
+  SELECT a.id INTO locked_account_id
+    FROM app_accounts a
+    LEFT JOIN app_account_roles r ON r.user_id = a.id
+   WHERE a.id = 'qr-account-smoke-1' AND a.deleted_at IS NULL
+   ORDER BY r.role
+   FOR UPDATE OF a;
+
+  IF locked_account_id IS DISTINCT FROM 'qr-account-smoke-1' THEN
+    RAISE EXCEPTION 'transactional account row lock did not resolve the expected account';
+  END IF;
+END $;
+
 DO $$
 BEGIN
   BEGIN
@@ -76,6 +92,56 @@ INSERT INTO app_sessions (
   NOW(),
   NOW() + INTERVAL '1 hour'
 );
+
+UPDATE app_sessions
+   SET revoked_at = COALESCE(revoked_at, NOW())
+ WHERE user_id = 'qr-account-smoke-1'
+   AND revoked_at IS NULL
+   AND NOT (active_role = ANY(ARRAY['finance']::text[]));
+
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM app_sessions
+     WHERE user_id = 'qr-account-smoke-1' AND revoked_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'removed-role session was not revoked';
+  END IF;
+END $;
+
+INSERT INTO staff_attendance_qr_credentials (staff_user_id, token_hash, issued_by)
+VALUES ('qr-account-smoke-1', repeat('a', 64), 'qr-account-smoke-1');
+
+UPDATE staff_attendance_qr_credentials
+   SET revoked_at = COALESCE(revoked_at, NOW())
+ WHERE staff_user_id = 'qr-account-smoke-1' AND revoked_at IS NULL;
+
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM staff_attendance_qr_credentials
+     WHERE staff_user_id = 'qr-account-smoke-1' AND revoked_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'staff QR credential was not revoked';
+  END IF;
+END $;
+
+UPDATE app_accounts
+   SET is_active = FALSE,
+       sessions_revoked_before = NOW(),
+       deleted_at = COALESCE(deleted_at, NOW()),
+       updated_at = NOW()
+ WHERE id = 'qr-account-smoke-1' AND deleted_at IS NULL;
+
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM app_accounts
+     WHERE id = 'qr-account-smoke-1' AND is_active = FALSE AND deleted_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'soft-deleted account state was not persisted';
+  END IF;
+END $;
 
 DO $$
 BEGIN

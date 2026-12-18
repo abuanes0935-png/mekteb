@@ -5513,7 +5513,13 @@ async function startServer() {
       created_by: req.authUser!.id,
       created_at: payment.created_at,
     });
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:tuition-payment-save]', error);
+      res.status(503).json({ error: 'The tuition payment could not be confirmed as saved. Do not submit it again until the Finance ledger is checked.' });
+      return;
+    }
     res.status(201).json({ payment });
   });
 
@@ -5586,7 +5592,13 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.studentTuitionProofs.unshift(proof);
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:tuition-proof-submit-save]', error);
+      res.status(503).json({ error: 'The payment proof could not be confirmed as saved. Please check the submission status before uploading it again.' });
+      return;
+    }
     res.status(201).json({ proof: { ...proof, image_data_url: undefined } });
   });
 
@@ -5686,7 +5698,13 @@ async function startServer() {
       });
       proof.payment_id = paymentId;
     }
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:tuition-proof-review-save]', error);
+      res.status(503).json({ error: 'The review could not be confirmed as saved. Refresh the Finance proof queue before reviewing again.' });
+      return;
+    }
     res.json({ proof: { ...proof, image_data_url: undefined }, payment: proof.payment_id ? db.studentTuitionPayments.find((item) => item.id === proof.payment_id) : null });
   });
 

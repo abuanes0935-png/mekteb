@@ -149,7 +149,7 @@ export const financeExamPayments = pgTable('finance_exam_payments', {
   fullName: text('full_name').notNull(),
   phone: text('phone').default('').notNull(),
   transactionRef: text('transaction_ref').notNull(),
-  amount: integer('amount').notNull(),
+  amount: numeric('amount', { precision: 14, scale: 2, mode: 'number' }).notNull(),
   status: text('status').default('pending').notNull(),
   reviewerNote: text('reviewer_note'),
   reviewedBy: text('reviewed_by'),

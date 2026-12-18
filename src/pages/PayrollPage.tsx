@@ -149,6 +149,7 @@ export function PayrollPage() {
     reference: '',
     occurred_at: ethiopiaDate(),
   });
+  const [transactionRequest, setTransactionRequest] = useState<{ fingerprint: string; key: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
     if (canViewAll && initialTabParam === 'tuition') return 'tuition';
@@ -339,15 +340,25 @@ export function PayrollPage() {
   async function handleSaveTransaction(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
+    const requestPayload = {
+      ...transactionForm,
+      amount_etb: Number(transactionForm.amount_etb),
+    };
+    const fingerprint = JSON.stringify(requestPayload);
+    const requestKey = transactionRequest?.fingerprint === fingerprint
+      ? transactionRequest.key
+      : crypto.randomUUID();
+    setTransactionRequest({ fingerprint, key: requestKey });
     try {
       await apiFetch('/api/finance/transactions', {
         method: 'POST',
         role: activeRole,
         body: JSON.stringify({
-          ...transactionForm,
-          amount_etb: Number(transactionForm.amount_etb),
+          ...requestPayload,
+          idempotency_key: requestKey,
         }),
       });
+      setTransactionRequest(null);
       toast.success(t('saved'));
       setTransactionForm((prev) => ({
         ...prev,

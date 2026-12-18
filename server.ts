@@ -5539,7 +5539,7 @@ async function startServer() {
     }
     const rec = {
       id: makeId('sal'),
-      user_id,
+      user_id: salaryTarget.id,
       monthly_salary: Number(monthly_salary),
       effective_from,
       set_by: req.authUser!.id,
@@ -5582,7 +5582,7 @@ async function startServer() {
     }
     const adj: PayrollAdjustment = {
       id: makeId('adj'),
-      user_id,
+      user_id: adjustmentTarget.id,
       month,
       type,
       source: 'manual',

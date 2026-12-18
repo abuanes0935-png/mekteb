@@ -103,7 +103,7 @@ export function StudyManagePage() {
     setEditFields({
       question: resolved.question,
       answer: resolved.answer,
-      explanation: resolved.explanation,
+      explanation: resolved.explanation ?? '',
     });
     setNoteInput('');
   }

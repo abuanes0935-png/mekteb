@@ -1,11 +1,11 @@
 # Finance Timezone and Reporting Review
 
-Status: partial application on the review branch. General report date defaults and timestamp grouping now use `Africa/Addis_Ababa`; finance transaction filtering and production configuration remain unchanged. No database migration or production deployment was performed.
+Status: partial application on the review branch. General reports and the finance transaction ledger now group timestamps by `Africa/Addis_Ababa`. The timezone is still fixed in code rather than centrally configurable. No database migration or production deployment was performed.
 
 ## 1. Findings from current branch
 
 - The finance overview derives the current payroll month using an explicit `Africa/Addis_Ababa` timezone helper.
-- The finance transaction endpoint validates date filters as calendar dates and filters ledger rows using the first ten characters of their stored ISO timestamp.
+- The finance transaction endpoint validates date filters as real `YYYY-MM-DD` calendar dates and now groups ledger timestamps using the `Africa/Addis_Ababa` business date. A malformed date-validation pattern was corrected as part of this change.
 - Manual finance transaction dates are stored at a fixed midday UTC timestamp. This avoids some midnight boundary shifts, but it is not a general timezone model.
 - The general reports endpoint defaults its date range using UTC calendar dates and compares the date prefix of stored timestamps.
 - The reports page also initializes its date inputs using UTC dates.
@@ -54,4 +54,4 @@ This prevents records near midnight from being assigned to the wrong organizatio
 
 ## 6. Release boundaries
 
-This includes a partial code change on the review branch. No live-site test, database migration, historical timestamp rewrite, production deployment, or merge was performed. Automated validation for the latest commit has not yet been reported.
+This includes code changes on the review branch. No live-site test, database migration, historical timestamp rewrite, production deployment, or merge was performed. Automated validation for the latest commit has not yet been reported.

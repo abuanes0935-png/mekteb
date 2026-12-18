@@ -31,34 +31,37 @@ Account lifecycle changes are distributed across initial admin setup, `POST /api
 The additive draft schema is in `drizzle/0008_app_accounts_and_sessions.sql`. Its constraints are exercised by `docs/app-account-session-migration-smoke-tests.sql` in the disposable PostgreSQL CI job. This verifies the schema mechanics only; it does not migrate the JSON snapshot, wire application routes, or authorize production use.
 
 ### `app_accounts`
-- `id TEXT PRIMARY KEY` (preserve existing stable IDs; never synthesize replacement IDs during migration)
+
+The current draft schema in `drizzle/0008_app_accounts_and_sessions.sql` contains:
+- `id TEXT PRIMARY KEY` (preserve stable account IDs)
 - `email_normalized TEXT NOT NULL UNIQUE`
 - `password_hash TEXT NOT NULL`
 - `full_name TEXT NOT NULL`
 - `phone TEXT NOT NULL DEFAULT ''`
-- `is_active BOOLEAN NOT NULL`
-- `roles TEXT[] NOT NULL` (validate every role against the application's canonical role list at the service boundary)
-- `student_id TEXT NULL`
-- `student_pin_hash TEXT NULL`
-- `sessions_revoked_before TIMESTAMPTZ NULL`
-- `created_at TIMESTAMPTZ NOT NULL`
-- `updated_at TIMESTAMPTZ NOT NULL`
+- `is_active BOOLEAN NOT NULL DEFAULT TRUE`
+- optional `student_id` and `student_pin_hash`
+- optional `sessions_revoked_before` and `deleted_at`
+- `created_at` and `updated_at`
 
-Add a check that roles is non-empty and contains no duplicate values. Do not add a foreign key to a student table until the student record's authoritative storage and deletion semantics have been confirmed.
+### `app_account_roles`
+
+Roles are normalized into a separate table:
+- `user_id TEXT REFERENCES app_accounts(id) ON DELETE CASCADE`
+- `role TEXT` constrained to the canonical application roles
+- primary key `(user_id, role)`
+
+This is not a `roles TEXT[]` column. Application services validate non-empty role sets and canonical role names before writing. Account rows and role rows must be created/updated in one caller-owned transaction.
 
 ### `app_sessions`
-Use stateful SQL sessions after cutover, even though the current application also accepts stateless signed tokens.
 
-- `token_id_hash BYTEA PRIMARY KEY` (SHA-256 hash of the signed token's random `jti`; never store the raw bearer token)
-- `user_id TEXT NOT NULL REFERENCES app_accounts(id)`
-- `active_role TEXT NOT NULL`
+- `token_id_hash BYTEA PRIMARY KEY` (SHA-256 hash of the signed token's random `jti`; 32 bytes; never store the raw bearer token or raw `jti`)
+- `user_id TEXT REFERENCES app_accounts(id) ON DELETE CASCADE`
+- `active_role TEXT` constrained to canonical roles
 - `issued_at TIMESTAMPTZ NOT NULL`
 - `expires_at TIMESTAMPTZ NOT NULL`
 - `revoked_at TIMESTAMPTZ NULL`
 
-On every request, verify the token signature and expiry, hash the `jti`, find a non-revoked session row, then join the current account row. Reject inactive accounts, roles no longer assigned, and sessions older than the account-wide revocation cutoff. Account-wide deactivation/password reset can update the cutoff and revoke rows in the same transaction. Role-specific revocation updates the corresponding session rows. Keep the HMAC signing key stable across all instances.
-
-For a simpler and safer first cutover, invalidate all pre-cutover bearer sessions and require users to sign in again. Do not attempt to import stateless sessions without a reliable way to reconcile their `jti`, issue time, expiry, and revocation state.
+After verifying the HMAC signature, hash the token's `jti`, resolve a non-revoked SQL session, and check the current account state, account-wide revocation cutoff, and current role membership. Account/session services use account-first locking to serialize session resolution and account mutations. The separate student portal-link token lifecycle still needs its own cutover design.
 
 ### Account eligibility and QR credentials
 
@@ -111,11 +114,3 @@ These are persistence/service foundations only. No current JSON-backed account/s
 
 This design can move to implementation only when the full account mutation inventory is complete, the preflight report is available from a safe snapshot, schema ownership and rollback are agreed, and CI covers account/session concurrency and migration reconciliation.
 
-
-## Draft SQL foundation now present on the review branch
-
-- `drizzle/0008_account_sessions.sql` creates `app_accounts`, `app_account_roles`, and `app_sessions`. It uses normalized-email uniqueness, canonical role checks, role membership as a separate table, a deferred rule requiring at least one role per account, and session-to-assigned-role foreign keys.
-- Password and student PIN columns accept only the application's scrypt storage format. Legacy plaintext seed passwords must be re-hashed in the migration/backfill process before insertion; never copy them into the SQL password column.
-- `src/db/accountSession.ts` provides transaction-scoped primitives for account creation, role/active-state changes, password rotation, session issue/resolution, and session revocation. It stores only SHA-256 hashes of bearer tokens.
-- Session issue locks the active account row and requires the selected role to be assigned. Account access updates lock the account row; removed roles cascade-delete sessions for those roles. Deactivation and password rotation revoke all sessions and advance the account-wide cutoff.
-- These are lower-level SQL primitives, not a complete authentication service. Existing HTTP routes still use the JSON store. The migration is draft and CI-only against disposable PostgreSQL; it has not been applied to any live database.

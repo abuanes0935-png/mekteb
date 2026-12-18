@@ -104,6 +104,7 @@ export function StudyManagePage() {
     setEditFields({
       question: resolved.question,
       answer: resolved.answer,
+      options: (resolved.options ?? []).join('\n'),
       explanation: resolved.explanation ?? '',
     });
     setNoteInput('');
@@ -703,6 +704,15 @@ export function StudyManagePage() {
                   onChange={(e) => setEditFields((p) => ({ ...p, question: e.target.value }))}
                 />
               </Field>
+              {editingQ.type === 'mcq' && (
+                <Field label="የምርጫ አማራጮች (እያንዳንዱን በተለየ መስመር)">
+                  <Textarea
+                    rows={4}
+                    value={editFields.options || ''}
+                    onChange={(e) => setEditFields((p) => ({ ...p, options: e.target.value }))}
+                  />
+                </Field>
+              )}
               <Field label={t('showAnswer')}>
                 <Input
                   value={editFields.answer || ''}

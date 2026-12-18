@@ -32,6 +32,9 @@ import type {
   StudentTuitionPayment,
 } from '../shared/types.ts';
 
+const ethiopiaDate = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Addis_Ababa' }).format(new Date());
+const ethiopiaMonth = () => ethiopiaDate().slice(0, 7);
+
 interface PayrollPayload {
   staffUsers: PublicUser[];
   salaries: SalaryRecord[];
@@ -129,13 +132,13 @@ export function PayrollPage() {
   const [tuitionPaymentForm, setTuitionPaymentForm] = useState({
     student_id: '',
     amount_etb: '',
-    covered_month: new Date().toISOString().slice(0, 7),
+    covered_month: ethiopiaMonth(),
     payment_method: 'cash' as 'cash' | 'telebirr' | 'bank' | 'other',
     reference: '',
-    paid_at: new Date().toISOString().slice(0, 10),
+    paid_at: ethiopiaDate(),
   });
-  const [transactionFrom, setTransactionFrom] = useState(() => `${new Date().toISOString().slice(0, 7)}-01`);
-  const [transactionTo, setTransactionTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [transactionFrom, setTransactionFrom] = useState(() => `${ethiopiaMonth()}-01`);
+  const [transactionTo, setTransactionTo] = useState(() => ethiopiaDate());
   const [transactionGrouping, setTransactionGrouping] = useState<'day' | 'month' | 'year'>('day');
   const [transactionForm, setTransactionForm] = useState({
     type: 'income' as 'income' | 'expense',
@@ -144,7 +147,7 @@ export function PayrollPage() {
     description: '',
     payment_method: 'cash' as 'cash' | 'telebirr' | 'bank' | 'other',
     reference: '',
-    occurred_at: new Date().toISOString().slice(0, 10),
+    occurred_at: ethiopiaDate(),
   });
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
@@ -158,7 +161,7 @@ export function PayrollPage() {
     paid_months: '1',
     fee_amount_etb: '1500',
   });
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [selectedMonth, setSelectedMonth] = useState(() => ethiopiaMonth());
   const [busy, setBusy] = useState(false);
 
   // Modals
@@ -166,13 +169,13 @@ export function PayrollPage() {
   const [salaryForm, setSalaryForm] = useState({
     user_id: '',
     monthly_salary: '',
-    effective_from: new Date().toISOString().slice(0, 10),
+    effective_from: ethiopiaDate(),
   });
 
   const [adjModal, setAdjModal] = useState(false);
   const [adjForm, setAdjForm] = useState({
     user_id: '',
-    month: new Date().toISOString().slice(0, 7),
+    month: ethiopiaMonth(),
     type: 'bonus' as 'bonus' | 'deduction',
     amount: '',
     reason: '',
@@ -202,8 +205,8 @@ export function PayrollPage() {
           ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ transactions: [], unavailable: true }))
           : Promise.resolve({ transactions: [], unavailable: false }),
         canViewAll
-          ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7), unavailable: true }))
-          : Promise.resolve({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7), unavailable: false }),
+          ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ payments: [], arrears: [], current_month: ethiopiaMonth(), unavailable: true }))
+          : Promise.resolve({ payments: [], arrears: [], current_month: ethiopiaMonth(), unavailable: false }),
         canViewAll
           ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ proofs: [], unavailable: true }))
           : Promise.resolve({ proofs: [], unavailable: false }),
@@ -352,7 +355,7 @@ export function PayrollPage() {
         amount_etb: '',
         description: '',
         reference: '',
-        occurred_at: new Date().toISOString().slice(0, 10),
+        occurred_at: ethiopiaDate(),
       }));
       await load();
     } catch (err) {
@@ -1246,7 +1249,7 @@ export function PayrollPage() {
                                   setSalaryForm({
                                     user_id: u.id,
                                     monthly_salary: String(currentSalaryOf(u.id)),
-                                    effective_from: new Date().toISOString().slice(0, 10),
+                                    effective_from: ethiopiaDate(),
                                   });
                                   setSalaryModal(true);
                                 }}

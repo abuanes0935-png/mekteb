@@ -76,10 +76,10 @@ export function StudyQuizPage() {
   const deck = useMemo<QuizQuestion[]>(() => {
     void sessionSeed;
     let pool = (study?.questions ?? []).map(resolveQuestion);
-    if (chapterFilter !== 'all') {
+    if (mode === 'practice' && chapterFilter !== 'all') {
       pool = pool.filter((q) => q.chapter === chapterFilter);
     }
-    if (queueMode === 'due') {
+    if (mode === 'practice' && queueMode === 'due') {
       const cards = study?.progress.cards ?? {};
       const now = Date.now();
       pool = pool.filter((q) => !cards[q.id] || cards[q.id].due <= now);

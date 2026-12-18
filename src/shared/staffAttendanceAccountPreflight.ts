@@ -49,7 +49,7 @@ export function inspectStaffAttendanceAccountSnapshot(
   for (const raw of input) {
     if (!isRecord(raw)) continue;
     const id = raw.id;
-    if (typeof id === 'string' && id.trim().length > 0 && id.length <= 256) {
+    if (typeof id === 'string' && id.trim().length > 0 && id === id.trim() && id.length <= 256) {
       validIdCounts.set(id, (validIdCounts.get(id) ?? 0) + 1);
     }
     const email = raw.email;
@@ -70,7 +70,7 @@ export function inspectStaffAttendanceAccountSnapshot(
     }
 
     const id = raw.id;
-    const validId = typeof id === 'string' && id.trim().length > 0 && id.length <= 256;
+    const validId = typeof id === 'string' && id.trim().length > 0 && id === id.trim() && id.length <= 256;
     if (!validId) issues.invalidIds++;
     else if ((validIdCounts.get(id) ?? 0) > 1) issues.duplicateIds++;
 

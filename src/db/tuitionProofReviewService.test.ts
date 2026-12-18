@@ -28,6 +28,7 @@ class FakeClient {
   adjustmentCount = 0;
   duplicateReference = false;
   chargeStudentId = 'student-1';
+  chargeAmount = '100.00';
   allocated = '0.00';
   replayResponse: Record<string, unknown> | null = null;
 
@@ -59,7 +60,7 @@ class FakeClient {
         rows: [{
           id: 'charge-1',
           student_id: this.chargeStudentId,
-          amount_due: '100.00',
+          amount_due: this.chargeAmount,
           status: 'open',
         }],
         rowCount: 1,
@@ -219,6 +220,16 @@ test('rejects invalid receipt years, malformed allocation entries and unsafe led
     receiptYear: '2026', allocations: [null as unknown as { chargeId: string; amount: string }],
   }), /allocation/);
   assert.equal(malformed.calls.length, 0);
+
+  const unsafe = new FakeClient();
+  const huge = '9999999999999999.99';
+  unsafe.proofRow.amount = huge;
+  unsafe.chargeAmount = huge;
+  await assert.rejects(() => reviewTuitionPaymentProof(asClient(unsafe), {
+    proofId: 'proof-1', reviewerId: 'finance-1', decision: 'approved',
+    receiptYear: '2026', allocations: [{ chargeId: 'charge-1', amount: huge }],
+  }), /TUITION_AMOUNT_EXCEEDS_SAFE_LEDGER_PRECISION/);
+  assert.equal(unsafe.calls.some((call) => call.sql.includes('INSERT INTO tuition_payments')), false);
 });
 
 test('requires an active SQL Finance/Admin/Owner reviewer before claiming an operation', async () => {

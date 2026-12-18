@@ -81,26 +81,33 @@ export async function reviewTuitionPaymentProof(
   client: PoolClient,
   input: ReviewTuitionPaymentProofInput
 ): Promise<ReviewTuitionPaymentProofResult> {
-  const proofId = requiredId(input?.proofId, 'proof ID');
+  if (!input || typeof input !== 'object') throw new Error('A valid proof review request is required.');
+  const proofId = requiredId(input.proofId, 'proof ID');
   const reviewerId = requiredId(input?.reviewerId, 'reviewer ID');
   if (input.decision !== 'approved' && input.decision !== 'rejected') {
     throw new Error('A valid proof review decision is required.');
   }
+  if (input.reviewNote != null && typeof input.reviewNote !== 'string') throw new Error('Review note must be text.');
   const reviewNote = input.reviewNote?.trim() || null;
   if (reviewNote && reviewNote.length > 2000) throw new Error('Review note is too long.');
 
   let receiptYear: string | null = null;
   let normalizedAllocations: Array<{ chargeId: string; amount: string }> = [];
   if (input.decision === 'approved') {
-    if (typeof input.receiptYear !== 'string' || !/^\d{4}$/.test(input.receiptYear)) {
+    if (typeof input.receiptYear !== 'string' || !/^\d{4}$/.test(input.receiptYear) || Number(input.receiptYear) < 2000) {
       throw new Error('A four-digit receipt year is required for approval.');
     }
     receiptYear = input.receiptYear;
     if (!Array.isArray(input.allocations)) throw new Error('Explicit charge allocations are required for approval.');
-    normalizedAllocations = input.allocations.map((item) => ({
-      chargeId: requiredId(item?.chargeId, 'charge ID', 200),
-      amount: item.amount,
-    }));
+    normalizedAllocations = input.allocations.map((item) => {
+      if (!item || typeof item !== 'object' || typeof item.amount !== 'string') {
+        throw new Error('Each charge allocation must contain a text amount.');
+      }
+      return {
+        chargeId: requiredId(item.chargeId, 'charge ID', 200),
+        amount: item.amount,
+      };
+    });
   } else if (input.allocations && input.allocations.length > 0) {
     throw new Error('Rejected proofs cannot include charge allocations.');
   }
@@ -155,6 +162,9 @@ export async function reviewTuitionPaymentProof(
     allocations: normalizedAllocations,
   });
   if (!validation.ok) throw new Error('INVALID_TUITION_ALLOCATIONS:' + validation.code);
+  if (validation.amountCents > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error('TUITION_AMOUNT_EXCEEDS_SAFE_LEDGER_PRECISION');
+  }
 
   const chargeIds = validation.allocations.map((allocation) => allocation.chargeId).sort();
   const chargesResult = await client.query<LockedCharge>(

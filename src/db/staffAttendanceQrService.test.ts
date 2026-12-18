@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { PoolClient } from 'pg';
 import {
   issueSqlStaffAttendanceQrCredential,
+  listSqlStaffAttendanceQrRoster,
   revokeSqlStaffAttendanceQrCredential,
 } from './staffAttendanceQrService.ts';
 
@@ -23,6 +24,44 @@ function accountRows(id: string) {
   if (id === 'ustaz-1') return [{ id, is_active: true, role: 'ustaz' }];
   return [];
 }
+
+
+test('builds a privacy-minimal SQL staff QR roster and excludes inactive/student-only accounts', async () => {
+  const { client, calls } = fakeClient((sql) => {
+    if (sql.includes('array_agg')) {
+      return { rows: [
+        { id: 'ustaz-1', is_active: true, roles: ['ustaz'] },
+        { id: 'finance-1', is_active: true, roles: ['finance'] },
+        { id: 'student-1', is_active: true, roles: ['student'] },
+        { id: 'inactive-1', is_active: false, roles: ['operator'] },
+      ] };
+    }
+    return { rows: [] };
+  });
+  const result = await listSqlStaffAttendanceQrRoster(client);
+  assert.deepEqual(result.eligible, [
+    { staffUserId: 'finance-1', roles: ['finance'] },
+    { staffUserId: 'ustaz-1', roles: ['ustaz'] },
+  ]);
+  assert.deepEqual(result.excluded, {
+    inactive: 1, studentOnly: 1, invalidIds: 0, invalidRoleSets: 0,
+  });
+  assert.equal(result.safeToIssue, true);
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(calls[0].sql, /email|password|student_pin/);
+});
+
+test('marks the SQL roster unsafe when malformed IDs or roles are encountered', async () => {
+  const { client } = fakeClient(() => ({ rows: [
+    { id: ' padded-id ', is_active: true, roles: ['ustaz'] },
+    { id: 'bad-role', is_active: true, roles: ['superuser'] },
+  ] }));
+  const result = await listSqlStaffAttendanceQrRoster(client);
+  assert.deepEqual(result.eligible, []);
+  assert.equal(result.excluded.invalidIds, 1);
+  assert.equal(result.excluded.invalidRoleSets, 1);
+  assert.equal(result.safeToIssue, false);
+});
 
 test('issues an opaque QR token only for active staff and an active owner/admin issuer', async () => {
   const { client, calls } = fakeClient((sql, values) => {

@@ -22,7 +22,7 @@ import { SAFINAT_QUESTIONS, type QuizQuestion } from '../data/safinatQuestions.t
 import { apiFetch, formatDateTime, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { type LearnerSummaryRow, useStudy } from '../lib/studyProgress.tsx';
-import { perms } from '../shared/roles.ts';
+import { isAdminOrOwnerRole, perms } from '../shared/roles.ts';
 import type { Role, StudyExamPayment } from '../shared/types.ts';
 
 type AdminTab = 'content' | 'payments' | 'activity';
@@ -204,7 +204,7 @@ export function StudyManagePage() {
 
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
-    if (!role || !study) return;
+    if (!role || !study || !isAdminOrOwnerRole(role)) return;
     setSavingSettings(true);
     try {
       await apiFetch('/api/study/settings', {
@@ -433,6 +433,7 @@ export function StudyManagePage() {
             )}
           </Card>
 
+          {isAdminOrOwnerRole(role) && (
           <Card className="space-y-4">
             <h2 className="font-display text-lg font-semibold text-foreground">
               {t('examSettingsTitle')}
@@ -459,6 +460,7 @@ export function StudyManagePage() {
               </Button>
             </form>
           </Card>
+          )}
 
           <Card className="space-y-3">
             <h2 className="font-display text-lg font-semibold text-foreground">

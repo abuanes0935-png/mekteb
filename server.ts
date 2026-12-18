@@ -97,6 +97,7 @@ import {
   perms,
   submissionTarget,
 } from './src/shared/roles.ts';
+import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -5256,6 +5257,30 @@ async function startServer() {
     } catch (error) {
       console.error('[cloudsql:finance:transactions-read]', error);
       res.status(503).json({ error: 'Finance database is temporarily unavailable. No ledger data was changed.' });
+    }
+  });
+
+  // Read-only reconciliation uses one JSON snapshot for every source and ledger collection.
+  // It deliberately does not sync, write, repair, or mutate finance records.
+  app.get('/api/finance/reconciliation', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const snapshot = loadDb();
+      const report = buildFinanceReconciliation({
+        tuitionPayments: snapshot.studentTuitionPayments,
+        examPayments: snapshot.studyExamPayments,
+        payrollRuns: snapshot.payrollRuns,
+        transactions: snapshot.financeTransactions,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ report, consistency: 'single_json_snapshot', read_only: true });
+    } catch (error) {
+      console.error('[finance:reconciliation-report]', error);
+      res.status(503).json({ error: 'የማመሳከሪያ ሪፖርቱን ከአንድ የመረጃ ቅጂ ማዘጋጀት አልተቻለም። መረጃው አልተቀየረም።' });
     }
   });
 

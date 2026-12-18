@@ -32,6 +32,8 @@ jobs:
         run: npm run test:finance-receipt-sequence
       - name: Transaction-scoped tuition proof review tests
         run: npm run test:tuition-proof-review
+      - name: Tuition proof image validation tests
+        run: npm run test:tuition-proof-image
       - name: Transaction-scoped tuition audit tests
         run: npm run test:tuition-payment-audit
       - name: Finance idempotency claim and replay tests

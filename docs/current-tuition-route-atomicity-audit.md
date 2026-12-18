@@ -245,6 +245,6 @@ This assessment is source-based; it does not prove whether a bucket or secret is
 
 - `src/db/tuitionProofReviewService.test.ts` covers approval/rejection, idempotent replay, active SQL reviewer authorization, duplicate references, monthly-charge mapping, adjustment blocking, and safe numeric precision.
 - `src/db/tuitionProofReviewService.integration.test.ts` runs against disposable PostgreSQL and verifies actual payment/allocation/charge/ledger/proof/audit writes, concurrent retries, duplicate-reference blocking, and full transaction rollback when an adjustment policy blocks approval.
-- GitHub Actions run [50349814951](https://github.com/abuanes0935-png/mekteb/actions/runs/50349814951) passed both the full verification job and PostgreSQL migration/integration job on commit `33f890f0ef106c060085dbb5a19552b3394e8a94`.
+- GitHub Actions run [50351762895](https://github.com/abuanes0935-png/mekteb/actions/runs/50351762895) passed the full verification job and both PostgreSQL service integration suites on commit `7ad73637c121c609ce7fb8a57ce356b53ce98f9d`.
 - The integration database is disposable CI PostgreSQL. This does not test the production database, live proof storage, current JSON route, or deployment.
 

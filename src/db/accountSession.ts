@@ -205,3 +205,25 @@ export async function revokeAllSqlAccountSessions(
   );
   return true;
 }
+
+export async function updateSqlAccountPassword(
+  client: PoolClient,
+  input: { accountId: string; passwordHash: string; now: Date }
+): Promise<boolean> {
+  const accountId = requiredText(input.accountId, 'account ID', 256);
+  const passwordHash = requiredText(input.passwordHash, 'password hash', 1024);
+  const locked = await client.query(
+    'SELECT id FROM app_accounts WHERE id = $1 FOR UPDATE',
+    [accountId]
+  );
+  if (locked.rowCount !== 1) return false;
+  await client.query(
+    'UPDATE app_accounts SET password_hash = $2, sessions_revoked_before = $3, updated_at = $3 WHERE id = $1',
+    [accountId, passwordHash, input.now]
+  );
+  await client.query(
+    'UPDATE app_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE user_id = $1',
+    [accountId, input.now]
+  );
+  return true;
+}

@@ -5089,9 +5089,9 @@ async function startServer() {
       return;
     }
     if (reference && (
-      db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
-      || db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
-      || db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+      db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionProofs.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
     )) {
       res.status(409).json({ error: 'This transaction reference already exists' });
       return;
@@ -5263,9 +5263,9 @@ async function startServer() {
       res.status(409).json({ error: 'A tuition payment or pending proof already exists for this student and month' });
       return;
     }
-    if (reference && (db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
-      || db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
-      || db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase()))) {
+    if (reference && (db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionProofs.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase()))) {
       res.status(409).json({ error: 'This payment reference already exists' });
       return;
     }
@@ -5352,9 +5352,9 @@ async function startServer() {
       res.status(409).json({ error: 'A tuition payment or pending proof already exists for this student and month' });
       return;
     }
-    if (reference && (db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
-      || db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
-      || db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase()))) {
+    if (reference && (db.studentTuitionProofs.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase()))) {
       res.status(409).json({ error: 'This payment reference already exists' });
       return;
     }

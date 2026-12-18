@@ -119,6 +119,7 @@ export function PayrollPage() {
   const [data, setData] = useState<PayrollPayload | null>(null);
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
+  const [transactionsUnavailable, setTransactionsUnavailable] = useState(false);
   const [tuitionPayments, setTuitionPayments] = useState<StudentTuitionPayment[]>([]);
   const [tuitionProofs, setTuitionProofs] = useState<TuitionProofItem[]>([]);
   const [tuitionArrears, setTuitionArrears] = useState<TuitionArrears[]>([]);
@@ -195,8 +196,8 @@ export function PayrollPage() {
           ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).catch(() => null)
           : Promise.resolve(null),
         canViewAll
-          ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).catch(() => ({ transactions: [] }))
-          : Promise.resolve({ transactions: [] }),
+          ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ transactions: [], unavailable: true }))
+          : Promise.resolve({ transactions: [], unavailable: false }),
         canViewAll
           ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).catch(() => ({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7) }))
           : Promise.resolve({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7) }),
@@ -207,6 +208,7 @@ export function PayrollPage() {
       setData(res);
       setOverview(overviewRes);
       setTransactions(transactionsRes.transactions ?? []);
+      setTransactionsUnavailable(transactionsRes.unavailable);
       setTuitionPayments(tuitionPaymentsRes.payments ?? []);
       setTuitionProofs(tuitionProofsRes.proofs ?? []);
       setTuitionArrears(tuitionPaymentsRes.arrears ?? []);
@@ -722,14 +724,14 @@ export function PayrollPage() {
               </Card>
 
               <div className="grid gap-3 sm:grid-cols-3">
-                <StatCard label={t('totalIncome')} value={`${transactions.filter((x) => x.type === 'income').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Banknote} />
-                <StatCard label={t('totalExpenses')} value={`${transactions.filter((x) => x.type === 'expense').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Wallet} />
-                <StatCard label={t('netCashFlow')} value={`${(transactions.reduce((n, x) => n + (x.type === 'income' ? x.amount_etb : -x.amount_etb), 0)).toLocaleString()} ${t('birr')}`} icon={FileText} />
+                <StatCard label={t('totalIncome')} value={transactionsUnavailable ? '—' : `${transactions.filter((x) => x.type === 'income').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Banknote} />
+                <StatCard label={t('totalExpenses')} value={transactionsUnavailable ? '—' : `${transactions.filter((x) => x.type === 'expense').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Wallet} />
+                <StatCard label={t('netCashFlow')} value={transactionsUnavailable ? '—' : `${(transactions.reduce((n, x) => n + (x.type === 'income' ? x.amount_etb : -x.amount_etb), 0)).toLocaleString()} ${t('birr')}`} icon={FileText} />
               </div>
 
               <Card>
                 <h2 className="mb-3 font-semibold text-foreground">{t('reportSummary')}</h2>
-                {transactionReportRows.length === 0 ? <EmptyState message={t('noTransactionsYet')} /> : (
+                {transactionsUnavailable ? <EmptyState message={t('financeLedgerUnavailable')} /> : transactionReportRows.length === 0 ? <EmptyState message={t('noTransactionsYet')} /> : (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[520px] text-left text-sm">
                       <thead><tr className="border-b border-border text-xs text-muted-foreground">
@@ -753,7 +755,9 @@ export function PayrollPage() {
                   <h2 className="font-semibold text-foreground">{t('transactionHistory')}</h2>
                   <span className="text-xs text-muted-foreground">{transactions.length} {t('records')}</span>
                 </div>
-                {transactions.length === 0 ? (
+                {transactionsUnavailable ? (
+                  <EmptyState message={t('financeLedgerUnavailable')} />
+                ) : transactions.length === 0 ? (
                   <EmptyState message={t('noTransactionsYet')} />
                 ) : (
                   <div className="overflow-x-auto">

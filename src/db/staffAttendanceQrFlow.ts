@@ -23,7 +23,7 @@ export type StaffAttendanceQrCheckOutResult =
   | { status: 'invalid' };
 
 function requireId(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 256) {
+  if (typeof value !== 'string' || !value.trim() || value.trim() !== value || value.length > 256) {
     throw new Error('Staff user ID must be a non-empty string of at most 256 characters.');
   }
   return value;

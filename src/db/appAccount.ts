@@ -44,7 +44,7 @@ export async function lockSqlAppAccount(
     `SELECT a.id, a.is_active, r.role
        FROM app_accounts a
        LEFT JOIN app_account_roles r ON r.user_id = a.id
-      WHERE a.id = $1
+      WHERE a.id = $1 AND a.deleted_at IS NULL
       ORDER BY r.role
       FOR UPDATE OF a`,
     [userId]
@@ -162,5 +162,41 @@ export async function setSqlAppAccountActive(
       [userId]
     );
   }
+  return true;
+}
+
+/**
+ * Soft-delete an account so historical attendance and finance audit references
+ * remain attributable. Caller owns the transaction.
+ */
+export async function softDeleteSqlAppAccount(
+  client: PoolClient,
+  userIdInput: string
+): Promise<boolean> {
+  const userId = requireId(userIdInput, 'User ID');
+  const account = await lockSqlAppAccount(client, userId);
+  if (!account) return false;
+
+  await client.query(
+    `UPDATE app_accounts
+        SET is_active = FALSE,
+            deleted_at = COALESCE(deleted_at, NOW()),
+            sessions_revoked_before = NOW(),
+            updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL`,
+    [userId]
+  );
+  await client.query(
+    `UPDATE app_sessions
+        SET revoked_at = COALESCE(revoked_at, NOW())
+      WHERE user_id = $1 AND revoked_at IS NULL`,
+    [userId]
+  );
+  await client.query(
+    `UPDATE staff_attendance_qr_credentials
+        SET revoked_at = COALESCE(revoked_at, NOW())
+      WHERE staff_user_id = $1 AND revoked_at IS NULL`,
+    [userId]
+  );
   return true;
 }

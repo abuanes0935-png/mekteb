@@ -22,6 +22,10 @@ import {
   financeTuitionRecords,
 } from './schema.ts';
 
+function roundMoney(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 function sanitizeDbError(context: string, error: unknown): never {
   console.error(`[cloudsql:finance:${context}]`, error);
   throw new Error('Database query failed. Please try again later.', { cause: error });
@@ -29,15 +33,15 @@ function sanitizeDbError(context: string, error: unknown): never {
 
 export function resolveStudentTuitionEtb(st: Student, courses: Course[]): number {
   if (st.enrollment_type === 'trial') {
-    return Math.max(0, Math.round(st.fee_amount_etb ?? 0));
+    return Math.max(0, roundMoney(st.fee_amount_etb ?? 0));
   }
   if (typeof st.fee_amount_etb === 'number' && Number.isFinite(st.fee_amount_etb) && st.fee_amount_etb > 0) {
-    return Math.round(st.fee_amount_etb);
+    return roundMoney(st.fee_amount_etb);
   }
   const course = st.course_id ? courses.find((c) => c.id === st.course_id) : undefined;
   const monthlyRate = course?.monthly_fee_etb ?? 1500;
   const months = typeof st.paid_months === 'number' && st.paid_months > 0 ? st.paid_months : 1;
-  return Math.max(0, Math.round(monthlyRate * months));
+  return Math.max(0, roundMoney(monthlyRate * months));
 }
 
 export async function upsertSqlSalary(rec: SalaryRecord): Promise<void> {
@@ -47,7 +51,7 @@ export async function upsertSqlSalary(rec: SalaryRecord): Promise<void> {
       .values({
         externalId: rec.id,
         userId: rec.user_id,
-        monthlySalary: Math.max(0, Math.round(rec.monthly_salary)),
+        monthlySalary: Math.max(0, roundMoney(rec.monthly_salary)),
         effectiveFrom: rec.effective_from,
         setBy: rec.set_by,
         createdAt: rec.created_at,
@@ -57,7 +61,7 @@ export async function upsertSqlSalary(rec: SalaryRecord): Promise<void> {
         target: financeSalaries.externalId,
         set: {
           userId: rec.user_id,
-          monthlySalary: Math.max(0, Math.round(rec.monthly_salary)),
+          monthlySalary: Math.max(0, roundMoney(rec.monthly_salary)),
           effectiveFrom: rec.effective_from,
           setBy: rec.set_by,
           updatedAt: new Date(),
@@ -78,7 +82,7 @@ export async function upsertSqlAdjustment(adj: PayrollAdjustment): Promise<void>
         month: adj.month,
         type: adj.type,
         source: adj.source,
-        amount: Math.max(0, Math.round(adj.amount)),
+        amount: Math.max(0, roundMoney(adj.amount)),
         reason: adj.reason,
         studentId: adj.student_id ?? null,
         waived: Boolean(adj.waived),
@@ -92,7 +96,7 @@ export async function upsertSqlAdjustment(adj: PayrollAdjustment): Promise<void>
       .onConflictDoUpdate({
         target: financeAdjustments.externalId,
         set: {
-          amount: Math.max(0, Math.round(adj.amount)),
+          amount: Math.max(0, roundMoney(adj.amount)),
           reason: adj.reason,
           waived: Boolean(adj.waived),
           waiveReason: adj.waive_reason ?? null,
@@ -151,16 +155,16 @@ export async function upsertSqlPayrollSettings(settings: PayrollSettings): Promi
       .insert(financeSettings)
       .values({
         settingsKey: 'default',
-        referralDefault: Math.max(0, Math.round(settings.referral_default ?? 150)),
-        supervisorPenalty: Math.max(0, Math.round(settings.supervisor_penalty ?? 200)),
+        referralDefault: Math.max(0, roundMoney(settings.referral_default ?? 150)),
+        supervisorPenalty: Math.max(0, roundMoney(settings.supervisor_penalty ?? 200)),
         referralByRoleJson: roleJson,
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
         target: financeSettings.settingsKey,
         set: {
-          referralDefault: Math.max(0, Math.round(settings.referral_default ?? 150)),
-          supervisorPenalty: Math.max(0, Math.round(settings.supervisor_penalty ?? 200)),
+          referralDefault: Math.max(0, roundMoney(settings.referral_default ?? 150)),
+          supervisorPenalty: Math.max(0, roundMoney(settings.supervisor_penalty ?? 200)),
           referralByRoleJson: roleJson,
           updatedAt: new Date(),
         },
@@ -231,7 +235,7 @@ export async function upsertSqlExamPayment(payment: StudyExamPayment): Promise<v
         fullName: payment.full_name,
         phone: payment.phone || '',
         transactionRef: payment.transaction_ref,
-        amount: Math.max(0, Math.round(payment.amount)),
+        amount: Math.max(0, roundMoney(payment.amount)),
         status: payment.status,
         reviewerNote: payment.reviewer_note ?? null,
         reviewedBy: payment.reviewed_by ?? null,
@@ -262,7 +266,7 @@ export async function upsertSqlFinanceTransaction(transaction: FinanceTransactio
         externalId: transaction.id,
         type: transaction.type,
         category: transaction.category,
-        amountEtb: (Math.round(transaction.amount_etb * 100) / 100).toFixed(2),
+        amountEtb: (roundMoney(transaction.amount_etb)).toFixed(2),
         description: transaction.description,
         paymentMethod: transaction.payment_method,
         reference: transaction.reference ?? null,
@@ -275,7 +279,7 @@ export async function upsertSqlFinanceTransaction(transaction: FinanceTransactio
         set: {
           type: transaction.type,
           category: transaction.category,
-          amountEtb: (Math.round(transaction.amount_etb * 100) / 100).toFixed(2),
+          amountEtb: (roundMoney(transaction.amount_etb)).toFixed(2),
           description: transaction.description,
           paymentMethod: transaction.payment_method,
           reference: transaction.reference ?? null,

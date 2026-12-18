@@ -15,7 +15,8 @@
     "test:tuition-validation": "tsx --test src/shared/tuitionPaymentValidation.test.ts",
     "test:finance-transaction-posting": "tsx --test src/db/financeTransactionPosting.test.ts",
     "test:finance-receipt-sequence": "tsx --test src/db/financeReceiptSequence.test.ts",
-    "test:tuition-proof-review": "tsx --test src/db/tuitionPaymentProofReview.test.ts"
+    "test:tuition-proof-review": "tsx --test src/db/tuitionPaymentProofReview.test.ts",
+    "test:tuition-payment-audit": "tsx --test src/db/tuitionPaymentAudit.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

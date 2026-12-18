@@ -8,12 +8,10 @@ const disposableSchema = readFileSync(new URL('../../docs/tuition-payment-test-s
 const disposableChecks = readFileSync(new URL('../../docs/tuition-payment-test-schema-checks.sql', import.meta.url), 'utf8');
 
 test('normalized tuition migration enforces composite student ownership like Drizzle schema', () => {
-  assert.match(migration, /UNIQUE \(id, student_id\)/);
+  assert.equal((migration.match(/UNIQUE \(id, student_id\)/g) ?? []).length, 3);
   assert.match(migration, /CREATE TABLE IF NOT EXISTS tuition_payment_allocations \([\s\S]*?student_id TEXT NOT NULL/);
-  assert.match(migration, /FOREIGN KEY \(payment_id, student_id\) REFERENCES tuition_payments\(id, student_id\)/);
-  assert.match(migration, /FOREIGN KEY \(charge_id, student_id\) REFERENCES tuition_charges\(id, student_id\)/);
-  assert.match(migration, /FOREIGN KEY \(payment_id, student_id\) REFERENCES tuition_payments\(id, student_id\)/);
-  assert.match(migration, /FOREIGN KEY \(charge_id, student_id\) REFERENCES tuition_charges\(id, student_id\)/);
+  assert.equal((migration.match(/FOREIGN KEY \(payment_id, student_id\) REFERENCES tuition_payments\(id, student_id\)/g) ?? []).length, 2);
+  assert.equal((migration.match(/FOREIGN KEY \(charge_id, student_id\) REFERENCES tuition_charges\(id, student_id\)/g) ?? []).length, 2);
 
   assert.match(schema, /tuition_allocations_payment_student_fkey/);
   assert.match(schema, /tuition_allocations_charge_student_fkey/);

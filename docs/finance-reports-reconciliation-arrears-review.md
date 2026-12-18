@@ -63,3 +63,28 @@ The reviewed Finance overview and transaction listing do not expose a closed-per
 - No currency conversion or non-ETB financial posting.
 - No production migration, data correction, or deployment.
 - No claim that the current reports are fully reconciled or audit-certified.
+
+## Follow-up source-consistency review — 2026-12-18
+
+The Finance page implementation was checked against the overview and transaction endpoints.
+
+### Confirmed display/source boundaries
+
+- The transaction report groups only the records returned by `GET /api/finance/transactions`. Its income and expense columns are sums of those standalone `finance_transactions` rows; it does not add tuition payments, approved exam payments, or paid payroll runs.
+- The overview exposes tuition, exam, and payroll figures as separate fields. Tuition approved/pending amounts come from JSON tuition payment/proof collections. Exam and payroll data may come from the synchronized SQL mirror, with JSON fallback for those SQL-backed collections.
+- The transaction endpoint reads the SQL finance transaction ledger after attempting to synchronize the JSON snapshot. It returns a service-unavailable response if synchronization or SQL reading fails; the page marks the transaction report unavailable rather than silently substituting an empty authoritative total.
+- The tuition history is loaded from a separate endpoint and collection. It is not included in the standalone transaction report's grouped income totals by this page's current aggregation.
+
+### Consequence
+
+The standalone transaction report is a report of manually posted finance-ledger transactions, not a complete academy cashflow statement. Adding its income to tuition/exam/payroll figures without transaction-level reconciliation could double-count entries where a source payment already has a corresponding ledger entry. Conversely, omitting a source payment that lacks a ledger entry can understate cash activity.
+
+### Safe next implementation
+
+1. Keep the current figures clearly separated and label the transaction grouping as the standalone ledger report.
+2. Build a read-only reconciliation view using stable source IDs: tuition payment ID/receipt, exam payment ID, paid payroll run ID, and finance transaction external ID.
+3. Show matched, missing-ledger, orphan-ledger, and amount/date mismatch cases; do not auto-create, delete, or rewrite money records.
+4. Only after Finance signs off on reconciliation should a consolidated cashflow summary be designed, with explicit rules that prevent double counting.
+5. Do not switch the current payment routes or make SQL the authoritative payment source as part of this review.
+
+No application code, financial records, database schema, or production deployment was changed in this follow-up.

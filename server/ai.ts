@@ -3183,7 +3183,7 @@ export function warmInitialNooraniyaLessonsOnIdle(): void {
     for (const lesson of NOORANIYA_LESSONS) {
       if (lesson.number > 6) continue;
       for (const item of lesson.items) {
-        const clean = item.ttsArabic.trim();
+        const clean = (item.ttsArabic ?? '').trim();
         if (!clean) continue;
         const mode = getServerNooraniyaTimingMode(item, lesson.number);
         if (!isNooraniyaTileCached(clean, 'Charon', mode)) {

@@ -229,3 +229,25 @@ test('requires an active SQL Finance/Admin/Owner reviewer before claiming an ope
   }), /TUITION_PROOF_REVIEW_FORBIDDEN/);
   assert.equal(fake.calls.some((call) => call.sql.includes('INSERT INTO finance_idempotency_keys')), false);
 });
+
+test('preserves one full monthly charge per proof and blocks partial or multi-charge allocations', async () => {
+  const multiple = new FakeClient();
+  await assert.rejects(() => reviewTuitionPaymentProof(asClient(multiple), {
+    proofId: 'proof-1', reviewerId: 'finance-1', decision: 'approved',
+    receiptYear: '2026',
+    allocations: [
+      { chargeId: 'charge-1', amount: '50.00' },
+      { chargeId: 'charge-2', amount: '50.00' },
+    ],
+  }), /CURRENT_TUITION_POLICY_REQUIRES_ONE_MONTHLY_CHARGE/);
+  assert.equal(multiple.calls.length, 1); // Only the reviewer row lock occurs.
+
+  const partial = new FakeClient();
+  partial.allocated = '50.00';
+  await assert.rejects(() => reviewTuitionPaymentProof(asClient(partial), {
+    proofId: 'proof-1', reviewerId: 'finance-1', decision: 'approved',
+    receiptYear: '2026',
+    allocations: [{ chargeId: 'charge-1', amount: '100.00' }],
+  }), /CURRENT_TUITION_POLICY_REQUIRES_FULL_MONTHLY_CHARGE/);
+  assert.equal(partial.calls.some((call) => call.sql.includes('INSERT INTO tuition_payments')), false);
+});

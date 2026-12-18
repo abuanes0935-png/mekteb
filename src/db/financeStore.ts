@@ -317,6 +317,7 @@ export async function syncFinanceSnapshotToSql(input: {
   students: Student[];
   examPayments: StudyExamPayment[];
   courses: Course[];
+  transactions: FinanceTransaction[];
 }): Promise<void> {
   try {
     await upsertSqlPayrollSettings(input.settings);
@@ -334,6 +335,9 @@ export async function syncFinanceSnapshotToSql(input: {
     }
     for (const pay of input.examPayments) {
       await upsertSqlExamPayment(pay);
+    }
+    for (const transaction of input.transactions) {
+      await upsertSqlFinanceTransaction(transaction);
     }
   } catch (error) {
     sanitizeDbError('syncFinanceSnapshotToSql', error);

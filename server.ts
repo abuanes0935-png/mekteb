@@ -5715,6 +5715,7 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    let sqlSnapshotReady = false;
     try {
       await syncFinanceSnapshotToSql({
         salaries: db.salaries,
@@ -5726,23 +5727,27 @@ async function startServer() {
         courses: db.courses,
         transactions: db.financeTransactions,
       });
+      sqlSnapshotReady = true;
     } catch (err) {
+      // A partially synchronized SQL snapshot must never be mixed into one report.
       console.error('[cloudsql:finance:overview-sync]', err);
     }
 
     let sqlLedger: Awaited<ReturnType<typeof readSqlFinanceLedger>> | null = null;
-    try {
-      sqlLedger = await readSqlFinanceLedger();
-    } catch (err) {
-      console.error('[cloudsql:finance:overview-read]', err);
+    if (sqlSnapshotReady) {
+      try {
+        sqlLedger = await readSqlFinanceLedger();
+      } catch (err) {
+        console.error('[cloudsql:finance:overview-read]', err);
+      }
     }
 
+    // Use one complete source for all SQL-backed totals, or fall back together to JSON.
+    const useSqlSnapshot = sqlSnapshotReady && sqlLedger !== null;
     const currentMonth = getTrustedEthiopiaTimeInfo().date.slice(0, 7);
-    const salariesList = sqlLedger?.salaries.length ? sqlLedger.salaries : db.salaries;
-    const runsList = sqlLedger?.runs.length ? sqlLedger.runs : db.payrollRuns;
-    const examPaymentsList = sqlLedger?.examPayments.length
-      ? sqlLedger.examPayments
-      : db.studyExamPayments;
+    const salariesList = useSqlSnapshot ? sqlLedger.salaries : db.salaries;
+    const runsList = useSqlSnapshot ? sqlLedger.runs : db.payrollRuns;
+    const examPaymentsList = useSqlSnapshot ? sqlLedger.examPayments : db.studyExamPayments;
 
     const effectiveMonthlySalaryOf = (userId: string) => {
       const cutoff = `${currentMonth}-31`;

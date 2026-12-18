@@ -5817,6 +5817,23 @@ async function startServer() {
     run.status = 'paid';
     run.paid_by = req.authUser!.id;
     run.paid_at = now;
+    if (!db.financeTransactions.some((item) => item.reference === `PAYROLL:${run.id}`)) {
+      const payrollTotal = Math.round(run.lines.reduce((sum, line) => sum + line.net, 0) * 100) / 100;
+      if (payrollTotal > 0) {
+        db.financeTransactions.unshift({
+          id: makeId('fin'),
+          type: 'expense',
+          category: 'Payroll',
+          amount_etb: payrollTotal,
+          description: `Payroll payment — ${run.month}`,
+          payment_method: 'other',
+          reference: `PAYROLL:${run.id}`,
+          occurred_at: now,
+          created_by: req.authUser!.id,
+          created_at: now,
+        });
+      }
+    }
     for (const line of run.lines) {
       line.paid = true;
       line.paid_at = now;

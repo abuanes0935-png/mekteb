@@ -4340,7 +4340,7 @@ async function startServer() {
   });
 
   app.post('/api/groups', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4363,7 +4363,7 @@ async function startServer() {
   });
 
   app.patch('/api/groups/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4382,7 +4382,7 @@ async function startServer() {
   });
 
   app.delete('/api/groups/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4397,7 +4397,7 @@ async function startServer() {
   });
 
   app.post('/api/leave-reasons', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4423,7 +4423,7 @@ async function startServer() {
   });
 
   app.patch('/api/leave-reasons/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4442,7 +4442,7 @@ async function startServer() {
   });
 
   app.delete('/api/leave-reasons/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }

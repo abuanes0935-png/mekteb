@@ -1,0 +1,76 @@
+# Finance source-to-ledger reconciliation report
+
+Date: 2026-12-18
+Status: implementation specification; read-only; not yet connected to live data.
+
+## Purpose
+
+Provide Finance, Admin, and Owner with a read-only comparison between source payment records and the finance transaction ledger. The report must never create, edit, delete, approve, or reverse a financial record.
+
+## Confirmed source linkage in the current server code
+
+The current write paths use the following descriptive `financeTransactions.reference` values:
+
+| Source | Source record | Ledger reference | Expected ledger type |
+|---|---|---|---|
+| Tuition | `studentTuitionPayments[].id` | `TUITION:<payment.id>` | income |
+| Exam | `studyExamPayments[].id`, status approved | `EXAM:<payment.id>` | income |
+| Payroll | `payrollRuns[].id`, status paid | `PAYROLL:<run.id>` | expense |
+
+Tuition direct payment and approved proof review both create the tuition ledger entry using the payment ID. Exam approval creates an entry if no entry with that reference already exists. Payroll marking-paid creates one aggregate expense for the run (sum of line net amounts) if no entry with that reference exists and the aggregate is positive.
+
+## Matching rules
+
+1. Use exact reference equality only. Do not infer matches from names, dates, amounts, descriptions, or external payment references.
+2. For each eligible source record, expect exactly one ledger row with the exact source reference.
+3. Compare expected type, amount (rounded to two decimal places), and occurrence date. Date comparison should use the application's Addis Ababa business-date convention where the report filters by date; preserve original timestamps in detail.
+4. Report all matching ledger rows, not just the first. More than one exact-reference row is a duplicate.
+5. Any ledger row with a recognized source prefix but no corresponding eligible source record is an orphan. A row for a pending/rejected exam payment is not eligible and should be flagged as an unexpected source-linked ledger row, not silently ignored.
+6. Do not count payroll line items as separate expected ledger entries: the current implementation posts one aggregate expense per paid payroll run.
+7. Tuition source records are expected to have one income ledger entry each. Proof submissions that remain pending or rejected are not paid source records and must not be included.
+
+## Report classifications
+
+- Matched: exactly one linked ledger row and type, amount, and business date all agree.
+- Missing ledger: eligible source record has no linked ledger row.
+- Duplicate: more than one ledger row has the exact source reference.
+- Amount mismatch: exactly one linked row but amount differs.
+- Type mismatch: exactly one linked row but income/expense direction differs.
+- Date mismatch: exactly one linked row but business date differs.
+- Orphan ledger: recognized source reference has no eligible source record.
+- Review required: malformed source ID/reference, missing amount/date, or ambiguous source state.
+
+A row may carry more than one discrepancy flag (for example, amount mismatch and date mismatch). The summary must count source records and ledger rows separately to avoid misleading totals.
+
+## Access and privacy
+
+The future endpoint and page must allow only `finance`, `admin`, and `owner` roles. Do not expose student proof images, private proof payloads, phone numbers, or unnecessary personal information. Show source type, opaque source ID, amount, business date, ledger transaction ID, and discrepancy reason only where needed.
+
+## Safety and correctness requirements
+
+- Read-only: no writes, backfills, synchronization, migrations, or automatic repairs triggered by opening the report.
+- Do not use the finance overview's combined totals as the reconciliation input. Read source collections and ledger rows from one consistent snapshot.
+- If source collections and ledger cannot be read consistently, display an unavailable/incomplete state rather than a green result.
+- Keep ETB as the current ledger currency. Do not perform FX conversions.
+- A discrepancy must be reviewed and corrected through a separately authorized workflow with an audit trail; this report must not repair it.
+- Add deterministic unit tests for exact matching, missing rows, duplicate rows, orphans, amount/type/date differences, pending/rejected exams, and aggregate payroll.
+- Add role-access tests for Finance/Admin/Owner allowed and all other roles denied.
+
+## Known implementation risks to address before presenting the report as authoritative
+
+- Tuition, exam, and payroll ledger rows are first written to the JSON snapshot; SQL synchronization is asynchronous or performed later by ledger reads. A report must not mix an unsynchronized SQL ledger with a fresher JSON source snapshot.
+- Exam and payroll source records are mirrored to SQL separately from the finance transaction write. The report should initially use the same JSON snapshot for both sides, or introduce an explicit consistent-read/snapshot mechanism before switching to SQL.
+- The descriptive `reference` column is not a relational foreign key and is not globally unique. Exact-reference duplicate detection is required; do not assume uniqueness.
+- Payroll ledger is aggregate per run, not per employee.
+- The current code does not provide a verified live database connection or test data in this review environment. No live reconciliation result can be claimed.
+
+## Acceptance criteria
+
+1. Finance/Admin/Owner can open a read-only reconciliation view.
+2. All other roles receive HTTP 403.
+3. Each eligible source record appears once in the source side of the report.
+4. Exact-reference duplicates and orphan rows are visible.
+5. Amount, type, and date differences are independently identified.
+6. Totals distinguish expected source amounts, matched ledger amounts, and unresolved differences; do not combine them into a single cash balance.
+7. Opening, filtering, or exporting the report does not mutate financial data.
+8. Automated tests pass before the report is enabled in a deployed environment.

@@ -102,7 +102,7 @@ export function StudyCertificatePage() {
             <p className="mt-0.5">{t('score')}</p>
           </div>
           <div>
-            <p className="font-semibold text-foreground">Ustaz Ahmed Umer</p>
+            <p className="font-semibold text-foreground">Ustaz Abu Anas</p>
             <p className="mt-0.5">Al-Falah Quran Center</p>
           </div>
         </div>

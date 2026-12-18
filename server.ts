@@ -6701,6 +6701,7 @@ async function startServer() {
 
     res.json({
       progress,
+      questions: canReview ? db.studyQuestions : db.studyQuestions.filter((q) => db.studyContentReviews[`q:${q.id}`]?.status === 'approved'),
       contentReviews: db.studyContentReviews,
       reviewNotes: canReview ? db.studyReviewNotes : [],
       examSettings: db.studyExamSettings,
@@ -6810,6 +6811,55 @@ async function startServer() {
     if (db.studyEvents.length > 800) db.studyEvents = db.studyEvents.slice(0, 800);
     saveDb();
     res.json({ event: item });
+  });
+
+  app.post('/api/study/questions', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.reviewStudyContent(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const { chapter, type, question, options, answer, explanation } = req.body as {
+      chapter?: string; type?: 'mcq' | 'flashcard'; question?: string;
+      options?: string[]; answer?: string; explanation?: string;
+    };
+    if (!chapter || !SAFINAT_CHAPTERS.some((item) => item.id === chapter)) {
+      res.status(400).json({ error: 'A valid chapter is required' });
+      return;
+    }
+    if (type !== 'mcq' && type !== 'flashcard') {
+      res.status(400).json({ error: 'Question type must be mcq or flashcard' });
+      return;
+    }
+    if (!question?.trim() || !answer?.trim()) {
+      res.status(400).json({ error: 'Question and answer are required' });
+      return;
+    }
+    const cleanOptions = Array.isArray(options) ? options.map((option) => String(option).trim()).filter(Boolean) : [];
+    if (type === 'mcq' && (cleanOptions.length < 2 || cleanOptions.length > 6 || !cleanOptions.includes(answer.trim()))) {
+      res.status(400).json({ error: 'MCQ requires 2–6 options and the correct answer must match one option' });
+      return;
+    }
+    const db = loadDb();
+    const item: QuizQuestion = {
+      id: makeId('sfq'),
+      chapter,
+      type,
+      question: question.trim(),
+      ...(type === 'mcq' ? { options: cleanOptions } : {}),
+      answer: answer.trim(),
+      ...(explanation?.trim() ? { explanation: explanation.trim() } : {}),
+    };
+    db.studyQuestions.push(item);
+    const review: StudyContentReviewItem = {
+      id: `q:${item.id}`,
+      status: 'pending',
+      edited_data: null,
+      updated_by: req.authUser!.id,
+      updated_at: new Date().toISOString(),
+    };
+    db.studyContentReviews[review.id] = review;
+    saveDb();
+    res.status(201).json({ question: item, review });
   });
 
   app.put('/api/study/reviews/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -7040,7 +7090,8 @@ async function startServer() {
       return;
     }
 
-    const questionMap = new Map(SAFINAT_QUESTIONS.map((q) => [q.id, q]));
+    const approvedQuestions = db.studyQuestions.filter((q) => db.studyContentReviews[`q:${q.id}`]?.status === 'approved');
+    const questionMap = new Map(approvedQuestions.map((q) => [q.id, q]));
     const seenQIds = new Set<string>();
     const uniqueResponses: Array<{ qId: string; selected?: string; correct?: boolean }> = [];
     for (const r of responses) {
@@ -7081,7 +7132,7 @@ async function startServer() {
     // Certificates are restricted to complete, server-verifiable MCQ exams.
     // Self-marked flashcards and mixed question sets are not certificate eligible.
     const completeExam = total === questionMap.size && seenQIds.size === questionMap.size;
-    const certificateQuestionsVerifiable = SAFINAT_QUESTIONS.every((q) => q.type === 'mcq');
+    const certificateQuestionsVerifiable = approvedQuestions.length > 0 && approvedQuestions.every((q) => q.type === 'mcq');
     const qualifiesCert =
       wantFull && completeExam && certificateQuestionsVerifiable && scorePct >= 80;
 

@@ -5419,6 +5419,17 @@ async function startServer() {
       res.status(409).json({ error: 'This student already has a recorded tuition payment for that month' });
       return;
     }
+    // A reference may become duplicated after submission while this proof waits
+    // for review (for example, if Finance records the same transfer manually).
+    const proofReference = proof.reference?.trim().toLowerCase();
+    if (decision === 'approve' && proofReference && (
+      db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === proofReference)
+      || db.studentTuitionProofs.some((item) => item.id !== proof.id && item.reference?.trim().toLowerCase() === proofReference)
+      || db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === proofReference)
+    )) {
+      res.status(409).json({ error: 'This payment reference is already recorded elsewhere; verify it before approving this proof' });
+      return;
+    }
     if (!['approve', 'reject'].includes(String(decision)) || note.length > 400) {
       res.status(400).json({ error: 'Choose approve or reject and keep the note under 400 characters' });
       return;

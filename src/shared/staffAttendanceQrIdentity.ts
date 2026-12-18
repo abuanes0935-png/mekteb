@@ -13,7 +13,7 @@ export function resolveStaffAttendanceQrAccount(
   accounts: readonly AccountRecord[],
   staffUserId: unknown
 ): StaffAttendanceQrAccountIdentity | null {
-  if (typeof staffUserId !== 'string' || !staffUserId.trim() || staffUserId.length > 256) {
+  if (typeof staffUserId !== 'string' || !staffUserId.trim() || staffUserId.trim() !== staffUserId || staffUserId.length > 256) {
     return null;
   }
 

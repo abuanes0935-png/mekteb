@@ -19,6 +19,18 @@ function canManageStaffAttendance(roles: readonly Role[]): boolean {
   return roles.some((role) => perms.manageStaffAttendance(role));
 }
 
+async function lockTargetAndActorAccounts(
+  client: PoolClient,
+  targetUserId: string,
+  actorUserId: string
+): Promise<Map<string, Awaited<ReturnType<typeof lockSqlAppAccount>>>> {
+  const accounts = new Map<string, Awaited<ReturnType<typeof lockSqlAppAccount>>>();
+  for (const userId of [...new Set([targetUserId, actorUserId])].sort()) {
+    accounts.set(userId, await lockSqlAppAccount(client, userId));
+  }
+  return accounts;
+}
+
 /**
  * Issue or rotate a staff QR credential. The caller must provide a transaction
  * client. Target account is locked first, then issuer; credential upsert follows
@@ -31,12 +43,13 @@ export async function issueSqlStaffAttendanceQrCredential(
   const staffUserId = requireId(input?.staffUserId, 'Staff user ID');
   const issuedBy = requireId(input?.issuedBy, 'Issuer ID');
 
-  const target = await lockSqlAppAccount(client, staffUserId);
+  const accounts = await lockTargetAndActorAccounts(client, staffUserId, issuedBy);
+  const target = accounts.get(staffUserId);
   if (!target || !target.is_active || !target.roles.some((role) => role !== 'student')) {
     throw new Error('Target account is not eligible for staff attendance QR.');
   }
 
-  const issuer = await lockSqlAppAccount(client, issuedBy);
+  const issuer = accounts.get(issuedBy);
   if (!issuer || !issuer.is_active || !canManageStaffAttendance(issuer.roles)) {
     throw new Error('Issuer is not authorized to manage staff attendance QR.');
   }
@@ -58,10 +71,11 @@ export async function revokeSqlStaffAttendanceQrCredential(
   const staffUserId = requireId(input?.staffUserId, 'Staff user ID');
   const revokedBy = requireId(input?.revokedBy, 'Revoker ID');
 
-  const target = await lockSqlAppAccount(client, staffUserId);
+  const accounts = await lockTargetAndActorAccounts(client, staffUserId, revokedBy);
+  const target = accounts.get(staffUserId);
   if (!target) return false;
 
-  const issuer = await lockSqlAppAccount(client, revokedBy);
+  const issuer = accounts.get(revokedBy);
   if (!issuer || !issuer.is_active || !canManageStaffAttendance(issuer.roles)) {
     throw new Error('Revoker is not authorized to manage staff attendance QR.');
   }

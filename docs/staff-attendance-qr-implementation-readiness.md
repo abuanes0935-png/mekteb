@@ -47,20 +47,20 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 
 1. Complete the account/session mutation inventory, including login, portal-link login, logout, password changes, session revocation, and startup normalization.
 2. Run a read-only preflight against a safe copy of the real account snapshot. Report duplicate/malformed IDs, normalized-email collisions, unsupported roles, missing hashes, and dangling references. Never silently merge or repair accounts.
-3. Implement SQL account/session repositories and migration with stable IDs, hashed session tokens, and transactional role/active-state changes.
-4. Rehearse backfill and reconciliation using a disposable database and a safe snapshot; verify rollback without resurrecting revoked accounts or sessions.
-5. Cut account writes and session resolution over together. Do not dual-write independent stores and assume atomicity.
-6. Apply the QR migration only after staging backup/restore rehearsal and operational approval.
-7. Add owner/admin-only credential issue/reissue/revoke endpoints. Verify active staff eligibility under a row lock in the same transaction.
-8. Add scan/check-in/out endpoints. Resolve the credential, re-check account eligibility, and write attendance in one SQL transaction. Enforce uniqueness, replay protection, Addis Ababa date boundary, rate limits, and generic invalid-token errors.
-9. Test concurrent deactivation versus scan, role removal versus issuance, reissue/revoke versus scan, duplicate scans, and transaction rollback against disposable PostgreSQL.
-10. Connect the employee QR administration and scan UI only after these checks pass.
+3. SQL account/session repositories, account eligibility services, QR credential services, QR check-in/out flow, and an HTTP router have been implemented and have unit/HTTP-router tests. The router is not yet mounted in `server.ts`; the existing account/login routes remain JSON-backed.
+4. Rehearse backfill and reconciliation using a disposable database and a safe account snapshot. Preserve stable IDs and prove rollback without resurrecting revoked accounts or sessions.
+5. Cut account writes, session resolution, portal-link flows, and session revocation over together. Do not dual-write independent stores and assume atomicity.
+6. Apply migrations `0008` and `0009` only after staging backup/restore rehearsal, orphan reconciliation, and operational approval.
+7. Mount the existing QR router only after SQL account/session cutover and production feature-gate configuration are verified. Keep QR disabled until then.
+8. Connect the employee QR administration and scan UI only after the route, permissions, rate limits, and transaction services pass end-to-end tests.
+9. Add shared/distributed rate limiting for multi-instance deployments; the current router limiter is process-local.
+10. Test concurrent deactivation versus scan, role removal versus issuance, reissue/revoke versus scan, duplicate scans, and rollback against disposable PostgreSQL.
 
 ## Explicit non-goals at this stage
 
 - No production migration has been run.
 - No production database or account data has been changed.
-- No QR issuance/revocation API endpoint or scan endpoint is implemented.
+- The QR HTTP router and SQL services exist in the review branch, but the router is not mounted in `server.ts` and remains feature-gated; no production QR endpoint is enabled.
 - No deployment or live-site verification is claimed.
 
 
@@ -75,12 +75,10 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 
 
 
-## SQL account/session foundation (draft, CI-only)
+## QR router integration boundary
 
-- Added draft migration `drizzle/0008_account_sessions.sql` and disposable smoke checks in `docs/account-session-migration-smoke-tests.sql`.
-- The schema separates accounts, assigned roles, and hashed-token sessions. It enforces normalized email uniqueness, canonical role values, at least one role per committed account, session role membership, scrypt-only password/PIN hashes, and session expiry.
-- Added `src/db/accountSession.ts` transaction-scoped primitives and unit tests for account creation, access/role updates, password rotation, session issue/resolution, and revocation.
-- Session creation locks the active account row and requires the requested role to exist. Removing a role removes sessions bound to that role; deactivation and password rotation revoke all sessions.
-- CI has been extended to apply migration 0008 and run its smoke tests on disposable PostgreSQL, and to run the account/session repository unit tests.
-- The existing login, Firebase, portal-link, logout, password-reset, user CRUD, and startup account paths still use JSON. No route has been switched to SQL. This is not yet a functioning production account service.
+- `server/staffAttendanceQrRouter.ts` implements `POST /issue`, `POST /revoke`, `POST /check-in`, and `POST /check-out`, with owner/admin checks for management, generic invalid-token responses, Addis Ababa date derivation, and a process-local scan attempt limiter.
+- `server/staffAttendanceQrRouter.test.ts` exercises the HTTP router, including the disabled feature gate, authorization, token hashing, date handling, and rate limiting.
+- Source inspection of `server.ts` found no import or mount of this router. The routes are therefore not exposed by the main server at this stage.
+- The QR router's dependencies are designed to call the SQL transaction services. Do not mount or enable it until the JSON account/session cutover, database configuration, distributed rate limiter, and end-to-end route tests are ready.
 

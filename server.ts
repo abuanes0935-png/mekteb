@@ -6362,9 +6362,10 @@ async function startServer() {
   app.get('/api/reports', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
-    const allAccess = perms.viewAllAutoReports(role) || perms.viewBonusPenaltyReports(role);
+    const allAccess = perms.viewAllAutoReports(role);
+    const allAdjustmentsAccess = perms.viewBonusPenaltyReports(role);
     const ownAccess = perms.viewOwnGroupAutoReports(role);
-    if (!allAccess && !ownAccess) {
+    if (!allAccess && !allAdjustmentsAccess && !ownAccess) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -6426,7 +6427,7 @@ async function startServer() {
     const adjMap = new Map<string, { user_id: string; bonuses: number; penalties: number; waived: number }>();
     for (const adj of db.payrollAdjustments) {
       if (!inRange(adj.created_at)) continue;
-      if (!allAccess && adj.user_id !== user.id) continue;
+      if (!allAdjustmentsAccess && adj.user_id !== user.id) continue;
       const entry = adjMap.get(adj.user_id) ?? { user_id: adj.user_id, bonuses: 0, penalties: 0, waived: 0 };
       if (adj.type === 'bonus') entry.bonuses += adj.amount;
       else if (adj.waived) entry.waived += adj.amount;
@@ -6435,7 +6436,7 @@ async function startServer() {
     }
 
     const scopedAdjustments = db.payrollAdjustments.filter(
-      (adj) => inRange(adj.created_at) && (allAccess || adj.user_id === user.id)
+      (adj) => inRange(adj.created_at) && (allAdjustmentsAccess || adj.user_id === user.id)
     );
 
     res.json({

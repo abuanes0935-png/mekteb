@@ -5409,7 +5409,7 @@ async function startServer() {
     const from = typeof req.query.from === 'string' ? req.query.from : '';
     const to = typeof req.query.to === 'string' ? req.query.to : '';
     const studentId = typeof req.query.student_id === 'string' ? req.query.student_id : '';
-    const validDate = (value: string) => /^\\d{4}-\\d{2}-\\d{2}$/.test(value)
+    const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
       && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
       && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
     if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) {

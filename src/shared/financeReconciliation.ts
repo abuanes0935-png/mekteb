@@ -29,6 +29,8 @@ export interface FinanceReconciliationRow {
 }
 
 export interface FinanceReconciliationResult {
+  snapshot_scope: 'json_snapshot' | 'postgresql_snapshot';
+  source_availability: { tuition: boolean; exam: boolean; payroll: boolean; ledger: boolean };
   currency: 'ETB';
   timezone: 'Africa/Addis_Ababa';
   generated_at: string;
@@ -72,6 +74,8 @@ export function buildFinanceReconciliation(input: {
   payrollRuns: PayrollRun[];
   transactions: FinanceTransaction[];
   generatedAt?: string;
+  snapshotScope?: 'json_snapshot' | 'postgresql_snapshot';
+  sourceAvailability?: { tuition: boolean; exam: boolean; payroll: boolean; ledger: boolean };
 }): FinanceReconciliationResult {
   const expected: ExpectedSource[] = [];
   let zeroValuePayrollExcluded = 0;
@@ -202,6 +206,8 @@ export function buildFinanceReconciliation(input: {
 
   const matched = rows.filter((row) => row.flags.length === 1 && row.flags[0] === 'matched').length;
   return {
+    snapshot_scope: input.snapshotScope ?? 'json_snapshot',
+    source_availability: input.sourceAvailability ?? { tuition: true, exam: true, payroll: true, ledger: true },
     currency: 'ETB',
     timezone: 'Africa/Addis_Ababa',
     generated_at: input.generatedAt ?? new Date().toISOString(),

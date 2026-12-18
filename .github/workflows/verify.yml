@@ -30,6 +30,8 @@ jobs:
         run: npm run test:finance-transaction-posting
       - name: Transaction-scoped receipt sequence tests
         run: npm run test:finance-receipt-sequence
+      - name: Transaction-scoped tuition proof review tests
+        run: npm run test:tuition-proof-review
       - name: Security audit diagnostics
         run: |
           npm audit --json > npm-audit.json || true

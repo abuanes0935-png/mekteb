@@ -108,7 +108,7 @@ export function ReportsPage() {
     // Quote every cell and neutralize formula-leading user-controlled values.
     const csvCell = (value: string | number) => {
       const raw = String(value);
-      const safe = /^\s*[=+\\-@]/.test(raw) ? "'" + raw : raw;
+      const safe = /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
       return '"' + safe.replace(/"/g, '""') + '"';
     };
     const lines = [

@@ -2495,12 +2495,17 @@ async function startServer() {
     if (token) {
       const db = loadDb();
       delete db.sessions[token];
-      if (!hasActiveLiveManagerSession(db)) {
+      const shouldStopBroadcast = !hasActiveLiveManagerSession(db);
+      if (shouldStopBroadcast) {
         db.liveStream.is_live = false;
         db.liveStream.updated_at = new Date().toISOString();
+      }
+      // Commit the session/live-state change before stopping the external stream.
+      // If persistence fails, keep the broadcast running with the durable state.
+      saveDb();
+      if (shouldStopBroadcast) {
         stopNativeBroadcast();
       }
-      saveDb();
     }
     res.json({ ok: true });
   });

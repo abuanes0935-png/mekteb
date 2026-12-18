@@ -5198,6 +5198,7 @@ async function startServer() {
       return;
     }
     if (reference && (db.studentTuitionPayments.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionProofs.some((item) => item.reference?.toLowerCase() === reference.toLowerCase())
       || db.financeTransactions.some((item) => item.reference?.toLowerCase() === reference.toLowerCase()))) {
       res.status(409).json({ error: 'This payment reference already exists' });
       return;

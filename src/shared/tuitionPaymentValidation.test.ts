@@ -65,3 +65,24 @@ test('requires a bounded non-empty allocation list and valid charge IDs', () => 
   });
   assert.equal(whitespace.ok, false);
 });
+
+test('rejects malformed top-level payloads without throwing', () => {
+  for (const payload of [null, undefined, [], 'not-an-object', 42]) {
+    const result = validateTuitionPaymentAllocations(payload);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.code, 'invalid_request');
+  }
+});
+
+test('rejects wrong runtime field types and malformed allocation entries', () => {
+  for (const payload of [
+    { amount: 10, allocations: [{ chargeId: 'charge-a', amount: '10' }] },
+    { amount: '10', allocations: null },
+    { amount: '10', allocations: [null] },
+    { amount: '10', allocations: ['not-an-object'] },
+    { amount: '10', allocations: [{ chargeId: 'charge-a', amount: 10 }] },
+  ]) {
+    const result = validateTuitionPaymentAllocations(payload);
+    assert.equal(result.ok, false);
+  }
+});

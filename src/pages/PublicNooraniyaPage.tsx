@@ -606,7 +606,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
 
   const getSpokenTextForItem = useCallback((item: NooraniyaItem, modeOverride?: 'direct' | 'spelling') => {
     const mode = modeOverride ?? playbackRef.current.readingMode;
-    return mode === 'spelling' && item.spellingArabic ? item.spellingArabic : item.ttsArabic;
+    return (mode === 'spelling' && item.spellingArabic ? item.spellingArabic : item.ttsArabic) ?? '';
   }, []);
 
   // Unlock Web Audio silently on first pointer touch so audio starts immediately without gesture stalls

@@ -414,11 +414,10 @@ service cloud.firestore {
       allow get: if isValidId(attemptId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
 
-      allow create: if isVerifiedUser()
-        && isValidId(attemptId)
-        && isValidStudyAttempt(incoming())
-        && incoming().userId == request.auth.uid
-        && incoming().createdAt == request.time;
+      // Exam scores and certificate issuance are authoritative only in the
+      // authenticated application server. A browser client must never create
+      // its own score/certificate record in Firestore.
+      allow create: if false;
 
       allow update: if false;
       allow delete: if isValidId(attemptId) && isAdmin();

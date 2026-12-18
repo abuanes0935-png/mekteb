@@ -14,7 +14,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test:finance-reconciliation": "tsx --test src/shared/financeReconciliation.test.ts",
-    "test:tuition-validation": "tsx --test src/shared/tuitionPaymentValidation.test.ts"
+    "test:tuition-validation": "tsx --test src/shared/tuitionPaymentValidation.test.ts",
+    "test:finance-transaction-posting": "tsx --test src/db/financeTransactionPosting.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

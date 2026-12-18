@@ -146,3 +146,9 @@ The shared helper `src/shared/tuitionPaymentValidation.ts` validates the request
 - requires the allocation sum to equal the payment amount exactly.
 
 Automated unit tests cover these rules and are included in CI. This helper does not read the database and cannot establish charge ownership, current outstanding balance, installment eligibility, proof state, or receipt scope. Those checks must still run under row locks in the same PostgreSQL transaction. The helper is not connected to any live route and does not enable normalized tuition payments.
+
+## Database-enforced student ownership (added 2026-12-18)
+
+Migration `0006_tuition_student_ownership_constraints.sql` adds composite foreign keys so a payment allocation cannot link a payment from one student to a charge belonging to another student. The same ownership rule is enforced for a proof's approved payment and for a charge adjustment. Allocation rows carry the student ID, backfilled from their payment before the constraints are installed; the migration aborts if existing allocation references are missing or inconsistent.
+
+The Drizzle schema mirrors these composite relationships. This protects relational ownership even if an application code path omits a student-match check. It does not replace transaction-level checks for outstanding balances, allocation totals, charge status, idempotency, or receipt sequencing. The migration is not applied to any database and must be included in the reviewed staging migration sequence before normalized tuition tables are used.

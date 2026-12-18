@@ -537,7 +537,10 @@ service cloud.firestore {
         && isValidId(messageId)
         && isValidStaffMessage(incoming())
         && incoming().ownerUid == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (!('isRead' in incoming()) || incoming().isRead == false)
+        && (!('replyBody' in incoming()) || incoming().replyBody == null)
+        && (!('repliedAt' in incoming()) || incoming().repliedAt == null);
 
       allow update: if isVerifiedUser()
         && isValidId(messageId)
@@ -550,8 +553,10 @@ service cloud.firestore {
         && incoming().subject == existing().subject
         && incoming().body == existing().body
         && incoming().createdAt == existing().createdAt
-        && (isAdmin() || existing().ownerUid == request.auth.uid)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'replyBody', 'repliedAt']);
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'replyBody', 'repliedAt']))
+          || (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+        );
       allow delete: if isValidId(messageId) && (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
     }
   }

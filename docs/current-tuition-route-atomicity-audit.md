@@ -170,3 +170,17 @@ The migration and disposable PostgreSQL test schema have now been aligned with t
 - Disposable test inserts now supply the allocation student ID.
 
 This is a source-level consistency correction only. The migration remains unapplied; the disposable SQL checks and smoke script have not been executed against PostgreSQL in this environment. A real disposable-database migration run and schema-diff check remain required before any production approval.
+
+
+## Disposable PostgreSQL migration smoke job (2026-12-18)
+
+The CI workflow now has a separate `postgres-migration-smoke` job using a fresh PostgreSQL 16 service container. It applies only `drizzle/0004_normalized_tuition_payments.sql` to that disposable database, then runs `docs/tuition-payment-migration-smoke-tests.sql` with `ON_ERROR_STOP`.
+
+The smoke script now also attempts deliberately mismatched student relationships for:
+- a payment allocated to another student's charge;
+- an approved proof linked to another student's payment;
+- an adjustment attached to another student's charge.
+
+Each operation must fail with a foreign-key violation. The script wraps all fixtures in a transaction and rolls back at the end. This job is isolated from any production database and uses a test-only password.
+
+The workflow change has been committed, but its run result is not yet visible at the time of this note. Do not treat the PostgreSQL migration smoke test as passed until the CI job reports success.

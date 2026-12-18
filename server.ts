@@ -4457,15 +4457,20 @@ async function startServer() {
     const db = loadDb();
     const role = req.activeRole!;
     const user = req.authUser!;
+    const canReviewAll = role === 'admin' || role === 'owner';
     const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
     const eligibleStudents = db.students.filter(
-      (s) => s.status === 'approved' && (role === 'admin' || (s.group_id && ownGroupIds.has(s.group_id)))
+      (student) => student.status === 'approved'
+        && (canReviewAll || (role === 'supervisor' && !!student.group_id && ownGroupIds.has(student.group_id)))
     );
-    const list =
-      role === 'admin'
-        ? db.leaveRequests
-        : db.leaveRequests.filter((r) => r.requested_by === user.id);
-    res.json({ leaveRequests: list, students: db.students, eligibleStudents });
+    const eligibleStudentIds = new Set(eligibleStudents.map((student) => student.id));
+    const leaveRequests = canReviewAll
+      ? db.leaveRequests
+      : role === 'supervisor'
+        ? db.leaveRequests.filter((request) => eligibleStudentIds.has(request.student_id)
+          && request.requested_by === user.id)
+        : db.leaveRequests.filter((request) => request.requested_by === user.id);
+    res.json({ leaveRequests, students: eligibleStudents, eligibleStudents });
   });
 
   app.post('/api/leave-requests', requireAuth, (req: AuthedRequest, res) => {
@@ -4480,18 +4485,27 @@ async function startServer() {
       to_date?: string;
       reason?: string;
     };
-    if (!student_id || !from_date || !to_date || !reason?.trim()) {
-      res.status(400).json({ error: 'All fields are required' });
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const ownGroupIds = new Set(db.groups.filter((group) => group.supervisor_id === user.id).map((group) => group.id));
+    const student = student_id ? db.students.find((item) => item.id === student_id) : undefined;
+    const validDate = (value?: string) => !!value && /^\\d{4}-\\d{2}-\\d{2}$/.test(value)
+      && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
+      && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+    if (!student || student.status !== 'approved'
+      || (role === 'supervisor' && (!student.group_id || !ownGroupIds.has(student.group_id)))) {
+      res.status(403).json({ error: 'You can only request leave for an approved student in your assigned group' });
       return;
     }
-    if (to_date < from_date) {
-      res.status(400).json({ error: 'BAD_RANGE' });
+    if (!validDate(from_date) || !validDate(to_date) || to_date! < from_date!
+      || !reason?.trim() || reason.trim().length > 500) {
+      res.status(400).json({ error: 'Enter valid dates and a reason under 500 characters' });
       return;
     }
     const item = {
       id: makeId('lreq'),
-      student_id,
-      requested_by: req.authUser!.id,
+      student_id: student.id,
+      requested_by: user.id,
       from_date,
       to_date,
       reason: reason.trim(),
@@ -4499,11 +4513,10 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.leaveRequests.unshift(item);
-    const st = db.students.find((s) => s.id === student_id);
     pushNotification(db, {
       target_role: 'admin',
-      title_en: `Student leave requested for ${st?.full_name ?? 'student'}`,
-      title_am: `ለ${st?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ቀርቧል`,
+      title_en: `Student leave requested for ${student.full_name}`,
+      title_am: `ለ${student.full_name} የፈቃድ ጥያቄ ቀርቧል`,
       link: '/leave',
     });
     saveDb();
@@ -4516,9 +4529,13 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const item = db.leaveRequests.find((r) => r.id === req.params.id);
+    const item = db.leaveRequests.find((request) => request.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Leave request not found' });
+      return;
+    }
+    if (item.status !== 'pending') {
+      res.status(409).json({ error: 'This leave request has already been decided' });
       return;
     }
     const { status } = req.body as { status?: 'approved' | 'rejected' };
@@ -4529,11 +4546,11 @@ async function startServer() {
     item.status = status;
     item.decided_by = req.authUser!.id;
     item.decided_at = new Date().toISOString();
-    const st = db.students.find((s) => s.id === item.student_id);
+    const student = db.students.find((entry) => entry.id === item.student_id);
     pushNotification(db, {
       user_id: item.requested_by,
-      title_en: `Leave request for ${st?.full_name ?? 'student'} was ${status}`,
-      title_am: `የ${st?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ${status === 'approved' ? 'ጸድቋል' : 'ውድቅ ተደርጓል'}`,
+      title_en: `Leave request for ${student?.full_name ?? 'student'} was ${status}`,
+      title_am: `የ${student?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ${status === 'approved' ? 'ጸድቋል' : 'ውድቅ ተደርጓል'}`,
       link: '/leave',
     });
     saveDb();

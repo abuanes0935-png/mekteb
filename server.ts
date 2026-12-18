@@ -5224,6 +5224,13 @@ async function startServer() {
       });
       const from = typeof req.query.from === 'string' ? req.query.from : '';
       const to = typeof req.query.to === 'string' ? req.query.to : '';
+      const validDate = (value: string) => /^\\d{4}-\\d{2}-\\d{2}$/.test(value)
+        && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
+        && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+      if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) {
+        res.status(400).json({ error: 'የሪፖርቱ የመጀመሪያና የመጨረሻ ቀን ትክክለኛ መሆን እና በቅደም ተከተል መሆን አለባቸው።' });
+        return;
+      }
       const type = req.query.type === 'income' || req.query.type === 'expense' ? req.query.type : '';
       const rows = (await readSqlFinanceTransactions())
         .filter((item) => (!from || item.occurred_at.slice(0, 10) >= from)

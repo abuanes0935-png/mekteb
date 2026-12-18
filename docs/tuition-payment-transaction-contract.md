@@ -1,0 +1,99 @@
+# Tuition payment transaction contract
+
+## Purpose and status
+
+This document defines the application-service contract required before tuition payment routes are moved from the JSON snapshot to PostgreSQL. It is a design specification only: it does not change routes, write data, apply migrations, or enable payment processing.
+
+## Required transaction boundary
+
+Every accepted tuition payment must be committed as one database transaction containing:
+
+1. the idempotency-key claim;
+2. a row-locked check that the student/month charge is still payable under the approved installment policy;
+3. a row-locked receipt sequence increment in the confirmed receipt scope;
+4. the tuition payment row;
+5. one or more payment-to-charge allocations whose sum equals the payment amount;
+6. the matching income ledger row with a stable external ID;
+7. the proof status/link update when the payment originated from an approved proof;
+8. an audit event recording actor, action, timestamp, and relevant record IDs.
+
+Any failure must roll back every item. No route may report success before COMMIT succeeds.
+
+## Idempotency
+
+- Require a client-generated idempotency key for every payment-creation request and proof-approval command.
+- Scope the key by operation and authenticated account/tenant; store a canonical request hash.
+- Same key + same request hash returns the original committed result.
+- Same key + different request hash returns a conflict; it must never create a second payment.
+- A failed transaction must not leave a completed idempotency record. Retry behavior must be deterministic.
+- Keep database uniqueness as the final concurrency guard; in-memory maps or process locks are not sufficient.
+
+## Duplicate and allocation protection
+
+- Lock the relevant tuition charge rows before validating available balance.
+- Enforce positive amounts and currency consistency in the database.
+- Verify allocation totals equal the payment amount before commit.
+- Prevent allocations from exceeding the outstanding charge balance while holding the necessary row locks.
+- Do not assume one payment per student/month until Finance confirms whether installments and split payments are allowed.
+- If one proof can cover multiple months, represent each month through a separate allocation; do not infer the split.
+
+## Receipt numbering
+
+- Use the database sequence table inside the same transaction as payment creation.
+- Confirm whether sequence scope is academy-wide, fiscal-year, or branch/year before implementation.
+- Preserve the approved receipt format and historical receipt values. Never calculate a new receipt number by scanning JSON or the payment table.
+- A rolled-back transaction must not leave a committed payment or ledger row. Sequence gaps are acceptable only if Finance explicitly approves that policy.
+
+## Proof approval
+
+- Lock the proof row and verify it is still pending.
+- Verify the proof has not already been linked to a payment.
+- Create payment, allocations, receipt, ledger entry, proof link/status, and audit event in the same transaction.
+- Rejection changes proof review state and audit history only; it creates no payment, receipt, allocation, or income ledger row.
+- Store proof bytes in private object storage, not in the general application JSON or public web paths. Database records should retain an opaque object key and integrity metadata.
+
+## Ledger and audit invariants
+
+- Each committed tuition payment has exactly one matching tuition income ledger entry, identified by a stable unique external ID such as `TUITION:<payment-id>`.
+- A retry must not duplicate the ledger entry.
+- Posted financial records must not be silently overwritten. Corrections use an approved reversal/adjustment workflow that preserves the original record.
+- Store monetary values as exact decimal/numeric values; do not use floating-point arithmetic for currency.
+- Keep ETB as the current supported currency. Do not accept foreign-currency settlement until charge, payment, allocation, ledger, exchange-rate source, and reporting behavior are designed and tested end-to-end.
+
+## API behavior
+
+- Validate authentication, role permission, request schema, student eligibility, charge state, date, payment method, and amount before attempting the transaction.
+- Return a stable payment ID, receipt number, and committed status only after successful commit.
+- Return a conflict for stale proof state, duplicate payment conditions, reused idempotency keys with different payloads, or insufficient remaining charge balance.
+- Return a retryable server error for transient database failures; never fall back to JSON writes after a database transaction fails.
+- Do not expose proof object keys or private evidence URLs to unauthorized users.
+- Record actor identity from the authenticated session, not from a client-supplied actor field.
+
+## Required tests before route cutover
+
+Run against a disposable PostgreSQL database with at least two independent connections:
+
+1. identical simultaneous requests with the same idempotency key create one payment and return the same result;
+2. simultaneous requests with different keys against the same charge cannot over-allocate;
+3. simultaneous receipt creation produces unique receipt numbers within the confirmed scope;
+4. two Finance reviewers approving the same proof produce one payment only;
+5. rejection creates no payment or ledger row;
+6. forced failure after each write step rolls back all transaction rows;
+7. same idempotency key with a changed payload returns conflict;
+8. duplicate external ledger ID with identical content is idempotent; mismatched content is rejected;
+9. allocations exactly equal payment amount and cannot exceed charge balance;
+10. audit records identify the authenticated actor and committed action.
+
+Also test backup restore, legacy-data reconciliation, and a controlled rollback rehearsal before production cutover.
+
+## Explicit blockers
+
+Do not connect these services to live routes until all are complete:
+
+- Finance confirms receipt-number scope and format;
+- Finance confirms installment, split-payment, and multi-month proof rules;
+- canonical student IDs are mapped and verified;
+- private proof storage, access, and retention are implemented;
+- disposable PostgreSQL migration, smoke tests, and multi-connection tests pass;
+- backup/restore and JSON-to-SQL reconciliation are signed off;
+- Finance and technical owners approve the cutover and rollback plan.

@@ -84,9 +84,9 @@ test('check-out requires an open check-in and updates it only once', async () =>
     tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedOutAt: checkOutAt,
   });
   assert.equal(result.status, 'recorded');
-  assert.match(calls[1].sql, /check_out_at IS NULL/);
+  assert.match(calls[2].sql, /check_out_at IS NULL/);
   assert.match(calls[1].sql, /check_in_at <= \$3/);
-  assert.deepEqual(calls[1].values, ['staff-1', '2026-12-18', checkOutAt]);
+  assert.deepEqual(calls[2].values, ['staff-1', '2026-12-18', checkOutAt]);
 });
 
 test('check-out without check-in or after a previous check-out is rejected', async () => {
@@ -116,4 +116,13 @@ test('validates IDs, local date format, and timestamps before SQL', async () => 
     tokenHash: 'a'.repeat(64), attendanceDate: '2026-12-18', checkedOutAt: new Date('invalid'),
   }), /valid Date/);
   assert.equal(calls.length, 0);
+});
+
+test('rejects an unknown or revoked QR credential before account lookup', async () => {
+  const { client, calls } = fakeClient(() => ({ rows: [] }));
+  const result = await recordStaffAttendanceQrCheckIn(client, {
+    tokenHash: 'b'.repeat(64), attendanceDate: '2026-12-18', checkedAt: checkInAt,
+  });
+  assert.deepEqual(result, { status: 'invalid_credential' });
+  assert.equal(calls.length, 1);
 });

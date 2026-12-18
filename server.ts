@@ -5679,7 +5679,7 @@ async function startServer() {
       console.error('[cloudsql:finance:overview-read]', err);
     }
 
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = getTrustedEthiopiaTimeInfo().date.slice(0, 7);
     const salariesList = sqlLedger?.salaries.length ? sqlLedger.salaries : db.salaries;
     const runsList = sqlLedger?.runs.length ? sqlLedger.runs : db.payrollRuns;
     const examPaymentsList = sqlLedger?.examPayments.length

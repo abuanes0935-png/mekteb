@@ -90,7 +90,7 @@ export async function findSqlAppSession(
         AND a.is_active = TRUE
         AND a.deleted_at IS NULL
         AND (a.sessions_revoked_before IS NULL OR s.issued_at >= a.sessions_revoked_before)
-      FOR UPDATE OF s, a`,
+      FOR SHARE OF s, a`,
     [tokenIdHash]
   );
   const row = result.rows[0];

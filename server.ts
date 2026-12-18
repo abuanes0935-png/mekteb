@@ -2048,8 +2048,8 @@ async function startServer() {
   // Auth & setup endpoints
   app.get('/api/auth/setup-status', (_req, res) => {
     const db = loadDb();
-    const hasAdmin = db.accounts.some((a) => a.roles.includes('admin'));
-    res.json({ hasAdmin });
+    const hasAdmin = db.accounts.some((a) => a.is_active && a.roles.includes('admin'));
+    res.json({ hasAdmin, setupKeyRequired: process.env.NODE_ENV === 'production' });
   });
 
   app.get('/api/live-stream', requireAuth, (req: AuthedRequest, res) => {
@@ -2080,11 +2080,13 @@ async function startServer() {
 
   app.post('/api/auth/setup', (req, res) => {
     const db = loadDb();
-    if (db.accounts.some((a) => a.roles.includes('admin'))) {
+    if (db.accounts.some((a) => a.is_active && a.roles.includes('admin'))) {
       res.status(400).json({ error: 'Setup is already complete' });
       return;
     }
-    const { fullName, email, password } = req.body as { fullName?: string; email?: string; password?: string };
+    const { fullName, email, password, setupKey } = req.body as {
+      fullName?: string; email?: string; password?: string; setupKey?: string;
+    };
     if (!fullName?.trim() || !email?.trim() || !password || password.length < 8) {
       res.status(400).json({ error: 'Valid name, email, and password (8+ chars) required' });
       return;
@@ -2093,17 +2095,47 @@ async function startServer() {
       res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
       return;
     }
-    const admin: AccountRecord = {
+    if (process.env.NODE_ENV === 'production') {
+      const expected = (process.env.INITIAL_ADMIN_SETUP_KEY ?? '').trim();
+      const supplied = (setupKey ?? '').trim();
+      if (!expected) {
+        res.status(503).json({ error: 'INITIAL_ADMIN_SETUP_KEY is not configured' });
+        return;
+      }
+      const expectedHash = crypto.createHash('sha256').update(expected).digest();
+      const suppliedHash = crypto.createHash('sha256').update(supplied).digest();
+      if (!supplied || !crypto.timingSafeEqual(expectedHash, suppliedHash)) {
+        res.status(403).json({ error: 'Invalid initial setup key' });
+        return;
+      }
+    }
+    const existingSeedAdmin = db.accounts.find((a) =>
+      isExclusiveAdminEmail(a.email) && a.id === 'u-admin' &&
+      a.password === 'Demo1234!' && !a.is_active
+    );
+    const existingExclusiveAdmin = db.accounts.find((a) =>
+      isExclusiveAdminEmail(a.email) && a.roles.some((r) => isAdminOrOwnerRole(r))
+    );
+    if (existingExclusiveAdmin && existingExclusiveAdmin !== existingSeedAdmin) {
+      res.status(400).json({ error: 'Setup is already complete' });
+      return;
+    }
+    const admin: AccountRecord = existingSeedAdmin ?? {
       id: makeId('u'),
       email: EXCLUSIVE_ADMIN_EMAIL,
-      password: hashPassword(password),
-      full_name: fullName.trim(),
+      password: '',
+      full_name: '',
       phone: '',
       is_active: true,
       roles: ['owner', 'admin'],
       created_at: new Date().toISOString(),
     };
-    db.accounts.push(admin);
+    admin.email = EXCLUSIVE_ADMIN_EMAIL;
+    admin.password = hashPassword(password);
+    admin.full_name = fullName.trim();
+    admin.is_active = true;
+    admin.roles = ['owner', 'admin'];
+    if (!db.accounts.includes(admin)) db.accounts.push(admin);
     saveDb();
     res.json({ ok: true, user: sanitizeAccount(admin) });
   });

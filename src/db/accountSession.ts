@@ -94,10 +94,13 @@ export async function updateSqlAccountAccess(
       'sessions_revoked_before = CASE WHEN $2 THEN sessions_revoked_before ELSE $3 END WHERE id = $1',
     [accountId, input.isActive, input.now]
   );
-  await client.query('DELETE FROM app_account_roles WHERE account_id = $1', [accountId]);
+  await client.query(
+    'DELETE FROM app_account_roles WHERE account_id = $1 AND role <> ALL($2::text[])',
+    [accountId, roles]
+  );
   for (const role of roles) {
     await client.query(
-      'INSERT INTO app_account_roles (account_id, role) VALUES ($1,$2)',
+      'INSERT INTO app_account_roles (account_id, role) VALUES ($1,$2) ON CONFLICT DO NOTHING',
       [accountId, role]
     );
   }
@@ -119,11 +122,14 @@ export async function issueSqlAccountSession(
   if (!(ROLES as string[]).includes(input.activeRole)) throw new Error('Invalid session role');
   if (!(input.expiresAt > input.createdAt)) throw new Error('Invalid session expiry');
   const result = await client.query(
-    `INSERT INTO app_sessions (token_hash,user_id,active_role,created_at,expires_at)
-     SELECT $1,a.id,$3,$4,$5
-     FROM app_accounts a
-     JOIN app_account_roles r ON r.account_id = a.id AND r.role = $3
-     WHERE a.id = $2 AND a.is_active = TRUE
+    `WITH eligible_account AS (
+       SELECT a.id FROM app_accounts a
+       JOIN app_account_roles r ON r.account_id = a.id AND r.role = $3
+       WHERE a.id = $2 AND a.is_active = TRUE
+       FOR UPDATE OF a
+     )
+     INSERT INTO app_sessions (token_hash,user_id,active_role,created_at,expires_at)
+     SELECT $1,id,$3,$4,$5 FROM eligible_account
      RETURNING token_hash`,
     [input.tokenHash, userId, input.activeRole, input.createdAt, input.expiresAt]
   );

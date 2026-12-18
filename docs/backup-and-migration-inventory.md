@@ -1,0 +1,99 @@
+# Data backup and migration inventory
+
+## Scope and safety status
+
+This document records a repository-level review of data storage. It does not inspect or change the live hosting environment, production databases, or user records. No backup has been taken, no migration has been run, and no production setting has been changed.
+
+## Current storage inventory
+
+### JSON application store
+
+The server-side `DatabaseState` in `server/store.ts` contains operational records including:
+
+- Accounts and sessions
+- Courses, groups, students, staff-related records, leave requests, student cases and case notes
+- Submissions, activity logs, notifications and AI follow-up records
+- Salaries, finance transactions, tuition payments and proof images, payroll adjustments, payroll settings and payroll runs
+- Exams and results
+- Study progress, study reviews, study payments, attempts and events
+- Ustaz availability, student meeting assignments, staff attendance and staff messages
+- Dars logs and live-stream configuration
+- E2EE public keys and encrypted user backup records
+- Student login links, center profile, blog posts, media metadata, comments
+- Quran bookmarks, study schedules, adhkar reminders and push subscriptions
+
+The store writes JSON to a configured data directory and uses an atomic temporary-file rename. The host's persistence guarantee cannot be inferred from repository code alone. If the configured path is ephemeral, data can be lost when the hosting instance is replaced.
+
+### Firestore
+
+The repository configures a Firestore database and contains client-side operations/rules for these collections:
+
+- `admins`, `users`, `private`
+- `studyProgress`, `studyEvents`, `studyPayments`, `studyAttempts`
+- `academyRecords`, `ustazSlots`, `meetingAssignments`
+- `staffAttendance`, `staffMessages`
+
+This list is based on repository rules and client code, not a live export. Actual production document counts and contents have not been checked.
+
+### PostgreSQL
+
+The Drizzle schema defines:
+
+- `users`
+- `saved_classrooms`
+- `saved_meet_spaces`
+- `saved_contacts`
+- `finance_transactions`
+- `finance_salaries`
+- `finance_adjustments`
+- `finance_payroll_runs`
+- `finance_settings`
+- `finance_tuition_records`
+- `finance_exam_payments`
+
+The existing finance migration documentation warns that JSON and SQL writes are not one atomic transaction. Historical rows need reconciliation before any backfill.
+
+### Files and media
+
+- Tuition proof images can be stored inside the JSON data as image data.
+- Center media records primarily store external media references/URLs.
+- The reviewed repository does not establish a complete direct-upload pipeline to Firebase Storage or another object store.
+- A database backup alone is therefore not sufficient if actual uploaded files exist outside the database.
+
+## Backup plan (must be completed before migration)
+
+1. Identify the actual production host, configured data directory, and whether it is on durable storage.
+2. Take a consistent JSON store snapshot while writes are paused or through a safe snapshot mechanism.
+3. Take a PostgreSQL backup using an approved database administration channel.
+4. Export Firestore collections, including document IDs and nested subcollections where applicable; validate the export method against the configured database.
+5. Inventory and copy any file objects referenced by records, preserving object paths and metadata.
+6. Encrypt backup archives and store them outside the primary hosting account/storage failure domain.
+7. Apply retention, access control, and audit logging.
+8. Restore each source into an isolated test environment and compare record counts, key relationships, finance totals, and file checksums.
+9. Only after a successful restore test, approve a migration plan and a rollback procedure.
+
+## Migration principles
+
+- Do not delete or overwrite source records during initial migration.
+- Preserve original IDs, timestamps, ownership fields, and references.
+- Keep Finance transaction IDs and idempotency keys stable.
+- Reconcile JSON, PostgreSQL, and Firestore records before selecting a canonical source for overlapping entities.
+- Keep Admin full permissions and Finance role limited to explicitly assigned finance operations.
+- Migrate file objects separately from relational records and verify every referenced object.
+- Run migrations first in a staging copy; require an approved backup and rollback plan before production execution.
+
+## Required production inputs (never commit secrets)
+
+The hosting operator must confirm the production values for `DATA_DIR`, PostgreSQL connection secrets, Firebase project/database configuration, and the actual hosting platform. Secrets must be entered only in the hosting provider's secret manager, never in Git or chat.
+
+## Verification checklist
+
+- [ ] Confirm production host and persistent storage mount.
+- [ ] Confirm JSON store path and snapshot procedure.
+- [ ] Confirm PostgreSQL target and backup/restore access.
+- [ ] Confirm Firestore project/database and export/restore access.
+- [ ] Inventory all external file objects.
+- [ ] Create encrypted off-site backups.
+- [ ] Restore all backups in an isolated environment.
+- [ ] Reconcile counts, relationships, balances, and file checksums.
+- [ ] Approve migration and rollback plan before production changes.

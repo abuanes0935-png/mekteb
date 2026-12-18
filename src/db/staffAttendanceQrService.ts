@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { perms } from '../shared/roles.ts';
+import { isValidRole, perms } from '../shared/roles.ts';
 import type { Role } from '../shared/types.ts';
 import { createStaffAttendanceQrCredential } from '../shared/staffAttendanceQr.ts';
 import { lockSqlAppAccount } from './appAccount.ts';
@@ -29,6 +29,63 @@ async function lockTargetAndActorAccounts(
     accounts.set(userId, await lockSqlAppAccount(client, userId));
   }
   return accounts;
+}
+
+export interface SqlStaffAttendanceQrRoster {
+  eligible: Array<{ staffUserId: string; roles: Role[] }>;
+  excluded: {
+    inactive: number;
+    studentOnly: number;
+    invalidIds: number;
+    invalidRoleSets: number;
+  };
+  safeToIssue: boolean;
+}
+
+/** Read-only SQL roster with no names, emails, password hashes, or PIN data. */
+export async function listSqlStaffAttendanceQrRoster(
+  client: PoolClient
+): Promise<SqlStaffAttendanceQrRoster> {
+  const result = await client.query<{
+    id: string;
+    is_active: boolean;
+    roles: string[];
+  }>(
+    'SELECT a.id, a.is_active, ' +
+      'COALESCE(array_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL), ARRAY[]::text[]) AS roles ' +
+      'FROM app_accounts a LEFT JOIN app_account_roles r ON r.user_id = a.id ' +
+      'WHERE a.deleted_at IS NULL GROUP BY a.id, a.is_active ORDER BY a.id'
+  );
+
+  const eligible: SqlStaffAttendanceQrRoster['eligible'] = [];
+  const excluded = { inactive: 0, studentOnly: 0, invalidIds: 0, invalidRoleSets: 0 };
+  for (const row of result.rows) {
+    if (typeof row.id !== 'string' || !row.id.trim() || row.id.trim() !== row.id || row.id.length > 256) {
+      excluded.invalidIds++;
+      continue;
+    }
+    if (!Array.isArray(row.roles) || row.roles.length === 0 || row.roles.some((role) => !isValidRole(role))) {
+      excluded.invalidRoleSets++;
+      continue;
+    }
+    if (!row.is_active) {
+      excluded.inactive++;
+      continue;
+    }
+    const roles = row.roles as Role[];
+    const staffRoles = roles.filter((role) => role !== 'student');
+    if (staffRoles.length === 0) {
+      excluded.studentOnly++;
+      continue;
+    }
+    eligible.push({ staffUserId: row.id, roles: staffRoles });
+  }
+
+  return {
+    eligible,
+    excluded,
+    safeToIssue: excluded.invalidIds === 0 && excluded.invalidRoleSets === 0,
+  };
 }
 
 /**

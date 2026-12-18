@@ -155,3 +155,18 @@ Do **not** implement a partial SQL approval service that accepts a legacy JSON p
 6. Independent-connection integration tests proving concurrent approval, duplicate prevention, allocation limits, idempotent retries, and all-or-nothing ledger/audit/proof writes.
 
 No route was changed, no migration was applied, and no production database or records were accessed during this inspection.
+
+
+## Composite student-ownership constraint alignment (2026-12-18)
+
+A comparison of `src/db/schema.ts` against `drizzle/0004_normalized_tuition_payments.sql` found that the Drizzle model declared composite student-ownership foreign keys for payment allocations, proof-to-payment links, and tuition adjustments, but the SQL migration used only single-column foreign keys (and the allocation table omitted `student_id`). The migration therefore did not create the same relational guarantees described by the application schema.
+
+The migration and disposable PostgreSQL test schema have now been aligned with the Drizzle model:
+
+- Parent charge and payment tables expose unique `(id, student_id)` keys.
+- Payment allocations carry `student_id` and reference both the payment/student pair and charge/student pair.
+- Proof-to-payment links reference the matching payment/student pair while retaining the unique payment link.
+- Tuition adjustments reference the matching charge/student pair.
+- Disposable test inserts now supply the allocation student ID.
+
+This is a source-level consistency correction only. The migration remains unapplied; the disposable SQL checks and smoke script have not been executed against PostgreSQL in this environment. A real disposable-database migration run and schema-diff check remain required before any production approval.

@@ -116,6 +116,19 @@ This design can move to implementation only when the full account mutation inven
 
 
 
+
+## Guarded backfill utility
+
+`scripts/backfill-sql-accounts.ts` and `src/db/accountBackfill.ts` now provide a dry-run-first account backfill path:
+- accepts a copied JSON snapshot path and reports counts only, never account PII;
+- validates stable IDs, normalized-email uniqueness, canonical roles, timestamps, and scrypt password/PIN formats;
+- can re-hash legacy plaintext passwords only with the explicit `--rehash-legacy-passwords` option, using the same scrypt format as the current server;
+- refuses malformed scrypt values rather than treating them as plaintext;
+- on `--apply`, requires `ACCOUNT_BACKFILL_CONFIRM=I_HAVE_A_VERIFIED_BACKUP_AND_MAINTENANCE_WINDOW`, an empty SQL account/session/QR attendance target, and one transaction for all account and role inserts;
+- imports no old sessions; it sets `sessions_revoked_before` so users must authenticate again after SQL auth cutover.
+
+The utility has not been run against a real snapshot or any staging/production database. Its apply mode must remain unused until a verified backup, maintenance window, migration rehearsal, and rollback plan exist.
+
 ## Session signing secret gate
 
 The current server falls back to a newly generated random signing secret when `SESSION_SECRET` is absent. That is acceptable only for local development; it makes existing signed tokens unverifiable after a restart and inconsistent across multiple instances. Before SQL session cutover, production startup must require a stable, high-entropy `SESSION_SECRET` (at least 32 random bytes), shared securely by all instances and never committed to the repository. This environment requirement has not been verified in staging or production.

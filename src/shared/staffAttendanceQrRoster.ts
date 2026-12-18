@@ -27,7 +27,7 @@ export function buildStaffAttendanceQrRoster(
 ): StaffAttendanceQrRoster {
   const idCounts = new Map<string, number>();
   for (const account of accounts) {
-    if (typeof account.id === 'string' && account.id.trim() && account.id.length <= 256) {
+    if (typeof account.id === 'string' && account.id.trim() && account.id.trim() === account.id && account.id.length <= 256) {
       idCounts.set(account.id, (idCounts.get(account.id) ?? 0) + 1);
     }
   }
@@ -36,7 +36,7 @@ export function buildStaffAttendanceQrRoster(
   const excluded = { inactive: 0, studentOnly: 0, duplicateIds: 0, invalidIds: 0 };
 
   for (const account of accounts) {
-    if (typeof account.id !== 'string' || !account.id.trim() || account.id.length > 256) {
+    if (typeof account.id !== 'string' || !account.id.trim() || account.id.trim() !== account.id || account.id.length > 256) {
       excluded.invalidIds++;
       continue;
     }

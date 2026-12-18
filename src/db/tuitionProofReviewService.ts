@@ -213,7 +213,7 @@ export async function reviewTuitionPaymentProof(
     throw new Error('CURRENT_TUITION_POLICY_REQUIRES_FULL_MONTHLY_CHARGE');
   }
 
-  const receiptSequence = await allocateFinanceReceiptSequence(client, approvedReceiptYear);
+  const receiptSequence = await allocateFinanceReceiptSequence(client, 'ALF-TUI:' + approvedReceiptYear);
   const receiptNumber = 'ALF-TUI-' + approvedReceiptYear + '-' + receiptSequence.padStart(6, '0');
   const paymentId = randomUUID();
   const amount = formatEtbCents(amountCents);

@@ -3565,7 +3565,7 @@ async function startServer() {
       res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
       return;
     }
-    if (student_pin !== undefined && (!effectiveRoles.includes('student') || !effectiveStudentId || !/^\\d{6}$/.test(student_pin))) {
+    if (student_pin !== undefined && (!effectiveRoles.includes('student') || !effectiveStudentId || !/^\d{6}$/.test(student_pin))) {
       res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
       return;
     }

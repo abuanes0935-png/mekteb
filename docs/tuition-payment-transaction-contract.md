@@ -136,3 +136,13 @@ The current application model does not yet provide a reliable historical monthly
 - For new enrollments, the application should snapshot the agreed monthly fee and effective date at approval/enrollment, then create future monthly charges from that immutable agreement. This requires an approved business rule and data model change; it is not implemented by this migration.
 
 This is an additional cutover blocker. The normalized tables remain schema-only, and no charges or payments have been created in PostgreSQL.
+
+## Pure allocation validation foundation (added 2026-12-18)
+
+The shared helper `src/shared/tuitionPaymentValidation.ts` validates the request shape before a future database transaction:
+- parses ETB amounts from canonical decimal strings into integer cents using `bigint`, avoiding floating-point arithmetic;
+- rejects zero, negative, exponent notation, more than two decimal places, and values beyond the `NUMERIC(18,2)` range;
+- requires 1–100 allocations, valid nonblank charge IDs, and no repeated charge ID;
+- requires the allocation sum to equal the payment amount exactly.
+
+Automated unit tests cover these rules and are included in CI. This helper does not read the database and cannot establish charge ownership, current outstanding balance, installment eligibility, proof state, or receipt scope. Those checks must still run under row locks in the same PostgreSQL transaction. The helper is not connected to any live route and does not enable normalized tuition payments.

@@ -118,6 +118,7 @@ export function PayrollPage() {
   const initialTabParam = searchParams.get('tab');
   const [data, setData] = useState<PayrollPayload | null>(null);
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
+  const [overviewUnavailable, setOverviewUnavailable] = useState(false);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
   const [transactionsUnavailable, setTransactionsUnavailable] = useState(false);
   const [tuitionPayments, setTuitionPayments] = useState<StudentTuitionPayment[]>([]);
@@ -193,8 +194,8 @@ export function PayrollPage() {
       const [res, overviewRes, transactionsRes, tuitionPaymentsRes, tuitionProofsRes] = await Promise.all([
         apiFetch<PayrollPayload>('/api/payroll', { role: activeRole }),
         canViewAll
-          ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).catch(() => null)
-          : Promise.resolve(null),
+          ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).then((payload) => ({ data: payload, unavailable: false })).catch(() => ({ data: null, unavailable: true }))
+          : Promise.resolve({ data: null, unavailable: false }),
         canViewAll
           ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ transactions: [], unavailable: true }))
           : Promise.resolve({ transactions: [], unavailable: false }),
@@ -206,7 +207,8 @@ export function PayrollPage() {
           : Promise.resolve({ proofs: [] }),
       ]);
       setData(res);
-      setOverview(overviewRes);
+      setOverview(overviewRes.data);
+      setOverviewUnavailable(overviewRes.unavailable);
       setTransactions(transactionsRes.transactions ?? []);
       setTransactionsUnavailable(transactionsRes.unavailable);
       setTuitionPayments(tuitionPaymentsRes.payments ?? []);
@@ -578,6 +580,12 @@ export function PayrollPage() {
           </>
         }
       />
+
+      {canViewAll && overviewUnavailable && (
+        <div role="status" className="mb-5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-foreground">
+          {t('financeOverviewUnavailable')}
+        </div>
+      )}
 
       {canViewAll && overview && (
         <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

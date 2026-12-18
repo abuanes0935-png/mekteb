@@ -86,12 +86,14 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   await withSqlTransaction((client) => setSqlAppAccountActive(client, userId, true));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, secondTokenHash)), null);
 
+  const reactivatedAt = new Date();
+  const reactivatedExpiresAt = new Date(reactivatedAt.getTime() + 60 * 60 * 1000);
   await withSqlTransaction((client) => createSqlAppSession(client, {
     tokenIdHash: thirdTokenHash,
     userId,
     activeRole: 'student',
-    issuedAt: new Date(now.getTime() + 2),
-    expiresAt: later,
+    issuedAt: reactivatedAt,
+    expiresAt: reactivatedExpiresAt,
   }));
   assert.equal(await withSqlTransaction((client) => revokeSqlAppSession(client, thirdTokenHash)), true);
   assert.equal(await withSqlTransaction((client) => revokeSqlAppSession(client, thirdTokenHash)), false);

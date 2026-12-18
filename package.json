@@ -38,7 +38,8 @@
     "test:app-account-db": "tsx --test src/db/appAccount.test.ts",
     "preflight:accounts": "tsx scripts/preflight-account-snapshot.ts",
     "test:app-session-db": "tsx --test src/db/appSession.test.ts",
-    "test:staff-attendance-qr-flow": "tsx --test src/db/staffAttendanceQrFlow.test.ts"
+    "test:staff-attendance-qr-flow": "tsx --test src/db/staffAttendanceQrFlow.test.ts",
+    "test:staff-attendance-qr-service": "tsx --test src/db/staffAttendanceQrService.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

@@ -5207,9 +5207,10 @@ async function startServer() {
         && (!studentId || student.id === studentId))
       .map((student) => {
         const startValue = student.start_date || student.created_at;
-        const startMonth = typeof startValue === 'string' && /^\d{4}-\d{2}/.test(startValue)
-          ? startValue.slice(0, 7)
-          : currentMonth;
+        const startMonthMatch = typeof startValue === 'string'
+          ? /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-|$)/.exec(startValue)
+          : null;
+        const startMonth = startMonthMatch?.[1] ?? currentMonth;
         const paidMonths = new Set(db.studentTuitionPayments
           .filter((item) => item.student_id === student.id)
           .map((item) => item.covered_month));

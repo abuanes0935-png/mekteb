@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, integer, numeric, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { bigint, boolean, char, integer, jsonb, numeric, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -180,3 +180,89 @@ export const savedContactsRelations = relations(savedContacts, ({ one }) => ({
     references: [users.id],
   }),
 }));
+
+
+// Normalized tuition-payment schema. The matching additive SQL migration
+// (0004_normalized_tuition_payments.sql) must be applied separately before use.
+const tuitionTimestamp = (name: string) => timestamp(name, { withTimezone: true });
+
+export const tuitionCharges = pgTable('tuition_charges', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  billingPeriod: char('billing_period', { length: 7 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  amountDue: numeric('amount_due', { precision: 18, scale: 2 }).notNull(),
+  status: text('status').default('open').notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+  createdBy: text('created_by').notNull(),
+});
+
+export const tuitionPayments = pgTable('tuition_payments', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  paymentMethod: text('payment_method').notNull(),
+  provider: text('provider'),
+  providerReference: text('provider_reference'),
+  receiptNumber: text('receipt_number').notNull().unique(),
+  paidAt: tuitionTimestamp('paid_at').notNull(),
+  status: text('status').default('posted').notNull(),
+  idempotencyKey: text('idempotency_key').notNull().unique(),
+  receivedBy: text('received_by').notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+});
+
+export const tuitionPaymentAllocations = pgTable('tuition_payment_allocations', {
+  id: text('id').primaryKey(),
+  paymentId: text('payment_id').notNull().references(() => tuitionPayments.id),
+  chargeId: text('charge_id').notNull().references(() => tuitionCharges.id),
+  allocatedAmount: numeric('allocated_amount', { precision: 18, scale: 2 }).notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+  createdBy: text('created_by').notNull(),
+});
+
+export const tuitionPaymentProofs = pgTable('tuition_payment_proofs', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  paymentMethod: text('payment_method').notNull(),
+  provider: text('provider'),
+  providerReference: text('provider_reference'),
+  paidAt: tuitionTimestamp('paid_at').notNull(),
+  privateFileKey: text('private_file_key').notNull(),
+  status: text('status').default('pending').notNull(),
+  reviewNote: text('review_note'),
+  reviewedBy: text('reviewed_by'),
+  reviewedAt: tuitionTimestamp('reviewed_at'),
+  paymentId: text('payment_id').unique().references(() => tuitionPayments.id),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+});
+
+export const tuitionAdjustments = pgTable('tuition_adjustments', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  chargeId: text('charge_id').notNull().references(() => tuitionCharges.id),
+  adjustmentType: text('adjustment_type').notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  reason: text('reason').notNull(),
+  approvedBy: text('approved_by').notNull(),
+  approvedAt: tuitionTimestamp('approved_at').notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+});
+
+export const financeReceiptSequences = pgTable('finance_receipt_sequences', {
+  scopeKey: text('scope_key').primaryKey(),
+  lastNumber: bigint('last_number', { mode: 'number' }).default(0).notNull(),
+  updatedAt: tuitionTimestamp('updated_at').defaultNow().notNull(),
+});
+
+export const financeIdempotencyKeys = pgTable('finance_idempotency_keys', {
+  operationKey: text('operation_key').primaryKey(),
+  requestHash: char('request_hash', { length: 64 }).notNull(),
+  responseJson: jsonb('response_json'),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+  completedAt: tuitionTimestamp('completed_at'),
+});

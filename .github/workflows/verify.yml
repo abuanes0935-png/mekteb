@@ -56,6 +56,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
+      - name: Finance role access regression tests
+        run: npm run test:finance-role-access
       - name: Finance reconciliation tests
         run: npm run test:finance-reconciliation
       - name: Tuition allocation validation tests

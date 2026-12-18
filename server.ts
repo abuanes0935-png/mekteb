@@ -4502,12 +4502,14 @@ async function startServer() {
       res.status(400).json({ error: 'Enter valid dates and a reason under 500 characters' });
       return;
     }
+    const validFromDate = from_date as string;
+    const validToDate = to_date as string;
     const item = {
       id: makeId('lreq'),
       student_id: student.id,
       requested_by: user.id,
-      from_date,
-      to_date,
+      from_date: validFromDate,
+      to_date: validToDate,
       reason: reason.trim(),
       status: 'pending' as const,
       created_at: new Date().toISOString(),

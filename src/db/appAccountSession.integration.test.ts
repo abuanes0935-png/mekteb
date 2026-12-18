@@ -100,4 +100,8 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, thirdTokenHash)), null);
   const account = await pool.query('SELECT deleted_at FROM app_accounts WHERE id = $1', [userId]);
   assert.ok(account.rows[0]?.deleted_at);
+  await assert.rejects(() => withSqlTransaction((client) => createSqlAppSession(client, {
+    tokenIdHash: randomBytes(32), userId, activeRole: 'student',
+    issuedAt: new Date(), expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  })), /inactive account or unassigned role/);
 });

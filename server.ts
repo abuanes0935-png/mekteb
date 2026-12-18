@@ -7135,7 +7135,8 @@ async function startServer() {
       studentProfile,
       newlyAssigned: studentResult.newlyAssigned,
       linkJustDispatched: studentResult.linkJustDispatched,
-      openSlots,
+      // Students see only their assigned meeting link; never expose every Ustaz slot/link.
+      openSlots: role === 'student' ? [] : openSlots,
       manageSlots,
       assignments: enrichedAssignments,
       studentsForScheduling: schedulableStudents,

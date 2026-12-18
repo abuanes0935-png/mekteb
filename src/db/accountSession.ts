@@ -59,6 +59,12 @@ export async function createSqlAccount(
   const id = requiredText(input.id, 'account ID', 256);
   const email = requiredText(input.email, 'email', 320);
   const passwordHash = requiredText(input.passwordHash, 'password hash', 1024);
+  if (!/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(passwordHash)) {
+    throw new Error('Password must be stored as a scrypt hash');
+  }
+  if (input.studentPinHash != null && !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(input.studentPinHash)) {
+    throw new Error('Student PIN must be stored as a scrypt hash');
+  }
   const fullName = requiredText(input.fullName, 'full name', 256);
   const roles = validateRoles(input.roles);
   await client.query(
@@ -212,6 +218,9 @@ export async function updateSqlAccountPassword(
 ): Promise<boolean> {
   const accountId = requiredText(input.accountId, 'account ID', 256);
   const passwordHash = requiredText(input.passwordHash, 'password hash', 1024);
+  if (!/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(passwordHash)) {
+    throw new Error('Password must be stored as a scrypt hash');
+  }
   const locked = await client.query(
     'SELECT id FROM app_accounts WHERE id = $1 FOR UPDATE',
     [accountId]

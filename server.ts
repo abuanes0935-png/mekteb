@@ -2962,7 +2962,7 @@ async function startServer() {
       counts.active = scopedStudents.filter((s) => s.status === 'approved').length;
     }
     if (perms.viewAllSalaries(role)) {
-      const currentMonth = new Date().toISOString().slice(0, 7);
+      const currentMonth = getTrustedEthiopiaTimeInfo().date.slice(0, 7);
       counts.pendingPayments = db.studyExamPayments.filter((p) => p.status === 'pending').length;
       counts.tuitionApprovedEtb = db.students
         .filter((s) => s.status === 'approved')
@@ -5305,8 +5305,9 @@ async function startServer() {
     const payments = db.studentTuitionPayments
       .filter((item) => item.student_id === student.id)
       .sort((a, b) => b.covered_month.localeCompare(a.covered_month) || b.paid_at.localeCompare(a.paid_at));
-    const now = new Date();
-    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const ethiopiaDate = getTrustedEthiopiaTimeInfo().date;
+    const [currentYear, currentMonthNumber] = ethiopiaDate.slice(0, 7).split('-').map(Number);
+    const currentMonth = `${currentYear}-${String(currentMonthNumber).padStart(2, '0')}`;
     const startValue = student.start_date || student.created_at;
     const startMonthMatch = typeof startValue === 'string'
       ? /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-|$)/.exec(startValue)
@@ -5318,7 +5319,7 @@ async function startServer() {
       const [startYear, startMonthNumber] = startMonth.split('-').map(Number);
       let year = startYear;
       let month = startMonthNumber;
-      while ((year < now.getFullYear() || (year === now.getFullYear() && month <= now.getMonth() + 1)) && unpaidMonths.length < 240) {
+      while ((year < currentYear || (year === currentYear && month <= currentMonthNumber)) && unpaidMonths.length < 240) {
         const key = `${year}-${String(month).padStart(2, '0')}`;
         if (!paidMonths.has(key)) unpaidMonths.push(key);
         month += 1;
@@ -5353,8 +5354,9 @@ async function startServer() {
 
     // Show unpaid months from each student's recorded start month through the current month.
     // Only actual tuition-payment ledger entries count as paid.
-    const now = new Date();
-    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const ethiopiaDate = getTrustedEthiopiaTimeInfo().date;
+    const [currentYear, currentMonthNumber] = ethiopiaDate.slice(0, 7).split('-').map(Number);
+    const currentMonth = `${currentYear}-${String(currentMonthNumber).padStart(2, '0')}`;
     const monthRange = (start: string, end: string): string[] => {
       const result: string[] = [];
       const [startYear, startMonth] = start.split('-').map(Number);

@@ -1729,6 +1729,7 @@ const DICT: Record<string, [string, string]> = {
   yearly: ['Yearly', 'ዓመታዊ'],
   reportSummary: ['Income and expense summary', 'የገቢና ወጪ ማጠቃለያ'],
   financePayroll: ['Finance & Payroll', 'ፋይናንስና ደመወዝ'],
+  financeReconciliation: ['Finance reconciliation', 'የፋይናንስ መዝገብ ማመሳከሪያ'],
   financeManagementSub: ['Record income and expenses, review payments, and monitor cash flow.', 'ገቢና ወጪን ይመዝግቡ፣ ክፍያዎችን ይመርምሩ እና የገንዘብ ፍሰትን ይቆጣጠሩ።'],
   financeTransactionsTab: ['Income & Expenses', 'ገቢና ወጪ'],
   recordTuitionPayment: ['Record student tuition payment', 'የተማሪ ትምህርት ክፍያ መዝግብ'],

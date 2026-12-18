@@ -172,3 +172,10 @@ This resolves the earlier ambiguity in the design contract only. No service impl
 The helper `src/db/financeTransactionPosting.ts` provides `insertOrVerifyFinanceTransaction(client, transaction)` for a future tuition-payment service. It accepts the already checked-out PostgreSQL `PoolClient`, inserts by the unique `external_id` with `ON CONFLICT DO NOTHING`, then reads the row back on that same connection and compares every immutable ledger field. Identical retries are accepted; reuse of an external ID with different data is rejected. Amount comparison is performed in integer cents, and the helper neither opens a connection nor commits a transaction.
 
 Unit tests cover the insert/query contract, identical retries, immutable-data conflicts, invalid precision, and missing-row verification. CI runs these tests. This is a reusable transaction primitive only: no tuition service or live route calls it yet, and it does not replace the required multi-connection PostgreSQL integration tests.
+
+
+## Transaction-scoped receipt sequence primitive (added 2026-12-18)
+
+`src/db/financeReceiptSequence.ts` adds an atomic PostgreSQL counter operation using the caller's existing `PoolClient`. It uses one INSERT ... ON CONFLICT DO UPDATE ... RETURNING statement and returns the BIGINT as a decimal string to avoid JavaScript precision loss. The caller must execute it inside the same transaction as payment creation; this helper never opens a connection or commits.
+
+The helper accepts an explicit scope key and deliberately does not choose whether the sequence is academy-wide, yearly, or branch/year. Finance must approve that policy before any payment route uses it. Unit tests cover exact BIGINT string handling, invalid scope rejection, and missing/malformed database results. The helper is not yet wired into a route, and no migration has been applied.

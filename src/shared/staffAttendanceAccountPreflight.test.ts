@@ -40,10 +40,11 @@ test('blocks QR readiness for duplicate or malformed account IDs', () => {
     account({ id: 'duplicate' }),
     account({ id: 'duplicate', email: 'other@example.test' }),
     account({ id: '   ', email: 'bad-id@example.test' }),
+    account({ id: ' padded-id ', email: 'padded@example.test' }),
   ]);
 
   assert.equal(result.issues.duplicateIds, 2);
-  assert.equal(result.issues.invalidIds, 1);
+  assert.equal(result.issues.invalidIds, 2);
   assert.deepEqual(result.eligibleStaff, []);
   assert.equal(result.safeToIssueQr, false);
   assert.equal(result.safeToMigrateAccounts, false);

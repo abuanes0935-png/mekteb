@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { PoolClient } from 'pg';
 import { reviewTuitionPaymentProof } from './tuitionProofReviewService.ts';
@@ -148,25 +149,35 @@ test('replays a completed idempotent review without locking or rewriting the pro
     receiptNumber: 'ALF-TUI-2026-000001',
     amount: '100.00',
   };
+  const expectedHash = createHash('sha256').update(JSON.stringify({
+    proofId: 'proof-1',
+    reviewerId: 'finance-1',
+    decision: 'approved',
+    reviewNote: null,
+    receiptYear: '2026',
+    allocations: [{ chargeId: 'charge-1', amount: '100.00' }],
+  }), 'utf8').digest('hex');
   fake.query = async (sql: string, values: unknown[] = []) => {
     fake.calls.push({ sql, values });
     if (sql.includes('INSERT INTO finance_idempotency_keys')) return { rows: [], rowCount: 0 };
     if (sql.includes('SELECT request_hash, response_json, completed_at')) {
-      return { rows: [{ request_hash: fake.replayResponse && 'placeholder', response_json: fake.replayResponse, completed_at: new Date() }], rowCount: 1 };
+      return { rows: [{
+        request_hash: expectedHash,
+        response_json: fake.replayResponse,
+        completed_at: new Date(),
+      }], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
   };
-  // The fake returns the expected request hash after the initial claim conflict.
-  const hash = fake.calls.length;
-  void hash;
+
   const result = await reviewTuitionPaymentProof(asClient(fake), {
     proofId: 'proof-1',
     reviewerId: 'finance-1',
     decision: 'approved',
     receiptYear: '2026',
     allocations: [{ chargeId: 'charge-1', amount: '100.00' }],
-  }).catch((error) => error);
-  assert.ok(result instanceof Error);
+  });
+  assert.deepEqual(result, { status: 'replayed', response: fake.replayResponse });
   assert.equal(fake.calls.some((call) => call.sql.includes('FROM tuition_payment_proofs')), false);
 });
 

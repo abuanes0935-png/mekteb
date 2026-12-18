@@ -17,8 +17,8 @@
 
 ## Latest automated verification
 
-- GitHub Actions run [50339563071](https://github.com/abuanes0935-png/mekteb/actions/runs/50339563071) completed successfully.
-- Both `verify` and `postgres-migration-smoke` passed.
+- GitHub Actions run [50340656274](https://github.com/abuanes0935-png/mekteb/actions/runs/50340656274) completed successfully on the account-preflight implementation commit.
+- Both `verify` and `postgres-migration-smoke` passed, including account-preflight tests, TypeScript check, production build, and disposable PostgreSQL migration smoke tests.
 - The run included QR credential, identity, roster, permission, timezone, finance regression, TypeScript, production build, and disposable PostgreSQL migration checks.
 - This validates the commit tested by that run. It does not establish a live/staging database connection, production migration, or runtime API behavior.
 
@@ -35,7 +35,7 @@ The application's authoritative account/session state is still JSON-backed throu
 A generic `saveDb()` synchronization hook is unsafe: it writes the entire application snapshot, is called by unrelated features, and cannot atomically commit a JSON file write with a PostgreSQL transaction. The current identity resolver and roster builder are intentionally read-only; they do not solve this race.
 
 Detailed audit: `docs/staff-attendance-qr-account-source-audit.md`.
-Account/session migration design: `docs/account-session-sql-migration-plan.md`.
+Account/session migration design: `docs/account-session-sql-migration-plan.md`. The migration design also records that current `v2` sessions are HMAC-signed/stateless and that production must use a stable `SESSION_SECRET`; the current random fallback is not suitable for multi-instance/restart-safe production sessions.
 
 ## Required implementation sequence
 

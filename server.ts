@@ -6631,7 +6631,7 @@ async function startServer() {
       return `${part('year')}-${part('month')}-${part('day')}`;
     };
     const isValidBusinessDate = (value: string) => {
-      if (!/^\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
       const parsed = new Date(`${value}T00:00:00.000Z`);
       return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
     };
@@ -6658,7 +6658,7 @@ async function startServer() {
       if (!iso) return false;
       // Date-only business values remain unchanged; timestamps are grouped by the
       // organization's IANA timezone rather than their UTC date prefix.
-      const dateOnly = /^\d{4}-\\d{2}-\\d{2}$/.test(iso) ? iso : null;
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : null;
       const instant = dateOnly ? null : new Date(iso);
       if (!dateOnly && (!instant || Number.isNaN(instant.getTime()))) return false;
       const businessDate = dateOnly || formatBusinessDate(instant!);

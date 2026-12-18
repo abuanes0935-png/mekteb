@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { passwordVersionTag, signSignedSessionToken } from '../shared/signedSessionToken.ts';
 import test, { after } from 'node:test';
 import { pool } from './index.ts';
 import { withSqlTransaction } from './transaction.ts';
@@ -11,8 +12,10 @@ import {
 import {
   createSqlAppSession,
   findSqlAppSession,
+  hashSessionTokenId,
   revokeSqlAppSession,
 } from './appSession.ts';
+import { resolveSqlSessionFromToken } from './sqlSessionAuth.ts';
 
 const hasDatabase = Boolean(
   process.env['SQL_HOST'] &&
@@ -31,9 +34,13 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   const passwordHash = 'scrypt:' + 'c'.repeat(32) + ':' + 'd'.repeat(128);
   const now = new Date();
   const later = new Date(now.getTime() + 60 * 60 * 1000);
-  const firstTokenHash = randomBytes(32);
-  const secondTokenHash = randomBytes(32);
-  const thirdTokenHash = randomBytes(32);
+  const secret = 'integration-session-secret-with-more-than-32-bytes';
+  const firstJti = randomBytes(8).toString('hex');
+  const secondJti = randomBytes(8).toString('hex');
+  const thirdJti = randomBytes(8).toString('hex');
+  const firstTokenHash = hashSessionTokenId(firstJti);
+  const secondTokenHash = hashSessionTokenId(secondJti);
+  const thirdTokenHash = hashSessionTokenId(thirdJti);
 
   await withSqlTransaction(async (client) => {
     await client.query(
@@ -57,9 +64,18 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   const first = await withSqlTransaction((client) => findSqlAppSession(client, firstTokenHash));
   assert.equal(first?.user_id, userId);
   assert.equal(first?.active_role, 'ustaz');
+  const firstToken = signSignedSessionToken({
+    uid: userId, role: 'ustaz', pv: passwordVersionTag(passwordHash),
+    iat: now.getTime(), exp: later.getTime(), jti: firstJti,
+  }, secret);
+  const resolvedFirst = await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret));
+  assert.equal(resolvedFirst?.user.id, userId);
+  assert.equal(resolvedFirst?.role, 'ustaz');
+  assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken + 'x', secret)), null);
 
   await withSqlTransaction((client) => replaceSqlAppAccountRoles(client, userId, ['student']));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, firstTokenHash)), null);
+  assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)), null);
 
   await withSqlTransaction((client) => createSqlAppSession(client, {
     tokenIdHash: secondTokenHash,
@@ -69,9 +85,16 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
     expiresAt: later,
   }));
   assert.equal((await withSqlTransaction((client) => findSqlAppSession(client, secondTokenHash)))?.active_role, 'student');
+  const secondIssuedAt = new Date(now.getTime() + 1);
+  const secondToken = signSignedSessionToken({
+    uid: userId, role: 'student', pv: passwordVersionTag(passwordHash),
+    iat: secondIssuedAt.getTime(), exp: later.getTime(), jti: secondJti,
+  }, secret);
+  assert.equal((await withSqlTransaction((client) => resolveSqlSessionFromToken(client, secondToken, secret)))?.role, 'student');
 
   await withSqlTransaction((client) => setSqlAppAccountActive(client, userId, false));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, secondTokenHash)), null);
+  assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, secondToken, secret)), null);
   await assert.rejects(() => withSqlTransaction((client) => createSqlAppSession(client, {
     tokenIdHash: thirdTokenHash,
     userId,
@@ -92,9 +115,15 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
     issuedAt: reactivatedAt,
     expiresAt: reactivatedExpiresAt,
   }));
+  const thirdToken = signSignedSessionToken({
+    uid: userId, role: 'student', pv: passwordVersionTag(passwordHash),
+    iat: reactivatedAt.getTime(), exp: reactivatedExpiresAt.getTime(), jti: thirdJti,
+  }, secret);
+  assert.equal((await withSqlTransaction((client) => resolveSqlSessionFromToken(client, thirdToken, secret)))?.role, 'student');
   assert.equal(await withSqlTransaction((client) => revokeSqlAppSession(client, thirdTokenHash)), true);
   assert.equal(await withSqlTransaction((client) => revokeSqlAppSession(client, thirdTokenHash)), false);
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, thirdTokenHash)), null);
+  assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, thirdToken, secret)), null);
 
   await withSqlTransaction((client) => softDeleteSqlAppAccount(client, userId));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, thirdTokenHash)), null);

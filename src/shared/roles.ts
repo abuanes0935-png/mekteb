@@ -128,9 +128,9 @@ export function hasTab(role: Role, tab: NavTab): boolean {
 const allow = (...roles: Role[]) => (role: Role) => roles.includes(role);
 
 export const perms = {
-  setSalariesBonusesPenalties: allow('owner', 'admin'),
+  setSalariesBonusesPenalties: allow('owner', 'admin', 'finance'),
   preparePayroll: allow('owner', 'admin', 'finance'),
-  approvePayroll: allow('owner', 'admin'),
+  approvePayroll: allow('owner', 'admin', 'finance'),
   markPayrollPaid: allow('owner', 'admin', 'finance'),
   viewAllSalaries: allow('owner', 'admin', 'finance'),
   viewOwnSalary: allow('admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'),
@@ -139,7 +139,7 @@ export const perms = {
   approveStudentRegistration: allow('admin', 'owner'),
   markStudentLeft: allow('admin', 'owner'),
   deleteStudents: allow('admin', 'owner'),
-  waivePenalty: allow('owner', 'admin'),
+  waivePenalty: allow('owner', 'admin', 'finance'),
   reviewSubmissions: allow('owner', 'admin'),
   viewAllAutoReports: allow('owner', 'admin'),
   viewOwnGroupAutoReports: allow('supervisor'),

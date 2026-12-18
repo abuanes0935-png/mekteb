@@ -40,7 +40,8 @@
     "test:app-session-db": "tsx --test src/db/appSession.test.ts",
     "test:staff-attendance-qr-flow": "tsx --test src/db/staffAttendanceQrFlow.test.ts",
     "test:staff-attendance-qr-service": "tsx --test src/db/staffAttendanceQrService.test.ts",
-    "test:tuition-proof-review-service": "tsx --test src/db/tuitionProofReviewService.test.ts"
+    "test:tuition-proof-review-service": "tsx --test src/db/tuitionProofReviewService.test.ts",
+    "test:tuition-proof-review-integration": "tsx --test src/db/tuitionProofReviewService.integration.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

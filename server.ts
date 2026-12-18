@@ -99,7 +99,7 @@ import {
   submissionTarget,
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
-import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
+import { canReadTuitionProofImage, decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -5708,15 +5708,11 @@ async function startServer() {
   });
 
   app.get('/api/finance/tuition-proofs/:id/image', requireAuth, (req: AuthedRequest, res) => {
-    if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
     const db = loadDb();
-    const proof = db.studentTuitionProofs.find(
-      (item) => item.id === req.params.id && item.status === 'pending'
-    );
-    if (!proof) {
+    const proof = db.studentTuitionProofs.find((item) => item.id === req.params.id);
+    // Use the same not-found response for unknown, non-pending and unauthorized
+    // requests so this endpoint does not disclose proof existence to other roles.
+    if (!canReadTuitionProofImage(req.activeRole, proof?.status)) {
       res.status(404).json({ error: 'Payment proof image not found' });
       return;
     }

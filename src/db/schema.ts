@@ -301,3 +301,23 @@ export const financeIdempotencyKeys = pgTable('finance_idempotency_keys', {
 }, (table) => [
   index('finance_idempotency_created_at_idx').on(table.createdAt),
 ]);
+
+export const tuitionPaymentAuditEvents = pgTable('tuition_payment_audit_events', {
+  id: text('id').primaryKey(),
+  actorId: text('actor_id').notNull(),
+  action: text('action').notNull(),
+  entityType: text('entity_type').notNull(),
+  entityId: text('entity_id').notNull(),
+  relatedPaymentId: text('related_payment_id').references(() => tuitionPayments.id),
+  relatedProofId: text('related_proof_id').references(() => tuitionPaymentProofs.id),
+  metadata: jsonb('metadata').default({}).notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('tuition_payment_audit_entity_idx').on(table.entityType, table.entityId, table.createdAt),
+  index('tuition_payment_audit_actor_idx').on(table.actorId, table.createdAt),
+  check('tuition_payment_audit_action_check', sql`${table.action} IN (
+    'payment_posted','proof_submitted','proof_approved','proof_rejected',
+    'payment_reversed','charge_adjusted'
+  )`),
+  check('tuition_payment_audit_entity_type_check', sql`${table.entityType} IN ('payment','proof','charge')`),
+]);

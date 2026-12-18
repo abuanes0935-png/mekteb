@@ -92,10 +92,12 @@ export function createStaffAttendanceQrRouter(deps: {
   withTransaction: StaffAttendanceQrTransaction;
   now?: () => Date;
   rateLimiter?: StaffAttendanceQrRateLimiter;
+  globalRateLimiter?: StaffAttendanceQrRateLimiter;
 }): Router {
   const router = express.Router();
   const now = deps.now ?? (() => new Date());
-  const rateLimiter = deps.rateLimiter ?? new StaffAttendanceQrRateLimiter();
+  const rateLimiter = deps.rateLimiter ?? new StaffAttendanceQrRateLimiter({ limit: 30, windowMs: 60_000, maxEntries: 5_000 });
+  const globalRateLimiter = deps.globalRateLimiter ?? new StaffAttendanceQrRateLimiter({ limit: 1_000, windowMs: 60_000, maxEntries: 1 });
 
   router.get('/staff-attendance/qr/roster', deps.requireAuth, async (req, res) => {
     const actorId = requireAttendanceManager(req, res);
@@ -167,19 +169,18 @@ export function createStaffAttendanceQrRouter(deps: {
     }
   });
 
-  const rateLimitScan: RequestHandler = (req, res, next) => {
-    const key = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!rateLimiter.allow(key)) {
+  router.post('/staff-attendance/qr/check-in', async (req, res) => {
+    if (!globalRateLimiter.allow('global')) {
       res.status(429).json({ error: 'RATE_LIMITED' });
       return;
     }
-    next();
-  };
-
-  router.post('/staff-attendance/qr/check-in', rateLimitScan, async (req, res) => {
     const tokenHash = hashStaffAttendanceQrToken(req.body?.token);
     if (!tokenHash) {
       res.status(401).json({ status: 'invalid' });
+      return;
+    }
+    if (!rateLimiter.allow(tokenHash)) {
+      res.status(429).json({ error: 'RATE_LIMITED' });
       return;
     }
     const checkedAt = now();
@@ -204,10 +205,18 @@ export function createStaffAttendanceQrRouter(deps: {
     }
   });
 
-  router.post('/staff-attendance/qr/check-out', rateLimitScan, async (req, res) => {
+  router.post('/staff-attendance/qr/check-out', async (req, res) => {
+    if (!globalRateLimiter.allow('global')) {
+      res.status(429).json({ error: 'RATE_LIMITED' });
+      return;
+    }
     const tokenHash = hashStaffAttendanceQrToken(req.body?.token);
     if (!tokenHash) {
       res.status(401).json({ status: 'invalid' });
+      return;
+    }
+    if (!rateLimiter.allow(tokenHash)) {
+      res.status(429).json({ error: 'RATE_LIMITED' });
       return;
     }
     const checkedOutAt = now();

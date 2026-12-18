@@ -9,13 +9,17 @@ export function SetupPage() {
   const { t } = useI18n();
   const toast = useToast();
   const [hasAdmin, setHasAdmin] = useState<boolean | null>(null);
+  const [setupKeyRequired, setSetupKeyRequired] = useState(false);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ fullName: '', email: '', password: '' });
+  const [form, setForm] = useState({ fullName: '', email: '', password: '', setupKey: '' });
 
   useEffect(() => {
-    apiFetch<{ hasAdmin: boolean }>('/api/auth/setup-status')
-      .then((res) => setHasAdmin(res.hasAdmin))
+    apiFetch<{ hasAdmin: boolean; setupKeyRequired?: boolean }>('/api/auth/setup-status')
+      .then((res) => {
+        setHasAdmin(res.hasAdmin);
+        setSetupKeyRequired(Boolean(res.setupKeyRequired));
+      })
       .catch(() => setHasAdmin(false));
   }, []);
 
@@ -94,6 +98,15 @@ export function SetupPage() {
                   required
                   value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
+                />
+              </Field>
+              <Field label="Initial setup key / የመጀመሪያ ማዋቀሪያ ቁልፍ">
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  required={setupKeyRequired}
+                  value={form.setupKey}
+                  onChange={(e) => setForm({ ...form, setupKey: e.target.value })}
                 />
               </Field>
               <Button type="submit" className="w-full" disabled={busy || hasAdmin === null}>

@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { SAFINAT_CHAPTERS, type KitabSection } from '../data/safinatChapters.ts';
-import { SAFINAT_QUESTIONS, type QuizQuestion } from '../data/safinatQuestions.ts';
+import type { QuizQuestion } from '../data/safinatQuestions.ts';
 import { apiFetch } from './api.tsx';
 import { useFirebase } from './firebaseProvider.tsx';
 import type {
@@ -35,6 +35,7 @@ export interface LearnerSummaryRow {
 export interface StudyBootstrapPayload {
   progress: StudentSrsProgress;
   contentReviews: Record<string, StudyContentReviewItem>;
+  questions: QuizQuestion[];
   reviewNotes: StudyReviewNoteItem[];
   examSettings: StudyExamSettings;
   myPayments: StudyExamPayment[];
@@ -329,7 +330,7 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
     const newQuestions: QuizQuestion[] = [];
     const masteredQuestions: QuizQuestion[] = [];
 
-    for (const q of SAFINAT_QUESTIONS) {
+    for (const q of study?.questions ?? []) {
       const card = cards[q.id];
       if (!card) {
         newQuestions.push(q);
@@ -350,9 +351,9 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
       studiedCount: Object.keys(cards).length,
       accuracyPct,
       totalSections,
-      totalQuestions: SAFINAT_QUESTIONS.length,
+      totalQuestions: study?.questions.length ?? 0,
     };
-  }, [study?.progress]);
+  }, [study?.progress, study?.questions]);
 
   const value = useMemo<StudyCtx>(
     () => ({

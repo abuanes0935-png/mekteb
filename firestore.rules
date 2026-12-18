@@ -414,11 +414,10 @@ service cloud.firestore {
       allow get: if isValidId(attemptId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
 
-      allow create: if isVerifiedUser()
-        && isValidId(attemptId)
-        && isValidStudyAttempt(incoming())
-        && incoming().userId == request.auth.uid
-        && incoming().createdAt == request.time;
+      // Exam scores and certificate issuance are authoritative only in the
+      // authenticated application server. A browser client must never create
+      // its own score/certificate record in Firestore.
+      allow create: if false;
 
       allow update: if false;
       allow delete: if isValidId(attemptId) && isAdmin();
@@ -511,6 +510,7 @@ service cloud.firestore {
         && isValidId(attendanceId)
         && isValidStaffAttendance(incoming())
         && incoming().ownerUid == request.auth.uid
+        && (isAdmin() || incoming().status in ['present', 'late', 'remote', 'excused'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -522,7 +522,7 @@ service cloud.firestore {
         && incoming().date == existing().date
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isAdmin() || existing().ownerUid == request.auth.uid)
+        && (isAdmin() || (existing().ownerUid == request.auth.uid && incoming().status in ['present', 'late', 'remote', 'excused']))
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInTime', 'checkOutTime', 'note', 'updatedAt']);
 
       allow delete: if isValidId(attendanceId) && isAdmin();
@@ -537,7 +537,10 @@ service cloud.firestore {
         && isValidId(messageId)
         && isValidStaffMessage(incoming())
         && incoming().ownerUid == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (!('isRead' in incoming()) || incoming().isRead == false)
+        && (!('replyBody' in incoming()) || incoming().replyBody == null)
+        && (!('repliedAt' in incoming()) || incoming().repliedAt == null);
 
       allow update: if isVerifiedUser()
         && isValidId(messageId)
@@ -550,8 +553,10 @@ service cloud.firestore {
         && incoming().subject == existing().subject
         && incoming().body == existing().body
         && incoming().createdAt == existing().createdAt
-        && (isAdmin() || existing().ownerUid == request.auth.uid)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'replyBody', 'repliedAt']);
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'replyBody', 'repliedAt']))
+          || (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+        );
       allow delete: if isValidId(messageId) && (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
     }
   }

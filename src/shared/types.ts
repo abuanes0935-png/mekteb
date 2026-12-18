@@ -15,6 +15,7 @@ export type NavTab =
   | 'submissions'
   | 'activity'
   | 'payroll'
+  | 'financeReconciliation'
   | 'students'
   | 'followups'
   | 'aiCheck'
@@ -50,6 +51,7 @@ export interface AccountRecord {
   is_active: boolean;
   roles: Role[];
   student_id?: string | null;
+  student_pin_hash?: string | null;
   sessions_revoked_before?: number;
   created_at: string;
 }
@@ -219,6 +221,55 @@ export interface ActivityLog {
   activity_name: string;
   quantity: number | null;
   description: string;
+  created_at: string;
+}
+
+export type StudentTuitionProofStatus = 'pending' | 'approved' | 'rejected';
+
+export interface StudentTuitionProof {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_phone: string;
+  amount_etb: number;
+  covered_month: string;
+  payment_method: 'telebirr' | 'bank';
+  reference: string | null;
+  paid_at: string;
+  image_data_url: string;
+  status: StudentTuitionProofStatus;
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  payment_id: string | null;
+  created_at: string;
+}
+
+export interface StudentTuitionPayment {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_phone: string;
+  amount_etb: number;
+  covered_month: string; // YYYY-MM
+  payment_method: 'cash' | 'telebirr' | 'bank' | 'other';
+  reference: string | null;
+  receipt_no: string;
+  paid_at: string;
+  received_by: string;
+  created_at: string;
+}
+
+export interface FinanceTransaction {
+  id: string;
+  type: 'income' | 'expense';
+  category: string;
+  amount_etb: number;
+  description: string;
+  payment_method: 'cash' | 'telebirr' | 'bank' | 'other';
+  reference: string | null;
+  occurred_at: string;
+  created_by: string;
   created_at: string;
 }
 
@@ -407,6 +458,7 @@ export interface StudyExamPayment {
   phone: string;
   transaction_ref: string;
   amount: number;
+  receipt_no?: string | null;
   status: StudyPaymentStatus;
   reviewer_note: string | null;
   reviewed_by: string | null;

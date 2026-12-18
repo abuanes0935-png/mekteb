@@ -20,6 +20,7 @@ import { apiFetch, formatDate, useAppData, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { isValidRole, perms } from '../shared/roles.ts';
 import type {
+  FinanceTransaction,
   PayrollAdjustment,
   PayrollRun,
   PayrollRunLine,
@@ -28,7 +29,11 @@ import type {
   Role,
   SalaryRecord,
   StudentStatus,
+  StudentTuitionPayment,
 } from '../shared/types.ts';
+
+const ethiopiaDate = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Addis_Ababa' }).format(new Date());
+const ethiopiaMonth = () => ethiopiaDate().slice(0, 7);
 
 interface PayrollPayload {
   staffUsers: PublicUser[];
@@ -51,6 +56,28 @@ interface FinanceTuitionStudent {
   status: StudentStatus;
   start_date: string | null;
   created_at: string;
+}
+
+interface FinanceTransactionsPayload {
+  transactions: FinanceTransaction[];
+}
+
+interface TuitionArrears {
+  student_id: string;
+  student_name: string;
+  student_phone: string;
+  unpaid_months: string[];
+  unpaid_month_count: number;
+}
+
+interface TuitionProofItem { id: string; student_id: string; student_name: string; student_phone: string; amount_etb: number; covered_month: string; payment_method: 'telebirr' | 'bank'; reference: string | null; paid_at: string; image_data_url: string; status: 'pending' | 'approved' | 'rejected'; review_note: string | null; created_at: string; }
+
+interface TuitionProofsPayload { proofs: TuitionProofItem[]; }
+
+interface TuitionPaymentsPayload {
+  payments: StudentTuitionPayment[];
+  arrears: TuitionArrears[];
+  current_month: string;
 }
 
 interface FinanceOverviewPayload {
@@ -94,8 +121,37 @@ export function PayrollPage() {
   const initialTabParam = searchParams.get('tab');
   const [data, setData] = useState<PayrollPayload | null>(null);
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
+  const [overviewUnavailable, setOverviewUnavailable] = useState(false);
+  const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
+  const [transactionsUnavailable, setTransactionsUnavailable] = useState(false);
+  const [tuitionPayments, setTuitionPayments] = useState<StudentTuitionPayment[]>([]);
+  const [tuitionPaymentsUnavailable, setTuitionPaymentsUnavailable] = useState(false);
+  const [tuitionProofs, setTuitionProofs] = useState<TuitionProofItem[]>([]);
+  const [tuitionProofsUnavailable, setTuitionProofsUnavailable] = useState(false);
+  const [tuitionArrears, setTuitionArrears] = useState<TuitionArrears[]>([]);
+  const [tuitionPaymentForm, setTuitionPaymentForm] = useState({
+    student_id: '',
+    amount_etb: '',
+    covered_month: ethiopiaMonth(),
+    payment_method: 'cash' as 'cash' | 'telebirr' | 'bank' | 'other',
+    reference: '',
+    paid_at: ethiopiaDate(),
+  });
+  const [transactionFrom, setTransactionFrom] = useState(() => `${ethiopiaMonth()}-01`);
+  const [transactionTo, setTransactionTo] = useState(() => ethiopiaDate());
+  const [transactionGrouping, setTransactionGrouping] = useState<'day' | 'month' | 'year'>('day');
+  const [transactionForm, setTransactionForm] = useState({
+    type: 'income' as 'income' | 'expense',
+    category: '',
+    amount_etb: '',
+    description: '',
+    payment_method: 'cash' as 'cash' | 'telebirr' | 'bank' | 'other',
+    reference: '',
+    occurred_at: ethiopiaDate(),
+  });
+  const [transactionRequest, setTransactionRequest] = useState<{ fingerprint: string; key: string } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'runs' | 'tuition' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
+  const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
     if (canViewAll && initialTabParam === 'tuition') return 'tuition';
     return canViewAll ? 'runs' : 'mySlips';
   });
@@ -106,7 +162,7 @@ export function PayrollPage() {
     paid_months: '1',
     fee_amount_etb: '1500',
   });
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [selectedMonth, setSelectedMonth] = useState(() => ethiopiaMonth());
   const [busy, setBusy] = useState(false);
 
   // Modals
@@ -114,13 +170,13 @@ export function PayrollPage() {
   const [salaryForm, setSalaryForm] = useState({
     user_id: '',
     monthly_salary: '',
-    effective_from: new Date().toISOString().slice(0, 10),
+    effective_from: ethiopiaDate(),
   });
 
   const [adjModal, setAdjModal] = useState(false);
   const [adjForm, setAdjForm] = useState({
     user_id: '',
-    month: new Date().toISOString().slice(0, 7),
+    month: ethiopiaMonth(),
     type: 'bonus' as 'bonus' | 'deduction',
     amount: '',
     reason: '',
@@ -141,14 +197,31 @@ export function PayrollPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, overviewRes] = await Promise.all([
+      const [res, overviewRes, transactionsRes, tuitionPaymentsRes, tuitionProofsRes] = await Promise.all([
         apiFetch<PayrollPayload>('/api/payroll', { role: activeRole }),
         canViewAll
-          ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).catch(() => null)
-          : Promise.resolve(null),
+          ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).then((payload) => ({ data: payload, unavailable: false })).catch(() => ({ data: null, unavailable: true }))
+          : Promise.resolve({ data: null, unavailable: false }),
+        canViewAll
+          ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ transactions: [], unavailable: true }))
+          : Promise.resolve({ transactions: [], unavailable: false }),
+        canViewAll
+          ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ payments: [], arrears: [], current_month: ethiopiaMonth(), unavailable: true }))
+          : Promise.resolve({ payments: [], arrears: [], current_month: ethiopiaMonth(), unavailable: false }),
+        canViewAll
+          ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ proofs: [], unavailable: true }))
+          : Promise.resolve({ proofs: [], unavailable: false }),
       ]);
       setData(res);
-      setOverview(overviewRes);
+      setOverview(overviewRes.data);
+      setOverviewUnavailable(overviewRes.unavailable);
+      setTransactions(transactionsRes.transactions ?? []);
+      setTransactionsUnavailable(transactionsRes.unavailable);
+      setTuitionPayments(tuitionPaymentsRes.payments ?? []);
+      setTuitionPaymentsUnavailable(tuitionPaymentsRes.unavailable);
+      setTuitionProofs(tuitionProofsRes.proofs ?? []);
+      setTuitionProofsUnavailable(tuitionProofsRes.unavailable);
+      setTuitionArrears(tuitionPaymentsRes.arrears ?? []);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
         referral_by_role: res?.settings?.referral_by_role ?? {},
@@ -164,7 +237,7 @@ export function PayrollPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeRole, canViewAll, toast]);
+  }, [activeRole, canViewAll, toast, transactionFrom, transactionTo]);
 
   useEffect(() => {
     load();
@@ -176,6 +249,151 @@ export function PayrollPage() {
       setTab('tuition');
     }
   }, [canViewAll, searchParams]);
+
+  function handleExportTransactions() {
+    const header = ['Date', 'Type', 'Category', 'Description', 'Payment method', 'Reference', 'Amount ETB'];
+    // Prevent spreadsheet formula injection from user-controlled text fields.
+    const safeCsvText = (value: string) => /^\s*[=+\-@]/.test(value) ? "'" + value : value;
+    const rows = transactions.map((item) => [
+      item.occurred_at.slice(0, 10), item.type, safeCsvText(item.category), safeCsvText(item.description),
+      safeCsvText(item.payment_method), safeCsvText(item.reference ?? ''), item.amount_etb.toFixed(2),
+    ]);
+    const csv = [header, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `finance-transactions-${transactionFrom}-to-${transactionTo}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function handlePrintTuitionReceipt(payment: StudentTuitionPayment) {
+    const popup = window.open('', '_blank', 'width=720,height=760');
+    if (!popup) {
+      toast.error(t('popupBlocked'));
+      return;
+    }
+    const htmlEntities: Record<string, string> = {
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    };
+    const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => htmlEntities[char] ?? char);
+    const rows = [
+      [t('student'), payment.student_name],
+      [t('phone'), payment.student_phone],
+      [t('coveredMonth'), payment.covered_month],
+      [t('transactionDate'), formatDate(payment.paid_at)],
+      [t('paymentMethod'), payment.payment_method],
+      [t('transactionReference'), payment.reference || '—'],
+      [t('amountEtb'), `${payment.amount_etb.toLocaleString()} ${t('birr')}`],
+    ];
+    popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(payment.receipt_no)}</title><style>
+      body{font-family:Arial,sans-serif;padding:36px;color:#172033}main{max-width:620px;margin:auto;border:1px solid #ddd;padding:28px}
+      h1{text-align:center;margin:0 0 6px}p{text-align:center;color:#555;margin:0 0 24px}.receipt{font-size:20px;font-weight:bold;text-align:center;margin:20px}
+      table{width:100%;border-collapse:collapse}td{padding:11px 8px;border-bottom:1px solid #eee}td:first-child{color:#555;width:42%}
+      footer{margin-top:28px;text-align:center;color:#666;font-size:12px}
+    </style></head><body><main><h1>Al-Falah Academy</h1><p>${escapeHtml(t('tuitionPaymentHistory'))}</p>
+      <div class="receipt">${escapeHtml(payment.receipt_no)}</div><table>${rows.map(([label, value]) => `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td></tr>`).join('')}</table>
+      <footer>Al-Falah Academy · ${escapeHtml(t('printReceipt'))}</footer></main><script>window.onload=()=>window.print()</script></body></html>`);
+    popup.document.close();
+  }
+
+  async function handleReviewTuitionProof(proofId: string, decision: 'approve' | 'reject') {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/finance/tuition-proofs/${proofId}/review`, {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({ decision }),
+      });
+      toast.success(decision === 'approve' ? 'Payment proof approved' : 'Payment proof rejected');
+      await load();
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveTuitionPayment(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/finance/tuition-payments', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({ ...tuitionPaymentForm, amount_etb: Number(tuitionPaymentForm.amount_etb) }),
+      });
+      toast.success(t('saved'));
+      setTuitionPaymentForm((prev) => ({ ...prev, amount_etb: '', reference: '' }));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveTransaction(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    const requestPayload = {
+      ...transactionForm,
+      amount_etb: Number(transactionForm.amount_etb),
+    };
+    const fingerprint = JSON.stringify(requestPayload);
+    let savedRequest: { fingerprint: string; key: string } | null = null;
+    try {
+      const raw = sessionStorage.getItem('al-falah-finance-transaction-request');
+      if (raw) savedRequest = JSON.parse(raw) as { fingerprint: string; key: string };
+    } catch {
+      savedRequest = null;
+    }
+    const previousRequest = transactionRequest?.fingerprint === fingerprint
+      ? transactionRequest
+      : savedRequest?.fingerprint === fingerprint ? savedRequest : null;
+    const requestKey = previousRequest?.key ?? crypto.randomUUID();
+    const currentRequest = { fingerprint, key: requestKey };
+    setTransactionRequest(currentRequest);
+    try {
+      sessionStorage.setItem('al-falah-finance-transaction-request', JSON.stringify(currentRequest));
+    } catch {
+      // The in-memory key still protects retries while this page remains open.
+    }
+    try {
+      await apiFetch('/api/finance/transactions', {
+        method: 'POST',
+        role: activeRole,
+        body: JSON.stringify({
+          ...requestPayload,
+          idempotency_key: requestKey,
+        }),
+      });
+      setTransactionRequest(null);
+      try {
+        sessionStorage.removeItem('al-falah-finance-transaction-request');
+      } catch {
+        // The request has already been confirmed by the server.
+      }
+      toast.success(t('saved'));
+      setTransactionForm((prev) => ({
+        ...prev,
+        category: '',
+        amount_etb: '',
+        description: '',
+        reference: '',
+        occurred_at: ethiopiaDate(),
+      }));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handlePrepareRun() {
     setBusy(true);
@@ -343,6 +561,7 @@ export function PayrollPage() {
   const tabs: Array<{ key: typeof tab; label: string; show: boolean }> = [
     { key: 'runs', label: t('runs'), show: canViewAll },
     { key: 'tuition', label: t('tuitionLedgerTab'), show: canViewAll },
+    { key: 'transactions', label: t('financeTransactionsTab'), show: canViewAll },
     { key: 'salaries', label: t('salaries'), show: canViewAll },
     { key: 'adjustments', label: t('adjustments'), show: canViewAll },
     { key: 'settings', label: t('settings'), show: canSetMoney },
@@ -370,12 +589,19 @@ export function PayrollPage() {
   const filteredTuitionStudents = (overview?.students ?? []).filter((s) =>
     tuitionFilter === 'all' ? true : s.status === tuitionFilter
   );
+  const transactionReportRows = Object.values(transactions.reduce<Record<string, { period: string; income: number; expense: number }>>((groups, item) => {
+    const date = item.occurred_at.slice(0, 10);
+    const period = transactionGrouping === 'year' ? date.slice(0, 4) : transactionGrouping === 'month' ? date.slice(0, 7) : date;
+    if (!groups[period]) groups[period] = { period, income: 0, expense: 0 };
+    groups[period][item.type] += item.amount_etb;
+    return groups;
+  }, {})).sort((a, b) => b.period.localeCompare(a.period));
 
   return (
     <div>
       <PageHeader
-        title={t('payroll')}
-        sub={t('payrollSub')}
+        title={canViewAll ? t('financePayroll') : t('payroll')}
+        sub={canViewAll ? t('financeManagementSub') : t('payrollSub')}
         actions={
           <>
             {canSetMoney && tab === 'salaries' && (
@@ -393,6 +619,12 @@ export function PayrollPage() {
           </>
         }
       />
+
+      {canViewAll && overviewUnavailable && (
+        <div role="status" className="mb-5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-foreground">
+          {t('financeOverviewUnavailable')}
+        </div>
+      )}
 
       {canViewAll && overview && (
         <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -470,6 +702,144 @@ export function PayrollPage() {
         </Card>
       ) : (
         <>
+          {/* INCOME & EXPENSE TRANSACTIONS TAB */}
+          {tab === 'transactions' && canViewAll && (
+            <div className="space-y-5">
+              <Card>
+                <div className="mb-4">
+                  <h2 className="text-base font-semibold text-foreground">{t('addFinanceTransaction')}</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">{t('financeTransactionNote')}</p>
+                </div>
+                <form onSubmit={handleSaveTransaction} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <Field label={t('transactionType')}>
+                    <Select value={transactionForm.type} onChange={(e) => setTransactionForm((p) => ({ ...p, type: e.target.value === 'expense' ? 'expense' : 'income' }))}>
+                      <option value="income">{t('income')}</option>
+                      <option value="expense">{t('expense')}</option>
+                    </Select>
+                  </Field>
+                  <Field label={t('transactionCategory')}>
+                    <Input required maxLength={80} value={transactionForm.category} onChange={(e) => setTransactionForm((p) => ({ ...p, category: e.target.value }))} placeholder={t('transactionCategoryPlaceholder')} />
+                  </Field>
+                  <Field label={t('amountEtb')}>
+                    <Input required type="number" min="0.01" max="100000000" step="0.01" value={transactionForm.amount_etb} onChange={(e) => setTransactionForm((p) => ({ ...p, amount_etb: e.target.value }))} />
+                  </Field>
+                  <Field label={t('paymentMethod')}>
+                    <Select value={transactionForm.payment_method} onChange={(e) => setTransactionForm((p) => ({ ...p, payment_method: e.target.value as typeof p.payment_method }))}>
+                      <option value="cash">{t('cash')}</option>
+                      <option value="telebirr">Telebirr</option>
+                      <option value="bank">{t('bankTransfer')}</option>
+                      <option value="other">{t('other')}</option>
+                    </Select>
+                  </Field>
+                  <Field label={t('transactionDate')}>
+                    <Input required type="date" value={transactionForm.occurred_at} onChange={(e) => setTransactionForm((p) => ({ ...p, occurred_at: e.target.value }))} />
+                  </Field>
+                  <Field label={t('transactionReference')}>
+                    <Input maxLength={120} value={transactionForm.reference} onChange={(e) => setTransactionForm((p) => ({ ...p, reference: e.target.value }))} />
+                  </Field>
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <Field label={t('description')}>
+                      <Textarea required rows={2} maxLength={500} value={transactionForm.description} onChange={(e) => setTransactionForm((p) => ({ ...p, description: e.target.value }))} />
+                    </Field>
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
+                    <Button type="submit" disabled={busy || !transactionForm.category.trim() || !transactionForm.description.trim() || !(Number(transactionForm.amount_etb) > 0)}>
+                      <Plus className="size-4" />
+                      {t('saveTransaction')}
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+
+              <Card>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 sm:items-end">
+                  <Field label={t('from')}>
+                    <Input type="date" value={transactionFrom} max={transactionTo || undefined} onChange={(e) => setTransactionFrom(e.target.value)} />
+                  </Field>
+                  <Field label={t('to')}>
+                    <Input type="date" value={transactionTo} min={transactionFrom || undefined} onChange={(e) => setTransactionTo(e.target.value)} />
+                  </Field>
+                  <Field label={t('reportGrouping')}>
+                    <Select value={transactionGrouping} onChange={(e) => setTransactionGrouping(e.target.value as typeof transactionGrouping)}>
+                      <option value="day">{t('daily')}</option>
+                      <option value="month">{t('monthly')}</option>
+                      <option value="year">{t('yearly')}</option>
+                    </Select>
+                  </Field>
+                  <Button type="button" variant="outline" onClick={handleExportTransactions} disabled={transactions.length === 0}>{t('exportCsv')}</Button>
+                </div>
+              </Card>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <StatCard label={t('totalIncome')} value={transactionsUnavailable ? '—' : `${transactions.filter((x) => x.type === 'income').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Banknote} />
+                <StatCard label={t('totalExpenses')} value={transactionsUnavailable ? '—' : `${transactions.filter((x) => x.type === 'expense').reduce((n, x) => n + x.amount_etb, 0).toLocaleString()} ${t('birr')}`} icon={Wallet} />
+                <StatCard label={t('netCashFlow')} value={transactionsUnavailable ? '—' : `${(transactions.reduce((n, x) => n + (x.type === 'income' ? x.amount_etb : -x.amount_etb), 0)).toLocaleString()} ${t('birr')}`} icon={FileText} />
+              </div>
+
+              <Card>
+                <h2 className="mb-3 font-semibold text-foreground">{t('reportSummary')}</h2>
+                {transactionsUnavailable ? <EmptyState message={t('financeLedgerUnavailable')} /> : transactionReportRows.length === 0 ? <EmptyState message={t('noTransactionsYet')} /> : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[520px] text-left text-sm">
+                      <thead><tr className="border-b border-border text-xs text-muted-foreground">
+                        <th className="px-2 py-2">{t('period')}</th><th className="px-2 py-2 text-right">{t('income')}</th><th className="px-2 py-2 text-right">{t('expense')}</th><th className="px-2 py-2 text-right">{t('netCashFlow')}</th>
+                      </tr></thead>
+                      <tbody>{transactionReportRows.map((row) => (
+                        <tr key={row.period} className="border-b border-border/70 last:border-0">
+                          <td className="px-2 py-3 font-medium">{row.period}</td>
+                          <td className="px-2 py-3 text-right font-mono tabular-nums">{row.income.toLocaleString()} {t('birr')}</td>
+                          <td className="px-2 py-3 text-right font-mono tabular-nums">{row.expense.toLocaleString()} {t('birr')}</td>
+                          <td className="px-2 py-3 text-right font-mono font-semibold tabular-nums">{(row.income - row.expense).toLocaleString()} {t('birr')}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+
+              <Card>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-semibold text-foreground">{t('transactionHistory')}</h2>
+                  <span className="text-xs text-muted-foreground">{transactions.length} {t('records')}</span>
+                </div>
+                {transactionsUnavailable ? (
+                  <EmptyState message={t('financeLedgerUnavailable')} />
+                ) : transactions.length === 0 ? (
+                  <EmptyState message={t('noTransactionsYet')} />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[760px] text-left text-sm">
+                      <thead><tr className="border-b border-border text-xs text-muted-foreground">
+                        <th className="px-2 py-2">{t('transactionDate')}</th>
+                        <th className="px-2 py-2">{t('transactionType')}</th>
+                        <th className="px-2 py-2">{t('transactionCategory')}</th>
+                        <th className="px-2 py-2">{t('description')}</th>
+                        <th className="px-2 py-2">{t('paymentMethod')}</th>
+                        <th className="px-2 py-2">{t('transactionReference')}</th>
+                        <th className="px-2 py-2 text-right">{t('amountEtb')}</th><th className="px-2 py-2">{t('actions')}</th>
+                      </tr></thead>
+                      <tbody>
+                        {transactions.map((item) => (
+                          <tr key={item.id} className="border-b border-border/70 last:border-0">
+                            <td className="px-2 py-3 whitespace-nowrap">{formatDate(item.occurred_at)}</td>
+                            <td className="px-2 py-3"><StatusTag status={item.type} /></td>
+                            <td className="px-2 py-3">{item.category}</td>
+                            <td className="px-2 py-3 max-w-xs">{item.description}</td>
+                            <td className="px-2 py-3">{item.payment_method}</td>
+                            <td className="px-2 py-3 font-mono text-xs">{item.reference || '—'}</td>
+                            <td className={cn('px-2 py-3 text-right font-mono font-semibold tabular-nums', item.type === 'income' ? 'text-success' : 'text-destructive')}>
+                              {item.type === 'expense' ? '−' : '+'}{item.amount_etb.toLocaleString()} {t('birr')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
+
           {/* RUNS TAB */}
           {tab === 'runs' && (
             <div className="space-y-6">
@@ -621,7 +991,116 @@ export function PayrollPage() {
 
           {/* TUITION & REVENUE TAB */}
           {tab === 'tuition' && canViewAll && (
-            <Card>
+            <div className="space-y-5">
+              <Card>
+                <div className="mb-4">
+                  <h2 className="text-base font-semibold text-foreground">{t('recordTuitionPayment')}</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">{t('tuitionPaymentNote')}</p>
+                </div>
+                <form onSubmit={handleSaveTuitionPayment} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <Field label={t('student')}>
+                    <Select required value={tuitionPaymentForm.student_id} onChange={(e) => setTuitionPaymentForm((p) => ({ ...p, student_id: e.target.value }))}>
+                      <option value="">{t('selectStudent')}</option>
+                      {(overview?.students ?? []).filter((student) => student.status === 'approved' && student.enrollment_type !== 'trial').map((student) => (
+                        <option key={student.id} value={student.id}>{student.full_name} — {student.phone}</option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label={t('amountEtb')}>
+                    <Input required type="number" min="0.01" max="100000000" step="0.01" value={tuitionPaymentForm.amount_etb} onChange={(e) => setTuitionPaymentForm((p) => ({ ...p, amount_etb: e.target.value }))} />
+                  </Field>
+                  <Field label={t('coveredMonth')}>
+                    <Input required type="month" value={tuitionPaymentForm.covered_month} onChange={(e) => setTuitionPaymentForm((p) => ({ ...p, covered_month: e.target.value }))} />
+                  </Field>
+                  <Field label={t('paymentMethod')}>
+                    <Select value={tuitionPaymentForm.payment_method} onChange={(e) => setTuitionPaymentForm((p) => ({ ...p, payment_method: e.target.value as typeof p.payment_method }))}>
+                      <option value="cash">{t('cash')}</option><option value="telebirr">Telebirr</option><option value="bank">{t('bankTransfer')}</option><option value="other">{t('other')}</option>
+                    </Select>
+                  </Field>
+                  <Field label={t('transactionDate')}>
+                    <Input required type="date" value={tuitionPaymentForm.paid_at} onChange={(e) => setTuitionPaymentForm((p) => ({ ...p, paid_at: e.target.value }))} />
+                  </Field>
+                  <Field label={t('transactionReference')}>
+                    <Input maxLength={120} value={tuitionPaymentForm.reference} onChange={(e) => setTuitionPaymentForm((p) => ({ ...p, reference: e.target.value }))} />
+                  </Field>
+                  <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
+                    <Button type="submit" disabled={busy || !tuitionPaymentForm.student_id || !(Number(tuitionPaymentForm.amount_etb) > 0)}>
+                      <Plus className="size-4" />{t('saveTuitionPayment')}
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+              <Card>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="font-semibold text-foreground">Student payment receipt review</h2>
+                  <span className="text-xs text-muted-foreground">{tuitionProofsUnavailable ? '—' : `${tuitionProofs.filter((proof) => proof.status === 'pending').length} pending`}</span>
+                </div>
+                {tuitionProofsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionProofs.filter((proof) => proof.status === 'pending').length === 0 ? <EmptyState message="No payment receipts waiting for review." /> : (
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {tuitionProofs.filter((proof) => proof.status === 'pending').map((proof) => (
+                      <div key={proof.id} className="rounded-xl border border-border p-3">
+                        <div className="mb-2 flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold">{proof.student_name}</p><p className="text-xs text-muted-foreground">{proof.student_phone}</p></div><span className="rounded-full bg-amber-500/10 px-2 py-1 text-xs font-semibold text-amber-700">Pending</span></div>
+                        <div className="mb-3 grid grid-cols-2 gap-2 text-xs"><p>Month: <strong>{proof.covered_month}</strong></p><p>Amount: <strong>{proof.amount_etb.toLocaleString()} ETB</strong></p><p>Method: {proof.payment_method}</p><p>Reference: {proof.reference || '—'}</p><p className="col-span-2">Paid: {formatDate(proof.paid_at)}</p></div>
+                        <a href={proof.image_data_url} target="_blank" rel="noreferrer" className="block"><img src={proof.image_data_url} alt="Student payment receipt" className="max-h-72 w-full rounded-lg border border-border object-contain bg-muted" /></a>
+                        <div className="mt-3 flex flex-wrap justify-end gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => handleReviewTuitionProof(proof.id, 'reject')}>Reject</Button><Button size="sm" disabled={busy} onClick={() => handleReviewTuitionProof(proof.id, 'approve')}><Check className="size-3.5" />Approve & issue receipt</Button></div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+              <Card>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-semibold text-foreground">{t('unpaidTuitionMonths')}</h2>
+                  <span className="text-xs text-muted-foreground">{tuitionPaymentsUnavailable ? '—' : `${tuitionArrears.length} ${t('students')}`}</span>
+                </div>
+                <p className="mb-3 text-xs text-muted-foreground">{t('unpaidTuitionMonthsNote')}</p>
+                {tuitionPaymentsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionArrears.length === 0 ? <EmptyState message={t('noUnpaidTuitionMonths')} /> : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[620px] text-left text-sm">
+                      <thead><tr className="border-b border-border text-xs text-muted-foreground">
+                        <th className="px-2 py-2">{t('student')}</th>
+                        <th className="px-2 py-2">{t('unpaidMonths')}</th>
+                        <th className="px-2 py-2 text-right">{t('monthCount')}</th>
+                      </tr></thead>
+                      <tbody>{tuitionArrears.map((item) => (
+                        <tr key={item.student_id} className="border-b border-border/70 last:border-0">
+                          <td className="px-2 py-3"><div className="font-medium">{item.student_name}</div><div className="text-xs text-muted-foreground">{item.student_phone}</div></td>
+                          <td className="px-2 py-3">{item.unpaid_months.join(', ')}</td>
+                          <td className="px-2 py-3 text-right font-mono font-semibold">{item.unpaid_month_count}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+              <Card>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="font-semibold text-foreground">{t('tuitionPaymentHistory')}</h2>
+                  <span className="text-xs text-muted-foreground">{tuitionPaymentsUnavailable ? '—' : `${tuitionPayments.length} ${t('records')}`}</span>
+                </div>
+                {tuitionPaymentsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionPayments.length === 0 ? <EmptyState message={t('noTuitionPayments')} /> : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[760px] text-left text-sm">
+                      <thead><tr className="border-b border-border text-xs text-muted-foreground">
+                        <th className="px-2 py-2">{t('transactionDate')}</th><th className="px-2 py-2">{t('student')}</th>
+                        <th className="px-2 py-2">{t('coveredMonth')}</th><th className="px-2 py-2">{t('paymentMethod')}</th>
+                        <th className="px-2 py-2">{t('receiptNumber')}</th><th className="px-2 py-2 text-right">{t('amountEtb')}</th><th className="px-2 py-2">{t('actions')}</th>
+                      </tr></thead>
+                      <tbody>{tuitionPayments.map((payment) => (
+                        <tr key={payment.id} className="border-b border-border/70 last:border-0">
+                          <td className="px-2 py-3 whitespace-nowrap">{formatDate(payment.paid_at)}</td>
+                          <td className="px-2 py-3"><div className="font-medium">{payment.student_name}</div><div className="text-xs text-muted-foreground">{payment.student_phone}</div></td>
+                          <td className="px-2 py-3">{payment.covered_month}</td><td className="px-2 py-3">{payment.payment_method}</td>
+                          <td className="px-2 py-3 font-mono text-xs">{payment.receipt_no}</td>
+                          <td className="px-2 py-3 text-right font-mono font-semibold">{payment.amount_etb.toLocaleString()} {t('birr')}</td>
+                          <td className="px-2 py-3"><Button size="sm" variant="outline" onClick={() => handlePrintTuitionReceipt(payment)}><Printer className="size-3.5" />{t('printReceipt')}</Button></td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+              <Card>
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
                   {(['all', 'pending', 'approved'] as const).map((statusKey) => (
@@ -748,7 +1227,8 @@ export function PayrollPage() {
                   ]}
                 />
               )}
-            </Card>
+              </Card>
+            </div>
           )}
 
           {/* SALARIES TAB */}
@@ -799,7 +1279,7 @@ export function PayrollPage() {
                                   setSalaryForm({
                                     user_id: u.id,
                                     monthly_salary: String(currentSalaryOf(u.id)),
-                                    effective_from: new Date().toISOString().slice(0, 10),
+                                    effective_from: ethiopiaDate(),
                                   });
                                   setSalaryModal(true);
                                 }}

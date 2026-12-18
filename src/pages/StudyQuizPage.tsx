@@ -13,7 +13,7 @@ import {
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Button, Card, EmptyState, Field, Input, PageHeader, Select, StatusTag, Textarea, cn } from '../components/ui.tsx';
 import { SAFINAT_CHAPTERS } from '../data/safinatChapters.ts';
-import { SAFINAT_QUESTIONS, pickBalancedSample, type QuizQuestion } from '../data/safinatQuestions.ts';
+import { pickBalancedSample, type QuizQuestion } from '../data/safinatQuestions.ts';
 import { apiFetch, formatDateTime, useAppData, useToast } from '../lib/api.tsx';
 import { useFirebase } from '../lib/firebaseProvider.tsx';
 import { useI18n } from '../lib/i18n.tsx';
@@ -35,7 +35,7 @@ export function StudyQuizPage() {
   const { data } = useAppData();
   const toast = useToast();
   const { study, stats, refreshStudy, rateCard, recordAnswer, resolveQuestion } = useStudy();
-  const { firebaseUser, syncCloudPayment, syncCloudAttempt } = useFirebase();
+  const { firebaseUser, syncCloudPayment } = useFirebase();
 
   const [mode, setMode] = useState<'practice' | 'full'>('practice');
   const [chapterFilter, setChapterFilter] = useState<string>(initialChapter);
@@ -75,11 +75,11 @@ export function StudyQuizPage() {
 
   const deck = useMemo<QuizQuestion[]>(() => {
     void sessionSeed;
-    let pool = SAFINAT_QUESTIONS.map(resolveQuestion);
-    if (chapterFilter !== 'all') {
+    let pool = (study?.questions ?? []).map(resolveQuestion);
+    if (mode === 'practice' && chapterFilter !== 'all') {
       pool = pool.filter((q) => q.chapter === chapterFilter);
     }
-    if (queueMode === 'due') {
+    if (mode === 'practice' && queueMode === 'due') {
       const cards = study?.progress.cards ?? {};
       const now = Date.now();
       pool = pool.filter((q) => !cards[q.id] || cards[q.id].due <= now);
@@ -88,7 +88,7 @@ export function StudyQuizPage() {
       return pickBalancedSample(pool, 15);
     }
     return pool;
-  }, [chapterFilter, queueMode, mode, sessionSeed, resolveQuestion, study?.progress.cards]);
+  }, [chapterFilter, queueMode, mode, sessionSeed, resolveQuestion, study?.progress.cards, study?.questions]);
 
   useEffect(() => {
     setIdx(0);
@@ -181,9 +181,6 @@ export function StudyQuizPage() {
           responses,
         }),
       });
-      if (firebaseUser?.emailVerified) {
-        void syncCloudAttempt(res.attempt);
-      }
       setSubmittedAttempt(res.attempt);
       toast.success(t('saved'));
       await refreshStudy();
@@ -240,7 +237,7 @@ export function StudyQuizPage() {
               )}
             >
               {!hasFull && <Lock className="size-3.5" />}
-              {t('fullExamMode', { n: SAFINAT_QUESTIONS.length })}
+              {t('fullExamMode', { n: study?.questions.length ?? 0 })}
             </button>
           </div>
 

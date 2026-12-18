@@ -71,6 +71,9 @@ import {
 import {
   deleteSqlTuitionRecord,
   readSqlFinanceLedger,
+  readSqlFinanceTransactions,
+  readSqlFinanceReconciliationSnapshot,
+  upsertSqlFinanceTransaction,
   resolveStudentTuitionEtb,
   syncFinanceSnapshotToSql,
   upsertSqlAdjustment,
@@ -95,6 +98,7 @@ import {
   perms,
   submissionTarget,
 } from './src/shared/roles.ts';
+import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -111,6 +115,7 @@ import type {
   E2eeEnvelope,
   E2eePublicKeyRecord,
   Exam,
+  FinanceTransaction,
   LearnerStudyEvent,
   LeaveReason,
   PayrollAdjustment,
@@ -122,6 +127,8 @@ import type {
   StaffAttendanceStatus,
   StaffMessage,
   Student,
+  StudentTuitionPayment,
+  StudentTuitionProof,
   StudentDailyAttendanceStatus,
   StudentGroup,
   StudentLoginLinkRecord,
@@ -278,6 +285,24 @@ function hashStudentLinkToken(rawToken: string): string {
 }
 
 const studentLinkAttempts = new Map<string, { count: number; resetAt: number }>();
+const studentPinAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkStudentPinRateLimit(key: string): boolean {
+  const now = Date.now();
+  if (studentPinAttempts.size > 2000) {
+    for (const [k, v] of studentPinAttempts.entries()) {
+      if (now > v.resetAt) studentPinAttempts.delete(k);
+    }
+  }
+  const entry = studentPinAttempts.get(key);
+  if (!entry || now > entry.resetAt) {
+    studentPinAttempts.set(key, { count: 1, resetAt: now + 15 * 60_000 });
+    return true;
+  }
+  if (entry.count >= 5) return false;
+  entry.count += 1;
+  return true;
+}
 
 function checkStudentLinkRateLimit(ipKey: string): boolean {
   const now = Date.now();
@@ -309,6 +334,12 @@ function revokeUserLinksAndSessions(
     }
   }
   if (opts.userId) {
+    // Stateless signed sessions can be reconstructed after their DB entry is deleted.
+    // Advance the account-wide cutoff whenever every role is being revoked.
+    if (opts.allRoles) {
+      const account = db.accounts.find((a) => a.id === opts.userId);
+      if (account) account.sessions_revoked_before = Date.now();
+    }
     for (const [tok, sess] of Object.entries(db.sessions)) {
       if (sess.userId === opts.userId && (opts.allRoles || sess.role === 'student')) {
         delete db.sessions[tok];
@@ -1604,6 +1635,25 @@ function isRoomLiveFlagActive(db: ReturnType<typeof loadDb>, room: LiveRoomState
   return room.roomId === 'main' ? Boolean(db.liveStream.is_live) : Boolean(room.broadcast.active);
 }
 
+
+function getTrustedEthiopiaTimeInfo(): { time: string; date: string; minutes: number } {
+  const now = new Date();
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Addis_Ababa',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = formatter.formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? '';
+  const time = `${part('hour')}:${part('minute')}`;
+  const date = `${part('year')}-${part('month')}-${part('day')}`;
+  return { time, date, minutes: parseMinutesHHMM(time) ?? 0 };
+}
+
 function getLocalTimeInfo(localTime?: string, localDate?: string): { time: string; date: string; minutes: number } {
   const now = new Date();
   const validTime = typeof localTime === 'string' && parseMinutesHHMM(localTime) !== null ? localTime : null;
@@ -2027,8 +2077,8 @@ async function startServer() {
   // Auth & setup endpoints
   app.get('/api/auth/setup-status', (_req, res) => {
     const db = loadDb();
-    const hasAdmin = db.accounts.some((a) => a.roles.includes('admin'));
-    res.json({ hasAdmin });
+    const hasAdmin = db.accounts.some((a) => a.is_active && a.roles.includes('admin'));
+    res.json({ hasAdmin, setupKeyRequired: process.env.NODE_ENV === 'production' });
   });
 
   app.get('/api/live-stream', requireAuth, (req: AuthedRequest, res) => {
@@ -2059,11 +2109,13 @@ async function startServer() {
 
   app.post('/api/auth/setup', (req, res) => {
     const db = loadDb();
-    if (db.accounts.some((a) => a.roles.includes('admin'))) {
+    if (db.accounts.some((a) => a.is_active && a.roles.includes('admin'))) {
       res.status(400).json({ error: 'Setup is already complete' });
       return;
     }
-    const { fullName, email, password } = req.body as { fullName?: string; email?: string; password?: string };
+    const { fullName, email, password, setupKey } = req.body as {
+      fullName?: string; email?: string; password?: string; setupKey?: string;
+    };
     if (!fullName?.trim() || !email?.trim() || !password || password.length < 8) {
       res.status(400).json({ error: 'Valid name, email, and password (8+ chars) required' });
       return;
@@ -2072,17 +2124,47 @@ async function startServer() {
       res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
       return;
     }
-    const admin: AccountRecord = {
+    if (process.env.NODE_ENV === 'production') {
+      const expected = (process.env.INITIAL_ADMIN_SETUP_KEY ?? '').trim();
+      const supplied = (setupKey ?? '').trim();
+      if (!expected) {
+        res.status(503).json({ error: 'INITIAL_ADMIN_SETUP_KEY is not configured' });
+        return;
+      }
+      const expectedHash = crypto.createHash('sha256').update(expected).digest();
+      const suppliedHash = crypto.createHash('sha256').update(supplied).digest();
+      if (!supplied || !crypto.timingSafeEqual(expectedHash, suppliedHash)) {
+        res.status(403).json({ error: 'Invalid initial setup key' });
+        return;
+      }
+    }
+    const existingSeedAdmin = db.accounts.find((a) =>
+      isExclusiveAdminEmail(a.email) && a.id === 'u-admin' &&
+      a.password === 'Demo1234!' && !a.is_active
+    );
+    const existingExclusiveAdmin = db.accounts.find((a) =>
+      isExclusiveAdminEmail(a.email) && a.roles.some((r) => isAdminOrOwnerRole(r))
+    );
+    if (existingExclusiveAdmin && existingExclusiveAdmin !== existingSeedAdmin) {
+      res.status(400).json({ error: 'Setup is already complete' });
+      return;
+    }
+    const admin: AccountRecord = existingSeedAdmin ?? {
       id: makeId('u'),
       email: EXCLUSIVE_ADMIN_EMAIL,
-      password: hashPassword(password),
-      full_name: fullName.trim(),
+      password: '',
+      full_name: '',
       phone: '',
       is_active: true,
       roles: ['owner', 'admin'],
       created_at: new Date().toISOString(),
     };
-    db.accounts.push(admin);
+    admin.email = EXCLUSIVE_ADMIN_EMAIL;
+    admin.password = hashPassword(password);
+    admin.full_name = fullName.trim();
+    admin.is_active = true;
+    admin.roles = ['owner', 'admin'];
+    if (!db.accounts.includes(admin)) db.accounts.push(admin);
     saveDb();
     res.json({ ok: true, user: sanitizeAccount(admin) });
   });
@@ -2264,6 +2346,37 @@ async function startServer() {
     });
   }
 
+  app.post('/api/auth/student-pin-login', (req, res) => {
+    const ip = (req.ip || req.socket?.remoteAddress || 'unknown').toString();
+    const studentId = typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const ipKey = `student-pin:ip:${ip}`;
+    const accountKey = `student-pin:account:${studentId.toLowerCase() || 'unknown'}`;
+    if (!checkStudentPinRateLimit(ipKey) || !checkStudentPinRateLimit(accountKey)) {
+      res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(studentId) || !/^\d{6}$/.test(pin)) {
+      res.status(401).json({ error: 'Invalid student ID or PIN' });
+      return;
+    }
+    const db = loadDb();
+    const account = db.accounts.find((a) => a.student_id === studentId && a.roles.includes('student'));
+    const pinCheck = account?.student_pin_hash ? verifyPassword(pin, account.student_pin_hash) : { ok: false, needsRehash: false };
+    if (!account || !account.is_active || !pinCheck.ok) {
+      res.status(401).json({ error: 'Invalid student ID or PIN' });
+      return;
+    }
+    // Clear only this account's failed attempts. Keep the IP window so a successful
+    // login to one account cannot reset the shared IP throttle for other student IDs.
+    studentPinAttempts.delete(accountKey);
+    const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
+    const assignedMeeting = ensureStudentAssignedAndCheckLink(db, account, localTime, localDate).assignment;
+    const token = registerSession(db, account, 'student');
+    saveDb();
+    res.json({ token, user: sanitizeAccount(account), assignedMeeting });
+  });
+
   app.post('/api/auth/login-link', (req, res) => {
     completePortalLinkLogin(req, res, false);
   });
@@ -2384,12 +2497,17 @@ async function startServer() {
     if (token) {
       const db = loadDb();
       delete db.sessions[token];
-      if (!hasActiveLiveManagerSession(db)) {
+      const shouldStopBroadcast = !hasActiveLiveManagerSession(db);
+      if (shouldStopBroadcast) {
         db.liveStream.is_live = false;
         db.liveStream.updated_at = new Date().toISOString();
+      }
+      // Commit the session/live-state change before stopping the external stream.
+      // If persistence fails, keep the broadcast running with the durable state.
+      saveDb();
+      if (shouldStopBroadcast) {
         stopNativeBroadcast();
       }
-      saveDb();
     }
     res.json({ ok: true });
   });
@@ -2756,11 +2874,16 @@ async function startServer() {
       res.status(403).json({ error: 'INACTIVE' });
       return;
     }
-    const resolvedRole: Role = account.roles.includes(requestedRole)
-      ? requestedRole
-      : sec.transferCodeRole && account.roles.includes(sec.transferCodeRole)
-      ? sec.transferCodeRole
-      : 'admin';
+    const assignedRole = sec.transferCodeRole;
+    if (
+      !assignedRole ||
+      requestedRole !== assignedRole ||
+      !account.roles.includes(assignedRole)
+    ) {
+      res.status(403).json({ error: 'TRANSFER_CODE_ROLE_MISMATCH' });
+      return;
+    }
+    const resolvedRole: Role = assignedRole;
 
     sec.transferCodeHash = null;
     sec.transferCodeExpiresAt = null;
@@ -2846,7 +2969,7 @@ async function startServer() {
       counts.active = scopedStudents.filter((s) => s.status === 'approved').length;
     }
     if (perms.viewAllSalaries(role)) {
-      const currentMonth = new Date().toISOString().slice(0, 7);
+      const currentMonth = getTrustedEthiopiaTimeInfo().date.slice(0, 7);
       counts.pendingPayments = db.studyExamPayments.filter((p) => p.status === 'pending').length;
       counts.tuitionApprovedEtb = db.students
         .filter((s) => s.status === 'approved')
@@ -2868,7 +2991,16 @@ async function startServer() {
     pruneLiveBroadcastState(mainRoom);
     res.json({
       user: sanitizeAccount(user, { maskExclusiveEmail: isAdminOrOwnerRole(role) }),
-      people: db.accounts.map((a) => sanitizeAccount(a, { maskExclusiveEmail: true })),
+      people: db.accounts
+        .filter((a) => role !== 'student' || a.is_active)
+        .map((a) => {
+          const person = sanitizeAccount(a, { maskExclusiveEmail: true });
+          // Students need staff identities/roles for schedules and encrypted messaging,
+          // but not the private email, phone, or linked student-account metadata.
+          return role === 'student'
+            ? { ...person, email: '', phone: '', student_id: null, created_at: '' }
+            : person;
+        }),
       groups: db.groups,
       courses: db.courses,
       leaveReasons: db.leaveReasons,
@@ -3348,13 +3480,14 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const { full_name, email, phone, password, roles, student_id } = req.body as {
+    const { full_name, email, phone, password, roles, student_id, student_pin } = req.body as {
       full_name?: string;
       email?: string;
       phone?: string;
       password?: string;
       roles?: Role[];
       student_id?: string | null;
+      student_pin?: string;
     };
     if (!full_name?.trim() || !email?.trim() || !password || password.length < 8 || !roles?.length) {
       res.status(400).json({ error: 'Full name, email, 8+ char password, and at least one role are required' });
@@ -3374,6 +3507,14 @@ async function startServer() {
       res.status(400).json({ error: 'An account with this email already exists' });
       return;
     }
+    if (student_pin !== undefined && (!validRoles.includes('student') || !student_id || !db.students.some((st) => st.id === student_id) || !/^\d{6}$/.test(student_pin))) {
+      res.status(400).json({ error: 'A six-digit PIN requires a valid linked student record' });
+      return;
+    }
+    if (student_id && db.accounts.some((a) => a.student_id === student_id && a.roles.includes('student'))) {
+      res.status(400).json({ error: 'This student record already has a login account' });
+      return;
+    }
     const account: AccountRecord = {
       id: makeId('u'),
       email: cleanEmail,
@@ -3383,6 +3524,7 @@ async function startServer() {
       is_active: true,
       roles: validRoles,
       student_id: student_id || null,
+      student_pin_hash: student_pin ? hashPassword(student_pin) : null,
       created_at: new Date().toISOString(),
     };
     if (student_id) {
@@ -3420,28 +3562,63 @@ async function startServer() {
       res.status(404).json({ error: 'Account not found' });
       return;
     }
-    const { full_name, phone, is_active, roles, password, student_id } = req.body as Partial<AccountRecord>;
+    const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
+    const validRoles = roles?.filter((r): r is Role => isValidRole(r));
+    const effectiveRoles = roles && roles.length > 0 ? validRoles! : acc.roles;
+    const effectiveStudentId = student_id !== undefined ? student_id : acc.student_id;
+    if (effectiveRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    if (effectiveStudentId && db.accounts.some((a) => a.id !== acc.id && a.student_id === effectiveStudentId && a.roles.includes('student'))) {
+      res.status(400).json({ error: 'This student record already has a login account' });
+      return;
+    }
+    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || effectiveRoles.includes('student')) && student_pin === undefined) {
+      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
+      return;
+    }
+    if (student_pin !== undefined && (!effectiveRoles.includes('student') || !effectiveStudentId || !/^\d{6}$/.test(student_pin))) {
+      res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
+      return;
+    }
+    if (student_id && !db.students.some((st) => st.id === student_id)) {
+      res.status(400).json({ error: 'Linked student record not found' });
+      return;
+    }
+    if (student_id && db.students.some((st) => st.id === student_id && st.user_id && st.user_id !== acc.id)) {
+      res.status(400).json({ error: 'This student record is already linked to another account' });
+      return;
+    }
+    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || roles?.includes('student')) && student_pin === undefined) {
+      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
+      return;
+    }
     if (full_name !== undefined) acc.full_name = full_name.trim();
     if (phone !== undefined) acc.phone = phone.trim();
     if (is_active !== undefined) acc.is_active = Boolean(is_active);
     if (roles && roles.length > 0) {
-      const validRoles = roles.filter((r): r is Role => isValidRole(r));
-      if (validRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
-        res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-        return;
-      }
-      if (validRoles.length > 0) acc.roles = validRoles;
+      if (validRoles!.length > 0) acc.roles = validRoles!;
     }
     if (password && password.length >= 8) {
       acc.password = hashPassword(password);
       acc.sessions_revoked_before = Date.now();
     }
     if (student_id !== undefined) {
+      if (acc.student_id && acc.student_id !== student_id) {
+        const previousStudent = db.students.find((st) => st.id === acc.student_id);
+        if (previousStudent?.user_id === acc.id) previousStudent.user_id = null;
+      }
       acc.student_id = student_id || null;
+      if (!acc.student_id) acc.student_pin_hash = null;
       if (student_id) {
         const st = db.students.find((s) => s.id === student_id);
         if (st) st.user_id = acc.id;
       }
+    }
+    if (student_pin !== undefined) {
+      acc.student_pin_hash = hashPassword(student_pin);
+      acc.sessions_revoked_before = Date.now();
     }
     if (acc.is_active === false) {
       revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
@@ -3615,6 +3792,9 @@ async function startServer() {
       list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id || s.source === 'website');
     } else if (role === 'media_officer' || role === 'qa') {
       list = list.filter((s) => s.referrer_id === user.id || s.registered_by === user.id);
+    } else if (role === 'student') {
+      // A student account may only retrieve its own linked student record.
+      list = list.filter((s) => s.id === user.student_id || s.user_id === user.id);
     }
     res.json({ students: list });
   });
@@ -3799,12 +3979,14 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.students.unshift(student);
-    pushNotification(db, {
-      target_role: 'finance',
-      title_en: `Pending student registration: ${student.full_name}`,
-      title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
-      link: '/students',
-    });
+    for (const targetRole of ['admin', 'owner'] as Role[]) {
+      pushNotification(db, {
+        target_role: targetRole,
+        title_en: `Pending student registration: ${student.full_name}`,
+        title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
+        link: '/students',
+      });
+    }
     saveDb();
     void upsertSqlTuitionRecord(student, db.courses, user.id).catch((err) =>
       console.error('[cloudsql:finance:student-create]', err)
@@ -3816,6 +3998,7 @@ async function startServer() {
     const role = req.activeRole!;
     const user = req.authUser!;
     const db = loadDb();
+    const financeAdjustmentsToSync: PayrollAdjustment[] = [];
     const st = db.students.find((s) => s.id === req.params.id);
     if (!st) {
       res.status(404).json({ error: 'Student not found' });
@@ -3932,9 +4115,7 @@ async function startServer() {
               created_at: new Date().toISOString(),
             };
             db.payrollAdjustments.unshift(adj);
-            void upsertSqlAdjustment(adj).catch((err) =>
-              console.error('[cloudsql:finance:referral-adj]', err)
-            );
+            financeAdjustmentsToSync.push(adj);
             pushNotification(db, {
               user_id: st.referrer_id,
               title_en: `Referral bonus (${amount} ETB) added for ${st.full_name}`,
@@ -3967,9 +4148,7 @@ async function startServer() {
             created_at: new Date().toISOString(),
           };
           db.payrollAdjustments.unshift(penaltyAdj);
-          void upsertSqlAdjustment(penaltyAdj).catch((err) =>
-            console.error('[cloudsql:finance:penalty-adj]', err)
-          );
+          financeAdjustmentsToSync.push(penaltyAdj);
           pushNotification(db, {
             user_id: group.supervisor_id,
             title_en: `Supervisor penalty (${penaltyAmount} ETB) recorded for ${st.full_name}`,
@@ -4067,6 +4246,11 @@ async function startServer() {
       revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
     }
     saveDb();
+    for (const adjustment of financeAdjustmentsToSync) {
+      void upsertSqlAdjustment(adjustment).catch((err) =>
+        console.error('[cloudsql:finance:student-status-adjustment]', err)
+      );
+    }
     void upsertSqlTuitionRecord(st, db.courses, user.id).catch((err) =>
       console.error('[cloudsql:finance:student-patch]', err)
     );
@@ -4155,13 +4339,17 @@ async function startServer() {
   });
 
   // Groups & Leave Reasons
-  app.get('/api/groups', requireAuth, (_req, res) => {
+  app.get('/api/groups', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
     const db = loadDb();
     res.json({ groups: db.groups, leaveReasons: db.leaveReasons, students: db.students });
   });
 
   app.post('/api/groups', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4184,7 +4372,7 @@ async function startServer() {
   });
 
   app.patch('/api/groups/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4203,7 +4391,7 @@ async function startServer() {
   });
 
   app.delete('/api/groups/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4218,7 +4406,7 @@ async function startServer() {
   });
 
   app.post('/api/leave-reasons', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4244,7 +4432,7 @@ async function startServer() {
   });
 
   app.patch('/api/leave-reasons/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4263,7 +4451,7 @@ async function startServer() {
   });
 
   app.delete('/api/leave-reasons/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (req.activeRole !== 'admin') {
+    if (req.activeRole !== 'admin' && req.activeRole !== 'owner') {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -4278,15 +4466,20 @@ async function startServer() {
     const db = loadDb();
     const role = req.activeRole!;
     const user = req.authUser!;
+    const canReviewAll = role === 'admin' || role === 'owner';
     const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
     const eligibleStudents = db.students.filter(
-      (s) => s.status === 'approved' && (role === 'admin' || (s.group_id && ownGroupIds.has(s.group_id)))
+      (student) => student.status === 'approved'
+        && (canReviewAll || (role === 'supervisor' && !!student.group_id && ownGroupIds.has(student.group_id)))
     );
-    const list =
-      role === 'admin'
-        ? db.leaveRequests
-        : db.leaveRequests.filter((r) => r.requested_by === user.id);
-    res.json({ leaveRequests: list, students: db.students, eligibleStudents });
+    const eligibleStudentIds = new Set(eligibleStudents.map((student) => student.id));
+    const leaveRequests = canReviewAll
+      ? db.leaveRequests
+      : role === 'supervisor'
+        ? db.leaveRequests.filter((request) => eligibleStudentIds.has(request.student_id)
+          && request.requested_by === user.id)
+        : db.leaveRequests.filter((request) => request.requested_by === user.id);
+    res.json({ leaveRequests, students: eligibleStudents, eligibleStudents });
   });
 
   app.post('/api/leave-requests', requireAuth, (req: AuthedRequest, res) => {
@@ -4301,30 +4494,40 @@ async function startServer() {
       to_date?: string;
       reason?: string;
     };
-    if (!student_id || !from_date || !to_date || !reason?.trim()) {
-      res.status(400).json({ error: 'All fields are required' });
+    const user = req.authUser!;
+    const role = req.activeRole!;
+    const ownGroupIds = new Set(db.groups.filter((group) => group.supervisor_id === user.id).map((group) => group.id));
+    const student = student_id ? db.students.find((item) => item.id === student_id) : undefined;
+    const validDate = (value?: string) => !!value && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
+      && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+    if (!student || student.status !== 'approved'
+      || (role === 'supervisor' && (!student.group_id || !ownGroupIds.has(student.group_id)))) {
+      res.status(403).json({ error: 'You can only request leave for an approved student in your assigned group' });
       return;
     }
-    if (to_date < from_date) {
-      res.status(400).json({ error: 'BAD_RANGE' });
+    if (!validDate(from_date) || !validDate(to_date) || to_date! < from_date!
+      || !reason?.trim() || reason.trim().length > 500) {
+      res.status(400).json({ error: 'Enter valid dates and a reason under 500 characters' });
       return;
     }
+    const validFromDate = from_date as string;
+    const validToDate = to_date as string;
     const item = {
       id: makeId('lreq'),
-      student_id,
-      requested_by: req.authUser!.id,
-      from_date,
-      to_date,
+      student_id: student.id,
+      requested_by: user.id,
+      from_date: validFromDate,
+      to_date: validToDate,
       reason: reason.trim(),
       status: 'pending' as const,
       created_at: new Date().toISOString(),
     };
     db.leaveRequests.unshift(item);
-    const st = db.students.find((s) => s.id === student_id);
     pushNotification(db, {
       target_role: 'admin',
-      title_en: `Student leave requested for ${st?.full_name ?? 'student'}`,
-      title_am: `ለ${st?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ቀርቧል`,
+      title_en: `Student leave requested for ${student.full_name}`,
+      title_am: `ለ${student.full_name} የፈቃድ ጥያቄ ቀርቧል`,
       link: '/leave',
     });
     saveDb();
@@ -4337,9 +4540,13 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const item = db.leaveRequests.find((r) => r.id === req.params.id);
+    const item = db.leaveRequests.find((request) => request.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Leave request not found' });
+      return;
+    }
+    if (item.status !== 'pending') {
+      res.status(409).json({ error: 'This leave request has already been decided' });
       return;
     }
     const { status } = req.body as { status?: 'approved' | 'rejected' };
@@ -4350,11 +4557,11 @@ async function startServer() {
     item.status = status;
     item.decided_by = req.authUser!.id;
     item.decided_at = new Date().toISOString();
-    const st = db.students.find((s) => s.id === item.student_id);
+    const student = db.students.find((entry) => entry.id === item.student_id);
     pushNotification(db, {
       user_id: item.requested_by,
-      title_en: `Leave request for ${st?.full_name ?? 'student'} was ${status}`,
-      title_am: `የ${st?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ${status === 'approved' ? 'ጸድቋል' : 'ውድቅ ተደርጓል'}`,
+      title_en: `Leave request for ${student?.full_name ?? 'student'} was ${status}`,
+      title_am: `የ${student?.full_name ?? 'ተማሪ'} የፈቃድ ጥያቄ ${status === 'approved' ? 'ጸድቋል' : 'ውድቅ ተደርጓል'}`,
       link: '/leave',
     });
     saveDb();
@@ -4366,6 +4573,10 @@ async function startServer() {
     const db = loadDb();
     const role = req.activeRole!;
     const user = req.authUser!;
+    if (!['admin', 'owner', 'supervisor'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
     const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
     const cases =
       role === 'supervisor'
@@ -4377,7 +4588,11 @@ async function startServer() {
       role === 'supervisor'
         ? db.aiFollowupReviews.filter((r) => r.user_id === user.id)
         : db.aiFollowupReviews;
-    res.json({ cases, notes, reviews, students: db.students });
+    const students =
+      role === 'supervisor'
+        ? db.students.filter((st) => st.status === 'approved' && st.group_id && ownGroupIds.has(st.group_id))
+        : db.students;
+    res.json({ cases, notes, reviews, students });
   });
 
   app.post('/api/followups', requireAuth, (req: AuthedRequest, res) => {
@@ -4386,6 +4601,8 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
     const { student_id, student_name, group_id, category, details, outcome } = req.body as {
       student_id?: string | null;
       student_name?: string;
@@ -4394,10 +4611,38 @@ async function startServer() {
       details?: string;
       outcome?: 'case_open' | 'case_in_progress' | 'case_resolved';
     };
-    const resolvedStudent = student_id ? db.students.find((s) => s.id === student_id) : undefined;
-    const finalName = resolvedStudent?.full_name || student_name?.trim();
-    if (!finalName || !details?.trim()) {
-      res.status(400).json({ error: 'Student name and details required' });
+    const resolvedStudent = student_id ? db.students.find((st) => st.id === student_id) : undefined;
+    if (student_id && !resolvedStudent) {
+      res.status(404).json({ error: 'Student not found' });
+      return;
+    }
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    if (role === 'supervisor') {
+      if (!resolvedStudent || resolvedStudent.status !== 'approved' || !resolvedStudent.group_id || !ownGroupIds.has(resolvedStudent.group_id)) {
+        res.status(403).json({ error: 'Student is outside your assigned groups' });
+        return;
+      }
+      if (group_id && group_id !== resolvedStudent.group_id) {
+        res.status(400).json({ error: 'Group must match the selected student' });
+        return;
+      }
+    }
+    const finalGroupId = resolvedStudent?.group_id ?? group_id ?? null;
+    if (finalGroupId && !db.groups.some((g) => g.id === finalGroupId)) {
+      res.status(400).json({ error: 'Invalid group' });
+      return;
+    }
+    const finalName = resolvedStudent?.full_name || (role === 'admin' ? student_name?.trim() : '');
+    if (!finalName || !details?.trim() || details.trim().length > 3000) {
+      res.status(400).json({ error: 'Student name and details (1–3000 characters) required' });
+      return;
+    }
+    if (category && !['dropout', 'returning', 'needs_help'].includes(category)) {
+      res.status(400).json({ error: 'Invalid category' });
+      return;
+    }
+    if (outcome && !['case_open', 'case_in_progress', 'case_resolved'].includes(outcome)) {
+      res.status(400).json({ error: 'Invalid outcome' });
       return;
     }
     const now = new Date().toISOString();
@@ -4405,13 +4650,13 @@ async function startServer() {
       id: makeId('case'),
       student_id: resolvedStudent?.id ?? null,
       student_name: finalName,
-      group_id: group_id ?? resolvedStudent?.group_id ?? null,
+      group_id: finalGroupId,
       category: category ?? 'needs_help',
       details: details.trim(),
       outcome: outcome ?? 'case_open',
       priority: null,
       next_action: null,
-      created_by: req.authUser!.id,
+      created_by: user.id,
       created_at: now,
       updated_at: now,
     };
@@ -4426,16 +4671,53 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
     const item = db.studentCases.find((c) => c.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Case not found' });
       return;
     }
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    if (role === 'supervisor' && (!item.group_id || !ownGroupIds.has(item.group_id))) {
+      res.status(403).json({ error: 'Case is outside your assigned groups' });
+      return;
+    }
     const { category, details, outcome, group_id } = req.body as Partial<typeof item>;
-    if (category) item.category = category;
+    if (category !== undefined && !['dropout', 'returning', 'needs_help'].includes(category)) {
+      res.status(400).json({ error: 'Invalid category' });
+      return;
+    }
+    if (outcome !== undefined && !['case_open', 'case_in_progress', 'case_resolved'].includes(outcome)) {
+      res.status(400).json({ error: 'Invalid outcome' });
+      return;
+    }
+    if (details !== undefined && (typeof details !== 'string' || !details.trim() || details.trim().length > 3000)) {
+      res.status(400).json({ error: 'Details must be 1–3000 characters' });
+      return;
+    }
+    if (group_id !== undefined) {
+      const nextGroupId = group_id || null;
+      if (nextGroupId && !db.groups.some((g) => g.id === nextGroupId)) {
+        res.status(400).json({ error: 'Invalid group' });
+        return;
+      }
+      if (role === 'supervisor' && (!nextGroupId || !ownGroupIds.has(nextGroupId))) {
+        res.status(403).json({ error: 'Cannot move a case outside your assigned groups' });
+        return;
+      }
+      if (item.student_id) {
+        const linkedStudent = db.students.find((st) => st.id === item.student_id);
+        if (linkedStudent && linkedStudent.group_id !== nextGroupId) {
+          res.status(400).json({ error: 'Group must match the linked student' });
+          return;
+        }
+      }
+      item.group_id = nextGroupId;
+    }
+    if (category !== undefined) item.category = category;
     if (details !== undefined) item.details = details.trim();
-    if (outcome) item.outcome = outcome;
-    if (group_id !== undefined) item.group_id = group_id || null;
+    if (outcome !== undefined) item.outcome = outcome;
     item.updated_at = new Date().toISOString();
     saveDb();
     res.json({ item });
@@ -4447,6 +4729,11 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const exists = db.studentCases.some((c) => c.id === req.params.id);
+    if (!exists) {
+      res.status(404).json({ error: 'Case not found' });
+      return;
+    }
     db.studentCases = db.studentCases.filter((c) => c.id !== req.params.id);
     db.caseNotes = db.caseNotes.filter((n) => n.case_id !== req.params.id);
     saveDb();
@@ -4459,23 +4746,34 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    const role = req.activeRole!;
+    const user = req.authUser!;
     const item = db.studentCases.find((c) => c.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Case not found' });
+      return;
+    }
+    const ownGroupIds = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
+    if (role === 'supervisor' && (!item.group_id || !ownGroupIds.has(item.group_id))) {
+      res.status(403).json({ error: 'Case is outside your assigned groups' });
       return;
     }
     const { contact_method, note } = req.body as {
       contact_method?: 'call' | 'visit' | 'message' | 'meeting' | 'other';
       note?: string;
     };
-    if (!note?.trim()) {
-      res.status(400).json({ error: 'Note text required' });
+    if (!note?.trim() || note.trim().length > 3000) {
+      res.status(400).json({ error: 'Note text (1–3000 characters) required' });
+      return;
+    }
+    if (contact_method && !['call', 'visit', 'message', 'meeting', 'other'].includes(contact_method)) {
+      res.status(400).json({ error: 'Invalid contact method' });
       return;
     }
     const created = {
       id: makeId('cn'),
       case_id: item.id,
-      author_id: req.authUser!.id,
+      author_id: user.id,
       contact_method: contact_method ?? 'call',
       note: note.trim(),
       created_at: new Date().toISOString(),
@@ -4507,9 +4805,11 @@ async function startServer() {
         ...c,
         notes: db.caseNotes.filter((n) => n.case_id === c.id),
       }));
+      const openCaseById = new Map(openCases.map((item) => [item.id, item]));
       const aiResult = await prioritizeFollowupCases(enriched, lang === 'en' ? 'en' : 'am');
-      const reviewItems = aiResult.items.map((it) => {
-        const target = db.studentCases.find((c) => c.id === it.case_id);
+      const reviewItems = aiResult.items.flatMap((it) => {
+        const target = openCaseById.get(it.case_id);
+        if (!target) return [];
         if (target) {
           target.priority = it.priority;
           target.next_action = it.next_action;
@@ -4879,6 +5179,7 @@ async function startServer() {
         students: db.students,
         examPayments: db.studyExamPayments,
         courses: db.courses,
+        transactions: db.financeTransactions,
       }).catch((err) => console.error('[cloudsql:finance:payroll-sync]', err));
 
       res.json({
@@ -4895,12 +5196,620 @@ async function startServer() {
       staffUsers: [sanitizeAccount(user, { maskExclusiveEmail: true })],
       salaries: db.salaries.filter((s) => s.user_id === user.id),
       adjustments: db.payrollAdjustments.filter((a) => a.user_id === user.id),
-      settings: db.payrollSettings,
+      // Staff viewing their own payslip must not receive center-wide payroll rates.
+      settings: { referral_default: 0, referral_by_role: {}, supervisor_penalty: 0 },
       runs: db.payrollRuns.map((run) => ({
         ...run,
         lines: run.lines.filter((l) => l.user_id === user.id),
       })),
     });
+  });
+
+  app.get('/api/finance/transactions', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    try {
+      // Idempotently backfill the existing JSON ledger before reading the SQL ledger.
+      await syncFinanceSnapshotToSql({
+        salaries: db.salaries,
+        adjustments: db.payrollAdjustments,
+        runs: db.payrollRuns,
+        settings: db.payrollSettings,
+        students: db.students,
+        examPayments: db.studyExamPayments,
+        courses: db.courses,
+        transactions: db.financeTransactions,
+      });
+      const from = typeof req.query.from === 'string' ? req.query.from : '';
+      const to = typeof req.query.to === 'string' ? req.query.to : '';
+      const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
+        && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
+        && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+      if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) {
+        res.status(400).json({ error: 'የሪፖርቱ የመጀመሪያና የመጨረሻ ቀን ትክክለኛ መሆን እና በቅደም ተከተል መሆን አለባቸው።' });
+        return;
+      }
+      const type = req.query.type === 'income' || req.query.type === 'expense' ? req.query.type : '';
+      const businessDateOf = (timestamp: string) => {
+        const date = new Date(timestamp);
+        if (Number.isNaN(date.getTime())) return '';
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Africa/Addis_Ababa',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).formatToParts(date);
+        const part = (name: string) => parts.find((entry) => entry.type === name)?.value ?? '';
+        return `${part('year')}-${part('month')}-${part('day')}`;
+      };
+      const rows = (await readSqlFinanceTransactions())
+        .filter((item) => {
+          const businessDate = businessDateOf(item.occurred_at);
+          return Boolean(businessDate)
+            && (!from || businessDate >= from)
+            && (!to || businessDate <= to)
+            && (!type || item.type === type);
+        });
+      res.json({ transactions: rows });
+    } catch (error) {
+      console.error('[cloudsql:finance:transactions-read]', error);
+      res.status(503).json({ error: 'Finance database is temporarily unavailable. No ledger data was changed.' });
+    }
+  });
+
+  // Read-only reconciliation uses one JSON snapshot for every source and ledger collection.
+  // It deliberately does not sync, write, repair, or mutate finance records.
+  app.get('/api/finance/reconciliation', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const snapshot = loadDb();
+      const report = buildFinanceReconciliation({
+        tuitionPayments: snapshot.studentTuitionPayments,
+        examPayments: snapshot.studyExamPayments,
+        payrollRuns: snapshot.payrollRuns,
+        transactions: snapshot.financeTransactions,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ report, consistency: 'single_json_snapshot', read_only: true });
+    } catch (error) {
+      console.error('[finance:reconciliation-report]', error);
+      res.status(503).json({ error: 'የማመሳከሪያ ሪፖርቱን ከአንድ የመረጃ ቅጂ ማዘጋጀት አልተቻለም። መረጃው አልተቀየረም።' });
+    }
+  });
+
+  // Database-side report: all three SQL collections are read in one repeatable-read,
+  // read-only PostgreSQL snapshot. Tuition payment rows are not normalized in SQL yet.
+  app.get('/api/finance/reconciliation/database', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const snapshot = await readSqlFinanceReconciliationSnapshot();
+      const report = buildFinanceReconciliation({
+        tuitionPayments: [],
+        examPayments: snapshot.examPayments,
+        payrollRuns: snapshot.payrollRuns,
+        transactions: snapshot.transactions,
+        generatedAt: snapshot.snapshotAt,
+        snapshotScope: 'postgresql_snapshot',
+        sourceAvailability: { tuition: false, exam: true, payroll: true, ledger: true },
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        report,
+        consistency: 'single_postgresql_snapshot',
+        read_only: true,
+        limitations: ['Tuition payment source records are not stored in a normalized PostgreSQL table yet.'],
+      });
+    } catch (error) {
+      console.error('[finance:reconciliation-database-report]', error);
+      res.status(503).json({ error: 'የዳታቤዙን ሪፖርት ማንበብ አልተቻለም። ምንም መዝገብ አልተቀየረም።' });
+    }
+  });
+
+  app.post('/api/finance/transactions', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const body = req.body as Record<string, unknown>;
+    const type = body.type;
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    const description = typeof body.description === 'string' ? body.description.trim() : '';
+    const paymentMethod = body.payment_method;
+    const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+    const idempotencyKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim().toLowerCase() : '';
+    const amount = Number(body.amount_etb);
+    const occurredAt = typeof body.occurred_at === 'string' ? body.occurred_at : '';
+    if ((type !== 'income' && type !== 'expense') || !category || category.length > 80
+      || !description || description.length > 500 || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
+      || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
+      || reference.length > 120
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(idempotencyKey)
+      || !/^\d{4}-\d{2}-\d{2}$/.test(occurredAt)
+      || Number.isNaN(Date.parse(occurredAt + 'T00:00:00Z'))
+      || new Date(occurredAt + 'T00:00:00Z').toISOString().slice(0, 10) !== occurredAt) {
+      res.status(400).json({ error: 'Enter a valid type, category, amount, payment method, description and date' });
+      return;
+    }
+    const transactionId = `fin_${idempotencyKey}`;
+    const existingRequest = db.financeTransactions.find((item) => item.id === transactionId);
+    if (existingRequest) {
+      const sameRequest = existingRequest.type === type
+        && existingRequest.category === category
+        && existingRequest.amount_etb === Math.round(amount * 100) / 100
+        && existingRequest.description === description
+        && existingRequest.payment_method === paymentMethod
+        && (existingRequest.reference ?? '') === reference
+        && existingRequest.occurred_at.slice(0, 10) === occurredAt;
+      if (!sameRequest) {
+        res.status(409).json({ error: 'This transaction request key was already used with different details' });
+        return;
+      }
+      try {
+        await upsertSqlFinanceTransaction(existingRequest);
+      } catch (error) {
+        console.error('[cloudsql:finance:transaction-retry]', error);
+        res.status(503).json({ error: 'Transaction is saved locally, but database synchronization is still unavailable. Please retry this same submission later.' });
+        return;
+      }
+      res.status(200).json({ transaction: existingRequest, duplicate: true });
+      return;
+    }
+    if (reference && (
+      db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionProofs.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+    )) {
+      res.status(409).json({ error: 'This transaction reference already exists' });
+      return;
+    }
+    const transaction: FinanceTransaction = {
+      id: transactionId,
+      type,
+      category,
+      amount_etb: Math.round(amount * 100) / 100,
+      description,
+      payment_method: paymentMethod as FinanceTransaction['payment_method'],
+      reference: reference || null,
+      occurred_at: new Date(occurredAt + 'T12:00:00.000Z').toISOString(),
+      created_by: req.authUser!.id,
+      created_at: new Date().toISOString(),
+    };
+    db.financeTransactions.unshift(transaction);
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:transaction-local-save]', error);
+      res.status(503).json({ error: 'The transaction could not be confirmed as saved. Keep this form unchanged and retry the same submission after storage is available.' });
+      return;
+    }
+    try {
+      await upsertSqlFinanceTransaction(transaction);
+    } catch (error) {
+      console.error('[cloudsql:finance:transaction-write]', error);
+      res.status(503).json({ error: 'Transaction was saved locally, but database synchronization failed. Please retry this same submission without changing its details.' });
+      return;
+    }
+    res.status(201).json({ transaction });
+  });
+
+  // A student can only view the tuition ledger linked to their own authenticated account.
+  app.get('/api/student/tuition', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'student') {
+      res.status(403).json({ error: 'Student access only' });
+      return;
+    }
+    const db = loadDb();
+    const studentId = req.authUser!.student_id;
+    if (!studentId) {
+      res.status(404).json({ error: 'No student record is linked to this account' });
+      return;
+    }
+    const student = db.students.find((item) => item.id === studentId);
+    if (!student) {
+      res.status(404).json({ error: 'Student record not found' });
+      return;
+    }
+    const payments = db.studentTuitionPayments
+      .filter((item) => item.student_id === student.id)
+      .sort((a, b) => b.covered_month.localeCompare(a.covered_month) || b.paid_at.localeCompare(a.paid_at));
+    const ethiopiaDate = getTrustedEthiopiaTimeInfo().date;
+    const [currentYear, currentMonthNumber] = ethiopiaDate.slice(0, 7).split('-').map(Number);
+    const currentMonth = `${currentYear}-${String(currentMonthNumber).padStart(2, '0')}`;
+    const startValue = student.start_date || student.created_at;
+    const startMonthMatch = typeof startValue === 'string'
+      ? /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-|$)/.exec(startValue)
+      : null;
+    const startMonth = startMonthMatch?.[1] ?? currentMonth;
+    const paidMonths = new Set(payments.map((item) => item.covered_month));
+    const unpaidMonths: string[] = [];
+    if (student.enrollment_type !== 'trial' && student.status === 'approved' && startMonth <= currentMonth) {
+      const [startYear, startMonthNumber] = startMonth.split('-').map(Number);
+      let year = startYear;
+      let month = startMonthNumber;
+      while ((year < currentYear || (year === currentYear && month <= currentMonthNumber)) && unpaidMonths.length < 240) {
+        const key = `${year}-${String(month).padStart(2, '0')}`;
+        if (!paidMonths.has(key)) unpaidMonths.push(key);
+        month += 1;
+        if (month > 12) { month = 1; year += 1; }
+      }
+    }
+    res.json({
+      student: { id: student.id, full_name: student.full_name, status: student.status, enrollment_type: student.enrollment_type ?? 'regular' },
+      payments,
+      payment_proofs: db.studentTuitionProofs.filter((item) => item.student_id === student.id).map(({ image_data_url, ...item }) => item),
+      paid_months: Array.from(paidMonths).sort(),
+      unpaid_months: unpaidMonths,
+      current_month: currentMonth,
+    });
+  });
+
+  app.get('/api/finance/tuition-payments', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const from = typeof req.query.from === 'string' ? req.query.from : '';
+    const to = typeof req.query.to === 'string' ? req.query.to : '';
+    const studentId = typeof req.query.student_id === 'string' ? req.query.student_id : '';
+    const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
+      && !Number.isNaN(Date.parse(value + 'T00:00:00Z'))
+      && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+    if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) {
+      res.status(400).json({ error: 'የትምህርት ክፍያ የቀን ማጣሪያ ትክክል አይደለም።' });
+      return;
+    }
+    const businessDateOf = (timestamp: string) => {
+      const date = new Date(timestamp);
+      if (Number.isNaN(date.getTime())) return '';
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Addis_Ababa',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(date);
+      const part = (name: string) => parts.find((entry) => entry.type === name)?.value ?? '';
+      return `${part('year')}-${part('month')}-${part('day')}`;
+    };
+    const payments = db.studentTuitionPayments
+      .filter((item) => {
+        const businessDate = businessDateOf(item.paid_at);
+        return Boolean(businessDate)
+          && (!from || businessDate >= from)
+          && (!to || businessDate <= to)
+          && (!studentId || item.student_id === studentId);
+      })
+      .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
+
+    // Show unpaid months from each student's recorded start month through the current month.
+    // Only actual tuition-payment ledger entries count as paid.
+    const ethiopiaDate = getTrustedEthiopiaTimeInfo().date;
+    const [currentYear, currentMonthNumber] = ethiopiaDate.slice(0, 7).split('-').map(Number);
+    const currentMonth = `${currentYear}-${String(currentMonthNumber).padStart(2, '0')}`;
+    const monthRange = (start: string, end: string): string[] => {
+      const result: string[] = [];
+      const [startYear, startMonth] = start.split('-').map(Number);
+      const [endYear, endMonth] = end.split('-').map(Number);
+      let year = startYear;
+      let month = startMonth;
+      while ((year < endYear || (year === endYear && month <= endMonth)) && result.length < 240) {
+        result.push(`${year}-${String(month).padStart(2, '0')}`);
+        month += 1;
+        if (month > 12) { month = 1; year += 1; }
+      }
+      return result;
+    };
+    const arrears = db.students
+      .filter((student) => student.status === 'approved' && student.enrollment_type !== 'trial'
+        && (!studentId || student.id === studentId))
+      .map((student) => {
+        const startValue = student.start_date || student.created_at;
+        const startMonthMatch = typeof startValue === 'string'
+          ? /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-|$)/.exec(startValue)
+          : null;
+        const startMonth = startMonthMatch?.[1] ?? currentMonth;
+        const paidMonths = new Set(db.studentTuitionPayments
+          .filter((item) => item.student_id === student.id)
+          .map((item) => item.covered_month));
+        const unpaidMonths = startMonth <= currentMonth
+          ? monthRange(startMonth, currentMonth).filter((month) => !paidMonths.has(month))
+          : [];
+        return {
+          student_id: student.id,
+          student_name: student.full_name,
+          student_phone: student.phone,
+          unpaid_months: unpaidMonths,
+          unpaid_month_count: unpaidMonths.length,
+        };
+      })
+      .filter((item) => item.unpaid_month_count > 0)
+      .sort((a, b) => b.unpaid_month_count - a.unpaid_month_count
+        || a.student_name.localeCompare(b.student_name));
+    res.json({ payments, arrears, current_month: currentMonth });
+  });
+
+  app.post('/api/finance/tuition-payments', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const body = req.body as Record<string, unknown>;
+    const studentId = typeof body.student_id === 'string' ? body.student_id.trim() : '';
+    const student = db.students.find((item) => item.id === studentId);
+    const amount = Number(body.amount_etb);
+    const coveredMonth = typeof body.covered_month === 'string' ? body.covered_month : '';
+    const paymentMethod = body.payment_method;
+    const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+    const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
+      && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
+      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt
+      && paidAt <= getTrustedEthiopiaTimeInfo().date;
+    if (!student || student.status !== 'approved' || student.enrollment_type === 'trial'
+      || !Number.isFinite(amount) || amount <= 0 || amount > 100000000
+      || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
+      || !['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))
+      || reference.length > 120 || !validDate) {
+      res.status(400).json({ error: 'Select an approved regular student and enter a valid amount, month, payment method and date' });
+      return;
+    }
+    if (db.studentTuitionPayments.some((item) => item.student_id === student.id && item.covered_month === coveredMonth)
+      || db.studentTuitionProofs.some((item) => item.student_id === student.id && item.covered_month === coveredMonth && item.status === 'pending')) {
+      res.status(409).json({ error: 'A tuition payment or pending proof already exists for this student and month' });
+      return;
+    }
+    if (reference && (db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionProofs.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase()))) {
+      res.status(409).json({ error: 'This payment reference already exists' });
+      return;
+    }
+    const paymentId = makeId('tuition');
+    const paidDate = new Date(paidAt + 'T12:00:00.000Z');
+    const year = paidDate.getUTCFullYear();
+    const prefix = `ALF-TUI-${year}-`;
+    const lastSequence = db.studentTuitionPayments.reduce((max, item) => {
+      if (!item.receipt_no?.startsWith(prefix)) return max;
+      const sequence = Number(item.receipt_no.slice(prefix.length));
+      return Number.isSafeInteger(sequence) && sequence > max ? sequence : max;
+    }, 0);
+    const payment: StudentTuitionPayment = {
+      id: paymentId,
+      student_id: student.id,
+      student_name: student.full_name,
+      student_phone: student.phone,
+      amount_etb: Math.round(amount * 100) / 100,
+      covered_month: coveredMonth,
+      payment_method: paymentMethod as StudentTuitionPayment['payment_method'],
+      reference: reference || null,
+      receipt_no: `${prefix}${String(lastSequence + 1).padStart(6, '0')}`,
+      paid_at: paidDate.toISOString(),
+      received_by: req.authUser!.id,
+      created_at: new Date().toISOString(),
+    };
+    db.studentTuitionPayments.unshift(payment);
+    db.financeTransactions.unshift({
+      id: makeId('fin'),
+      type: 'income',
+      category: 'Student tuition',
+      amount_etb: payment.amount_etb,
+      description: `Tuition payment — ${student.full_name} — ${coveredMonth}`,
+      payment_method: payment.payment_method,
+      reference: `TUITION:${payment.id}`,
+      occurred_at: payment.paid_at,
+      created_by: req.authUser!.id,
+      created_at: payment.created_at,
+    });
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:tuition-payment-save]', error);
+      res.status(503).json({ error: 'The tuition payment could not be confirmed as saved. Do not submit it again until the Finance ledger is checked.' });
+      return;
+    }
+    res.status(201).json({ payment });
+  });
+
+  // Students submit private payment proof images; only finance/admin/owner can review them.
+  app.post('/api/student/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {
+    if (req.activeRole !== 'student') {
+      res.status(403).json({ error: 'Student access only' });
+      return;
+    }
+    const db = loadDb();
+    const studentId = req.authUser!.student_id;
+    const student = studentId ? db.students.find((item) => item.id === studentId) : null;
+    if (!student || student.status !== 'approved' || student.enrollment_type === 'trial') {
+      res.status(403).json({ error: 'An approved regular student account is required' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const amount = Number(body.amount_etb);
+    const coveredMonth = typeof body.covered_month === 'string' ? body.covered_month : '';
+    const method = body.payment_method;
+    const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+    const paidAt = typeof body.paid_at === 'string' ? body.paid_at : '';
+    const image = typeof body.image_data_url === 'string' ? body.image_data_url : '';
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAt)
+      && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
+      && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt
+      && paidAt <= getTrustedEthiopiaTimeInfo().date;
+    const imageMatch = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
+    const imageFormatValid = !!(imageMatch && imageBytes && (
+      (imageMatch[1] === 'jpeg' && imageBytes.length >= 3 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8 && imageBytes[2] === 0xff)
+      || (imageMatch[1] === 'png' && imageBytes.length >= 8 && imageBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
+      || (imageMatch[1] === 'webp' && imageBytes.length >= 12 && imageBytes.toString('ascii', 0, 4) === 'RIFF' && imageBytes.toString('ascii', 8, 12) === 'WEBP')
+    ));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000
+      || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
+      || !['telebirr', 'bank'].includes(String(method))
+      || reference.length > 120 || !validDate
+      || !imageMatch || !imageBytes || !imageFormatValid || imageBytes.length < 100 || imageBytes.length > 2 * 1024 * 1024) {
+      res.status(400).json({ error: 'Enter valid payment details and upload a JPG, PNG or WebP image up to 2 MB' });
+      return;
+    }
+    if (db.studentTuitionPayments.some((item) => item.student_id === student.id && item.covered_month === coveredMonth)
+      || db.studentTuitionProofs.some((item) => item.student_id === student.id && item.covered_month === coveredMonth && item.status === 'pending')) {
+      res.status(409).json({ error: 'A tuition payment or pending proof already exists for this student and month' });
+      return;
+    }
+    if (reference && (db.studentTuitionProofs.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase())
+      || db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === reference.toLowerCase()))) {
+      res.status(409).json({ error: 'This payment reference already exists' });
+      return;
+    }
+    const proof: StudentTuitionProof = {
+      id: makeId('tuition-proof'),
+      student_id: student.id,
+      student_name: student.full_name,
+      student_phone: student.phone,
+      amount_etb: Math.round(amount * 100) / 100,
+      covered_month: coveredMonth,
+      payment_method: method as StudentTuitionProof['payment_method'],
+      reference: reference || null,
+      paid_at: new Date(paidAt + 'T12:00:00.000Z').toISOString(),
+      image_data_url: image,
+      status: 'pending',
+      review_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      payment_id: null,
+      created_at: new Date().toISOString(),
+    };
+    db.studentTuitionProofs.unshift(proof);
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:tuition-proof-submit-save]', error);
+      res.status(503).json({ error: 'The payment proof could not be confirmed as saved. Please check the submission status before uploading it again.' });
+      return;
+    }
+    res.status(201).json({ proof: { ...proof, image_data_url: undefined } });
+  });
+
+  app.get('/api/finance/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {
+    if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    // The Finance review queue only needs pending proofs. Avoid sending archived
+    // approved/rejected receipt images on every page load.
+    const proofs = db.studentTuitionProofs
+      .filter((item) => item.status === 'pending')
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    res.json({ proofs });
+  });
+
+  app.post('/api/finance/tuition-proofs/:id/review', requireAuth, (req: AuthedRequest, res) => {
+    if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const proof = db.studentTuitionProofs.find((item) => item.id === req.params.id);
+    const body = req.body as Record<string, unknown>;
+    const decision = body.decision;
+    const note = typeof body.note === 'string' ? body.note.trim() : '';
+    if (!proof) {
+      res.status(404).json({ error: 'Payment proof not found' });
+      return;
+    }
+    if (proof.status !== 'pending') {
+      res.status(409).json({ error: 'This payment proof has already been reviewed' });
+      return;
+    }
+    if (decision === 'approve' && db.studentTuitionPayments.some(
+      (item) => item.student_id === proof.student_id && item.covered_month === proof.covered_month
+    )) {
+      res.status(409).json({ error: 'This student already has a recorded tuition payment for that month' });
+      return;
+    }
+    // A reference may become duplicated after submission while this proof waits
+    // for review (for example, if Finance records the same transfer manually).
+    const proofReference = proof.reference?.trim().toLowerCase();
+    if (decision === 'approve' && proofReference && (
+      db.studentTuitionPayments.some((item) => item.reference?.trim().toLowerCase() === proofReference)
+      || db.studentTuitionProofs.some((item) => item.id !== proof.id && item.reference?.trim().toLowerCase() === proofReference)
+      || db.financeTransactions.some((item) => item.reference?.trim().toLowerCase() === proofReference)
+    )) {
+      res.status(409).json({ error: 'This payment reference is already recorded elsewhere; verify it before approving this proof' });
+      return;
+    }
+    if (!['approve', 'reject'].includes(String(decision)) || note.length > 400) {
+      res.status(400).json({ error: 'Choose approve or reject and keep the note under 400 characters' });
+      return;
+    }
+    const now = new Date().toISOString();
+    proof.status = decision === 'approve' ? 'approved' : 'rejected';
+    proof.review_note = note || null;
+    proof.reviewed_by = req.authUser!.id;
+    proof.reviewed_at = now;
+    if (decision === 'approve') {
+      const paidYear = new Date(proof.paid_at).getUTCFullYear();
+      const prefix = `ALF-TUI-${paidYear}-`;
+      const lastSequence = db.studentTuitionPayments.reduce((max, item) => {
+        if (!item.receipt_no?.startsWith(prefix)) return max;
+        const sequence = Number(item.receipt_no.slice(prefix.length));
+        return Number.isSafeInteger(sequence) && sequence > max ? sequence : max;
+      }, 0);
+      const paymentId = makeId('tuition');
+      const payment: StudentTuitionPayment = {
+        id: paymentId,
+        student_id: proof.student_id,
+        student_name: proof.student_name,
+        student_phone: proof.student_phone,
+        amount_etb: proof.amount_etb,
+        covered_month: proof.covered_month,
+        payment_method: proof.payment_method,
+        reference: proof.reference,
+        receipt_no: `${prefix}${String(lastSequence + 1).padStart(6, '0')}`,
+        paid_at: proof.paid_at,
+        received_by: req.authUser!.id,
+        created_at: now,
+      };
+      db.studentTuitionPayments.unshift(payment);
+      db.financeTransactions.unshift({
+        id: makeId('fin'),
+        type: 'income',
+        category: 'Student tuition',
+        amount_etb: payment.amount_etb,
+        description: `Tuition payment — ${payment.student_name} — ${payment.covered_month}`,
+        payment_method: payment.payment_method,
+        reference: `TUITION:${payment.id}`,
+        occurred_at: payment.paid_at,
+        created_by: req.authUser!.id,
+        created_at: now,
+      });
+      proof.payment_id = paymentId;
+    }
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:tuition-proof-review-save]', error);
+      res.status(503).json({ error: 'The review could not be confirmed as saved. Refresh the Finance proof queue before reviewing again.' });
+      return;
+    }
+    res.json({ proof: { ...proof, image_data_url: undefined }, payment: proof.payment_id ? db.studentTuitionPayments.find((item) => item.id === proof.payment_id) : null });
   });
 
   app.get('/api/finance/overview', requireAuth, async (req: AuthedRequest, res) => {
@@ -4910,6 +5819,7 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    let sqlSnapshotReady = false;
     try {
       await syncFinanceSnapshotToSql({
         salaries: db.salaries,
@@ -4919,24 +5829,28 @@ async function startServer() {
         students: db.students,
         examPayments: db.studyExamPayments,
         courses: db.courses,
+        transactions: db.financeTransactions,
       });
+      sqlSnapshotReady = true;
     } catch (err) {
+      // A partially synchronized SQL snapshot must never be mixed into one report.
       console.error('[cloudsql:finance:overview-sync]', err);
     }
 
     let sqlLedger: Awaited<ReturnType<typeof readSqlFinanceLedger>> | null = null;
-    try {
-      sqlLedger = await readSqlFinanceLedger();
-    } catch (err) {
-      console.error('[cloudsql:finance:overview-read]', err);
+    if (sqlSnapshotReady) {
+      try {
+        sqlLedger = await readSqlFinanceLedger();
+      } catch (err) {
+        console.error('[cloudsql:finance:overview-read]', err);
+      }
     }
 
-    const currentMonth = new Date().toISOString().slice(0, 7);
-    const salariesList = sqlLedger?.salaries.length ? sqlLedger.salaries : db.salaries;
-    const runsList = sqlLedger?.runs.length ? sqlLedger.runs : db.payrollRuns;
-    const examPaymentsList = sqlLedger?.examPayments.length
-      ? sqlLedger.examPayments
-      : db.studyExamPayments;
+    // Use one complete source for all SQL-backed totals, or fall back together to JSON.
+    const currentMonth = getTrustedEthiopiaTimeInfo().date.slice(0, 7);
+    const salariesList = sqlLedger?.salaries ?? db.salaries;
+    const runsList = sqlLedger?.runs ?? db.payrollRuns;
+    const examPaymentsList = sqlLedger?.examPayments ?? db.studyExamPayments;
 
     const effectiveMonthlySalaryOf = (userId: string) => {
       const cutoff = `${currentMonth}-31`;
@@ -4987,12 +5901,12 @@ async function startServer() {
       };
     });
 
-    const tuitionApprovedEtb = students
-      .filter((s) => s.status === 'approved')
-      .reduce((sum, s) => sum + s.resolved_fee_etb, 0);
-    const tuitionPendingEtb = students
-      .filter((s) => s.status === 'pending')
-      .reduce((sum, s) => sum + s.resolved_fee_etb, 0);
+    // Financial totals must come from payment records, not expected fees on student profiles.
+    const tuitionApprovedEtb = db.studentTuitionPayments
+      .reduce((sum, payment) => sum + payment.amount_etb, 0);
+    const tuitionPendingEtb = db.studentTuitionProofs
+      .filter((proof) => proof.status === 'pending')
+      .reduce((sum, proof) => sum + proof.amount_etb, 0);
 
     const examPaymentsApproved = examPaymentsList.filter((p) => p.status === 'approved');
     const examPaymentsPending = examPaymentsList.filter((p) => p.status === 'pending');
@@ -5031,27 +5945,40 @@ async function startServer() {
       monthly_salary?: number;
       effective_from?: string;
     };
+    const salaryTarget = user_id ? db.accounts.find((account) => account.id === user_id) : undefined;
+    const effectiveDate = effective_from && /^\d{4}-\d{2}-\d{2}$/.test(effective_from)
+      ? new Date(effective_from)
+      : null;
     if (
-      !user_id ||
+      !salaryTarget ||
+      !salaryTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
       monthly_salary === undefined ||
       monthly_salary === null ||
       !Number.isFinite(Number(monthly_salary)) ||
       Number(monthly_salary) < 0 ||
-      !effective_from
+      !effectiveDate ||
+      Number.isNaN(effectiveDate.getTime()) ||
+      effectiveDate.toISOString().slice(0, 10) !== effective_from
     ) {
-      res.status(400).json({ error: 'Staff member, salary, and effective date are required' });
+      res.status(400).json({ error: 'A valid staff member, non-negative salary, and real effective date are required' });
       return;
     }
     const rec = {
       id: makeId('sal'),
-      user_id,
+      user_id: salaryTarget.id,
       monthly_salary: Number(monthly_salary),
       effective_from,
       set_by: req.authUser!.id,
       created_at: new Date().toISOString(),
     };
     db.salaries.unshift(rec);
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:salary-save]', error);
+      res.status(503).json({ error: 'የደመወዝ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ዝርዝሩን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlSalary(rec).catch((err) => console.error('[cloudsql:finance:salary]', err));
     res.json({ salary: rec });
   });
@@ -5069,13 +5996,25 @@ async function startServer() {
       amount?: number;
       reason?: string;
     };
-    if (!user_id || !month || !type || !amount || Number(amount) <= 0 || !reason?.trim()) {
-      res.status(400).json({ error: 'All adjustment fields required' });
+    const adjustmentTarget = user_id ? db.accounts.find((account) => account.id === user_id) : undefined;
+    if (
+      !adjustmentTarget ||
+      !adjustmentTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
+      !month ||
+      !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
+      (type !== 'bonus' && type !== 'deduction') ||
+      amount === undefined ||
+      !Number.isFinite(Number(amount)) ||
+      Number(amount) <= 0 ||
+      !reason?.trim() ||
+      reason.trim().length > 300
+    ) {
+      res.status(400).json({ error: 'A valid staff member, month, adjustment type, positive amount, and reason (max 300 characters) are required' });
       return;
     }
     const adj: PayrollAdjustment = {
       id: makeId('adj'),
-      user_id,
+      user_id: adjustmentTarget.id,
       month,
       type,
       source: 'manual',
@@ -5086,7 +6025,13 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.payrollAdjustments.unshift(adj);
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:adjustment-save]', error);
+      res.status(503).json({ error: 'የጭማሪ/ቅናሽ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ዝርዝሩን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlAdjustment(adj).catch((err) =>
       console.error('[cloudsql:finance:adjustment]', err)
     );
@@ -5113,7 +6058,13 @@ async function startServer() {
     adj.waive_reason = waive_reason.trim();
     adj.waived_by = req.authUser!.id;
     adj.waived_at = new Date().toISOString();
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:adjustment-waive-save]', error);
+      res.status(503).json({ error: 'የቅናሽ ማጽደቂያው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlAdjustment(adj).catch((err) =>
       console.error('[cloudsql:finance:adjustment-waive]', err)
     );
@@ -5131,12 +6082,32 @@ async function startServer() {
       referral_by_role?: Partial<Record<Role, number>>;
       supervisor_penalty?: number;
     };
+    const nextReferralDefault = Number(referral_default ?? db.payrollSettings.referral_default);
+    const nextSupervisorPenalty = Number(supervisor_penalty ?? db.payrollSettings.supervisor_penalty);
+    const referralEntries = referral_by_role && typeof referral_by_role === 'object' && !Array.isArray(referral_by_role)
+      ? Object.entries(referral_by_role)
+      : [];
+    if (
+      !Number.isFinite(nextReferralDefault) || nextReferralDefault < 0 ||
+      !Number.isFinite(nextSupervisorPenalty) || nextSupervisorPenalty < 0 ||
+      (referral_by_role !== undefined && (typeof referral_by_role !== 'object' || referral_by_role === null || Array.isArray(referral_by_role))) ||
+      referralEntries.some(([role, value]) => !isValidRole(role) || !Number.isFinite(Number(value)) || Number(value) < 0)
+    ) {
+      res.status(400).json({ error: 'Payroll settings must contain valid roles and non-negative finite amounts' });
+      return;
+    }
     db.payrollSettings = {
-      referral_default: Number(referral_default ?? db.payrollSettings.referral_default),
+      referral_default: nextReferralDefault,
       referral_by_role: referral_by_role ?? db.payrollSettings.referral_by_role,
-      supervisor_penalty: Number(supervisor_penalty ?? db.payrollSettings.supervisor_penalty),
+      supervisor_penalty: nextSupervisorPenalty,
     };
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:settings-save]', error);
+      res.status(503).json({ error: 'የፋይናንስ ቅንብሮቹ መቀመጣቸው አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollSettings(db.payrollSettings).catch((err) =>
       console.error('[cloudsql:finance:settings]', err)
     );
@@ -5150,7 +6121,7 @@ async function startServer() {
     }
     const db = loadDb();
     const { month } = req.body as { month?: string };
-    if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
       res.status(400).json({ error: 'Valid YYYY-MM month required' });
       return;
     }
@@ -5189,7 +6160,13 @@ async function startServer() {
       existing.lines = lines;
       existing.prepared_by = req.authUser!.id;
       existing.prepared_at = now;
-      saveDb();
+      try {
+        saveDb();
+      } catch (error) {
+        console.error('[finance:payroll-reprepare-save]', error);
+        res.status(503).json({ error: 'የደመወዝ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት የደመወዝ ዝርዝሩን ያረጋግጡ።' });
+        return;
+      }
       void upsertSqlPayrollRun(existing).catch((err) =>
         console.error('[cloudsql:finance:run-reprepare]', err)
       );
@@ -5211,7 +6188,13 @@ async function startServer() {
       title_am: `የ${month} ደመወዝ ተዘጋጅቷል — ማጽደቅ ይጠብቃል`,
       link: '/payroll',
     });
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:payroll-prepare-save]', error);
+      res.status(503).json({ error: 'የደመወዝ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ የደመወዝ ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollRun(run).catch((err) =>
       console.error('[cloudsql:finance:run-prepare]', err)
     );
@@ -5238,7 +6221,13 @@ async function startServer() {
       title_am: `የ${run.month} ደመወዝ ጸድቋል — ክፍያ ለመፈጸም ዝግጁ ነው`,
       link: '/payroll',
     });
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:payroll-approve-save]', error);
+      res.status(503).json({ error: 'የደመወዝ ማጽደቂያው መቀመጡ አልተረጋገጠም። እባክዎ ዝርዝሩን ያድሱና ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollRun(run).catch((err) =>
       console.error('[cloudsql:finance:run-approve]', err)
     );
@@ -5260,6 +6249,23 @@ async function startServer() {
     run.status = 'paid';
     run.paid_by = req.authUser!.id;
     run.paid_at = now;
+    if (!db.financeTransactions.some((item) => item.reference === `PAYROLL:${run.id}`)) {
+      const payrollTotal = Math.round(run.lines.reduce((sum, line) => sum + line.net, 0) * 100) / 100;
+      if (payrollTotal > 0) {
+        db.financeTransactions.unshift({
+          id: makeId('fin'),
+          type: 'expense',
+          category: 'Payroll',
+          amount_etb: payrollTotal,
+          description: `Payroll payment — ${run.month}`,
+          payment_method: 'other',
+          reference: `PAYROLL:${run.id}`,
+          occurred_at: now,
+          created_by: req.authUser!.id,
+          created_at: now,
+        });
+      }
+    }
     for (const line of run.lines) {
       line.paid = true;
       line.paid_at = now;
@@ -5270,7 +6276,13 @@ async function startServer() {
         link: '/payroll',
       });
     }
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:payroll-pay-save]', error);
+      res.status(503).json({ error: 'የደመወዝ ክፍያው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት የደመወዝ ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollRun(run).catch((err) =>
       console.error('[cloudsql:finance:run-pay]', err)
     );
@@ -5377,7 +6389,13 @@ async function startServer() {
       const results = db.examResults.filter(
         (r) => examIds.has(r.exam_id) && myStudentIds.has(r.student_id)
       );
-      res.json({ exams, results, students: myStudents, groups: db.groups, courses: db.courses });
+      const visibleGroups = db.groups.filter((group) => myGroupIds.has(group.id));
+      const visibleCourseIds = new Set([
+        ...myCourseIds,
+        ...exams.map((exam) => exam.course_id),
+      ]);
+      const visibleCourses = db.courses.filter((course) => visibleCourseIds.has(course.id));
+      res.json({ exams, results, students: myStudents, groups: visibleGroups, courses: visibleCourses });
       return;
     }
 
@@ -5504,13 +6522,31 @@ async function startServer() {
       return;
     }
     const { entries } = req.body as { entries?: Array<{ student_id: string; score: number }> };
-    if (!Array.isArray(entries)) {
-      res.status(400).json({ error: 'Entries array required' });
+    if (!Array.isArray(entries) || entries.length > 500) {
+      res.status(400).json({ error: 'Entries array required (maximum 500)' });
       return;
     }
-    const now = new Date().toISOString();
+    const validatedEntries: Array<{ student_id: string; score: number }> = [];
+    const seenStudentIds = new Set<string>();
     for (const entry of entries) {
-      if (Number.isNaN(Number(entry.score))) continue;
+      const score = Number(entry?.score);
+      const studentId = String(entry?.student_id ?? '');
+      const st = db.students.find((student) => student.id === studentId);
+      const assigned =
+        Boolean(st) &&
+        st!.status === 'approved' &&
+        ((Boolean(st!.group_id) && exam.assigned_group_ids.includes(st!.group_id!)) ||
+          (Boolean(st!.course_id) && exam.assigned_course_ids.includes(st!.course_id!)));
+      if (!studentId || seenStudentIds.has(studentId) || !assigned ||
+          !Number.isFinite(score) || score < 0 || score > exam.total_points) {
+        res.status(400).json({ error: 'INVALID_EXAM_RESULT_ENTRY', student_id: studentId || null });
+        return;
+      }
+      seenStudentIds.add(studentId);
+      validatedEntries.push({ student_id: studentId, score });
+    }
+    const now = new Date().toISOString();
+    for (const entry of validatedEntries) {
       const existing = db.examResults.find(
         (r) => r.exam_id === exam.id && r.student_id === entry.student_id
       );
@@ -5539,7 +6575,7 @@ async function startServer() {
       }
     }
     saveDb();
-    res.json({ results: db.examResults.filter((r) => r.exam_id === exam.id) });
+    res.json({ results: db.examResults.filter((r) => r.exam_id === exam.id && validatedEntries.some((entry) => entry.student_id === r.student_id)) });
   });
 
   app.post('/api/exams/:id/import-results', requireAuth, (req: AuthedRequest, res) => {
@@ -5570,20 +6606,24 @@ async function startServer() {
       }
       const key = parts[0].toLowerCase();
       const score = Number(parts[1]);
-      if (Number.isNaN(score)) {
+      if (!Number.isFinite(score) || score < 0 || score > exam.total_points) {
         unmatched.push(line);
         continue;
       }
       const normalizedDigits = key.replace(/\D/g, '');
-      const st = db.students.find(
+      const matches = db.students.filter(
         (s) =>
-          s.full_name.toLowerCase() === key ||
-          (normalizedDigits.length >= 6 && s.phone.replace(/\D/g, '').endsWith(normalizedDigits.slice(-9)))
+          s.status === 'approved' &&
+          ((Boolean(s.group_id) && exam.assigned_group_ids.includes(s.group_id!)) ||
+            (Boolean(s.course_id) && exam.assigned_course_ids.includes(s.course_id!))) &&
+          (s.full_name.toLowerCase() === key ||
+            (normalizedDigits.length >= 8 && s.phone.replace(/\D/g, '').endsWith(normalizedDigits.slice(-9))))
       );
-      if (!st) {
+      if (matches.length !== 1) {
         unmatched.push(line);
         continue;
       }
+      const st = matches[0];
       const existing = db.examResults.find((r) => r.exam_id === exam.id && r.student_id === st.id);
       if (existing) {
         existing.score = score;
@@ -5602,7 +6642,7 @@ async function startServer() {
       imported += 1;
     }
     saveDb();
-    res.json({ imported, unmatched, results: db.examResults.filter((r) => r.exam_id === exam.id) });
+    res.json({ imported, unmatched, results: db.examResults.filter((r) => r.exam_id === exam.id && db.students.some((st) => st.id === r.student_id && st.status === 'approved' && ((Boolean(st.group_id) && exam.assigned_group_ids.includes(st.group_id!)) || (Boolean(st.course_id) && exam.assigned_course_ids.includes(st.course_id!))))) });
   });
 
   app.get('/api/my-exams', requireAuth, (req: AuthedRequest, res) => {
@@ -5614,7 +6654,7 @@ async function startServer() {
     const user = req.authUser!;
     const student = db.students.find((s) => s.id === user.student_id || s.user_id === user.id);
     if (!student) {
-      res.json({ student: null, exams: [], results: [], courses: db.courses });
+      res.json({ student: null, exams: [], results: [], courses: [] });
       return;
     }
     const exams = db.exams.filter(
@@ -5623,27 +6663,65 @@ async function startServer() {
         (student.course_id && ex.assigned_course_ids.includes(student.course_id))
     );
     const examIds = new Set(exams.map((e) => e.id));
-    const results = db.examResults.filter(
-      (r) => r.student_id === student.id && examIds.has(r.exam_id)
-    );
-    res.json({ student, exams, results, courses: db.courses });
+    const results = db.examResults
+      .filter((r) => r.student_id === student.id && examIds.has(r.exam_id))
+      .map((r) => ({ exam_id: r.exam_id, score: r.score }));
+    const visibleExams = exams.map((ex) => ({
+      id: ex.id,
+      title: ex.title,
+      course_id: ex.course_id,
+      total_points: ex.total_points,
+      pass_mark: ex.pass_mark,
+      instructions: ex.instructions,
+      form_link: ex.form_link,
+    }));
+    const visibleCourseIds = new Set(visibleExams.map((ex) => ex.course_id));
+    const visibleCourses = db.courses
+      .filter((course) => visibleCourseIds.has(course.id))
+      .map((course) => ({ id: course.id, title: course.title }));
+    res.json({
+      student: { id: student.id, full_name: student.full_name },
+      exams: visibleExams,
+      results,
+      courses: visibleCourses,
+    });
   });
 
   // 7. AUTOMATIC REPORTS
   app.get('/api/reports', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
-    const allAccess = perms.viewAllAutoReports(role) || perms.viewBonusPenaltyReports(role);
+    const allAccess = perms.viewAllAutoReports(role);
+    const allAdjustmentsAccess = perms.viewBonusPenaltyReports(role);
     const ownAccess = perms.viewOwnGroupAutoReports(role);
-    if (!allAccess && !ownAccess) {
+    if (!allAccess && !allAdjustmentsAccess && !ownAccess) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
 
-    const from = (req.query.from as string) || new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
-    const to = (req.query.to as string) || new Date().toISOString().slice(0, 10);
-    const diffDays = (new Date(to).getTime() - new Date(from).getTime()) / 86400000;
-    if (Number.isNaN(diffDays) || diffDays < 0 || diffDays > 366) {
+    // Organization-wide report dates use the center's configured business timezone.
+    const reportTimeZone = 'Africa/Addis_Ababa';
+    const formatBusinessDate = (date: Date) => {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: reportTimeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(date);
+      const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
+      return `${part('year')}-${part('month')}-${part('day')}`;
+    };
+    const isValidBusinessDate = (value: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const parsed = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    };
+    const from = (req.query.from as string) || formatBusinessDate(new Date(Date.now() - 30 * 86400000));
+    const to = (req.query.to as string) || formatBusinessDate(new Date());
+    const fromTime = new Date(`${from}T00:00:00.000Z`).getTime();
+    const toTime = new Date(`${to}T00:00:00.000Z`).getTime();
+    const diffDays = (toTime - fromTime) / 86400000;
+    if (!isValidBusinessDate(from) || !isValidBusinessDate(to) || !Number.isFinite(diffDays) || diffDays < 0 || diffDays > 366) {
       res.status(400).json({ error: 'MAX_RANGE' });
       return;
     }
@@ -5659,8 +6737,13 @@ async function startServer() {
 
     const inRange = (iso?: string | null) => {
       if (!iso) return false;
-      const d = iso.slice(0, 10);
-      return d >= from && d <= to;
+      // Date-only business values remain unchanged; timestamps are grouped by the
+      // organization's IANA timezone rather than their UTC date prefix.
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : null;
+      const instant = dateOnly ? null : new Date(iso);
+      if (!dateOnly && (!instant || Number.isNaN(instant.getTime()))) return false;
+      const businessDate = dateOnly || formatBusinessDate(instant!);
+      return businessDate >= from && businessDate <= to;
     };
 
     const studentsByGroup = scopedGroups.map((g) => {
@@ -5697,7 +6780,7 @@ async function startServer() {
     const adjMap = new Map<string, { user_id: string; bonuses: number; penalties: number; waived: number }>();
     for (const adj of db.payrollAdjustments) {
       if (!inRange(adj.created_at)) continue;
-      if (!allAccess && adj.user_id !== user.id) continue;
+      if (!allAdjustmentsAccess && adj.user_id !== user.id) continue;
       const entry = adjMap.get(adj.user_id) ?? { user_id: adj.user_id, bonuses: 0, penalties: 0, waived: 0 };
       if (adj.type === 'bonus') entry.bonuses += adj.amount;
       else if (adj.waived) entry.waived += adj.amount;
@@ -5706,7 +6789,7 @@ async function startServer() {
     }
 
     const scopedAdjustments = db.payrollAdjustments.filter(
-      (adj) => inRange(adj.created_at) && (allAccess || adj.user_id === user.id)
+      (adj) => inRange(adj.created_at) && (allAdjustmentsAccess || adj.user_id === user.id)
     );
 
     res.json({
@@ -5762,6 +6845,31 @@ async function startServer() {
     const canManagePay = perms.manageStudyPayments(role);
     const canViewAct = perms.viewStudyActivity(role);
 
+    if (canManagePay) {
+      const approvedWithoutReceipt = db.studyExamPayments
+        .filter((payment) => payment.status === 'approved' && !payment.receipt_no)
+        .sort((a, b) => (a.reviewed_at ?? a.created_at).localeCompare(b.reviewed_at ?? b.created_at));
+      if (approvedWithoutReceipt.length > 0) {
+        const sequenceByYear = new Map<number, number>();
+        for (const payment of db.studyExamPayments) {
+          const match = payment.receipt_no?.match(/^ALF-EXAM-(\d{4})-(\d{6})$/);
+          if (match) {
+            const year = Number(match[1]);
+            const sequence = Number(match[2]);
+            sequenceByYear.set(year, Math.max(sequenceByYear.get(year) ?? 0, sequence));
+          }
+        }
+        for (const payment of approvedWithoutReceipt) {
+          const date = new Date(payment.reviewed_at ?? payment.created_at);
+          const year = Number.isNaN(date.getTime()) ? new Date().getFullYear() : date.getFullYear();
+          const next = (sequenceByYear.get(year) ?? 0) + 1;
+          sequenceByYear.set(year, next);
+          payment.receipt_no = `ALF-EXAM-${year}-${String(next).padStart(6, '0')}`;
+        }
+        saveDb();
+      }
+    }
+
     const range = (req.query.range as string) || 'month';
     const rangeDays = range === 'day' ? 1 : range === 'week' ? 7 : range === 'month' ? 30 : range === 'year' ? 366 : 0;
     const cutoffIso = rangeDays > 0 ? new Date(Date.now() - rangeDays * 86400000).toISOString() : '';
@@ -5798,6 +6906,7 @@ async function startServer() {
 
     res.json({
       progress,
+      questions: canReview ? db.studyQuestions : db.studyQuestions.filter((q) => db.studyContentReviews[`q:${q.id}`]?.status === 'approved'),
       contentReviews: db.studyContentReviews,
       reviewNotes: canReview ? db.studyReviewNotes : [],
       examSettings: db.studyExamSettings,
@@ -5909,6 +7018,61 @@ async function startServer() {
     res.json({ event: item });
   });
 
+  app.post('/api/study/questions', requireAuth, (req: AuthedRequest, res) => {
+    if (!perms.reviewStudyContent(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const { chapter, type, question, options, answer, explanation } = req.body as {
+      chapter?: unknown; type?: unknown; question?: unknown;
+      options?: unknown; answer?: unknown; explanation?: unknown;
+    };
+    if (typeof chapter !== 'string' || !SAFINAT_CHAPTERS.some((item) => item.id === chapter)) {
+      res.status(400).json({ error: 'A valid chapter is required' });
+      return;
+    }
+    if (type !== 'mcq' && type !== 'flashcard') {
+      res.status(400).json({ error: 'Question type must be mcq or flashcard' });
+      return;
+    }
+    if (typeof question !== 'string' || !question.trim() || question.length > 2000 ||
+        typeof answer !== 'string' || !answer.trim() || answer.length > 2000 ||
+        (explanation !== undefined && (typeof explanation !== 'string' || explanation.length > 4000))) {
+      res.status(400).json({ error: 'Question, answer, or explanation is invalid' });
+      return;
+    }
+    if (options !== undefined && (!Array.isArray(options) || options.some((option) => typeof option !== 'string'))) {
+      res.status(400).json({ error: 'Options must be a list of text values' });
+      return;
+    }
+    const cleanOptions = Array.isArray(options) ? [...new Set(options.map((option) => option.trim()).filter(Boolean))] : [];
+    if (type === 'mcq' && (cleanOptions.length < 2 || cleanOptions.length > 6 || !cleanOptions.includes(answer.trim()))) {
+      res.status(400).json({ error: 'MCQ requires 2–6 distinct options and the correct answer must match one option' });
+      return;
+    }
+    const db = loadDb();
+    const item: (typeof SAFINAT_QUESTIONS)[number] = {
+      id: makeId('sfq'),
+      chapter,
+      type,
+      question: question.trim(),
+      ...(type === 'mcq' ? { options: cleanOptions } : {}),
+      answer: answer.trim(),
+      ...(explanation?.trim() ? { explanation: explanation.trim() } : {}),
+    };
+    db.studyQuestions.push(item);
+    const review: StudyContentReviewItem = {
+      id: `q:${item.id}`,
+      status: 'pending',
+      edited_data: null,
+      updated_by: req.authUser!.id,
+      updated_at: new Date().toISOString(),
+    };
+    db.studyContentReviews[review.id] = review;
+    saveDb();
+    res.status(201).json({ question: item, review });
+  });
+
   app.put('/api/study/reviews/:id', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.reviewStudyContent(req.activeRole!)) {
       res.status(403).json({ error: 'Forbidden' });
@@ -5924,11 +7088,52 @@ async function startServer() {
       status?: 'approved' | 'pending';
       edited_data?: Record<string, unknown> | null;
     };
+    if (status !== 'approved' && status !== 'pending') {
+      res.status(400).json({ error: 'Review status must be approved or pending' });
+      return;
+    }
     const existing = db.studyContentReviews[itemId];
+    const isQuestion = itemId.startsWith('q:');
+    const question = isQuestion ? db.studyQuestions.find((item) => item.id === itemId.slice(2)) : undefined;
+    if (isQuestion && !question) {
+      res.status(404).json({ error: 'Question not found' });
+      return;
+    }
+    const candidate = edited_data !== undefined ? edited_data : existing?.edited_data ?? null;
+    if (candidate !== null && (typeof candidate !== 'object' || Array.isArray(candidate))) {
+      res.status(400).json({ error: 'Edited content must be an object' });
+      return;
+    }
+    if (isQuestion && question && candidate) {
+      const edit = candidate as Record<string, unknown>;
+      const nextText = edit.question === undefined ? question.question : edit.question;
+      const nextAnswer = edit.answer === undefined ? question.answer : edit.answer;
+      const nextOptions = edit.options === undefined ? question.options ?? [] : edit.options;
+      const nextExplanation = edit.explanation === undefined ? question.explanation : edit.explanation;
+      if (typeof nextText !== 'string' || !nextText.trim() || nextText.length > 2000 ||
+          typeof nextAnswer !== 'string' || !nextAnswer.trim() || nextAnswer.length > 2000 ||
+          (nextExplanation !== undefined && nextExplanation !== null &&
+            (typeof nextExplanation !== 'string' || nextExplanation.length > 4000)) ||
+          !Array.isArray(nextOptions) || nextOptions.some((option) => typeof option !== 'string')) {
+        res.status(400).json({ error: 'Question edits contain invalid values' });
+        return;
+      }
+      const cleanOptions = [...new Set(nextOptions.map((option) => option.trim()).filter(Boolean))];
+      if (question.type === 'mcq' && (cleanOptions.length < 2 || cleanOptions.length > 6 || !cleanOptions.includes(nextAnswer.trim()))) {
+        res.status(400).json({ error: 'MCQ edits need 2–6 distinct options including the correct answer' });
+        return;
+      }
+      if (status === 'approved') {
+        edit.question = nextText.trim();
+        edit.answer = nextAnswer.trim();
+        edit.options = cleanOptions;
+        edit.explanation = typeof nextExplanation === 'string' ? nextExplanation.trim() : '';
+      }
+    }
     const next: StudyContentReviewItem = {
       id: itemId,
       status: status === 'approved' ? 'approved' : status === 'pending' ? 'pending' : existing?.status ?? 'pending',
-      edited_data: edited_data !== undefined ? edited_data : existing?.edited_data ?? null,
+      edited_data: candidate,
       updated_by: req.authUser!.id,
       updated_at: new Date().toISOString(),
     };
@@ -5963,8 +7168,8 @@ async function startServer() {
   });
 
   app.put('/api/study/settings', requireAuth, (req: AuthedRequest, res) => {
-    if (!perms.manageStudyPayments(req.activeRole!)) {
-      res.status(403).json({ error: 'Forbidden' });
+    if (!['admin', 'owner'].includes(req.activeRole!)) {
+      res.status(403).json({ error: 'Only Admin or Owner can change exam fee settings' });
       return;
     }
     const db = loadDb();
@@ -5993,8 +7198,18 @@ async function startServer() {
       transaction_ref?: string;
       amount?: number;
     };
-    if (!full_name?.trim() || !phone?.trim() || !transaction_ref?.trim()) {
-      res.status(400).json({ error: 'Full name, phone, and transaction reference are required' });
+    const cleanTransactionRef = transaction_ref?.trim() ?? '';
+    const expectedAmount = Number(db.studyExamSettings.price);
+    if (!full_name?.trim() || !phone?.trim() || cleanTransactionRef.length < 2 || cleanTransactionRef.length > 120) {
+      res.status(400).json({ error: 'Full name, phone, and a valid transaction reference are required' });
+      return;
+    }
+    if (!Number.isFinite(expectedAmount) || expectedAmount < 0) {
+      res.status(503).json({ error: 'Payment amount is not configured correctly' });
+      return;
+    }
+    if (db.studyExamPayments.some((p) => p.transaction_ref.trim().toLowerCase() === cleanTransactionRef.toLowerCase())) {
+      res.status(409).json({ error: 'This transaction reference has already been submitted' });
       return;
     }
     const payment: StudyExamPayment = {
@@ -6002,8 +7217,9 @@ async function startServer() {
       user_id: user.id,
       full_name: full_name.trim(),
       phone: phone.trim(),
-      transaction_ref: transaction_ref.trim(),
-      amount: amount !== undefined && !Number.isNaN(Number(amount)) ? Number(amount) : db.studyExamSettings.price,
+      transaction_ref: cleanTransactionRef,
+      // Never trust an amount supplied by the browser; use the server-managed fee.
+      amount: expectedAmount,
       status: 'pending',
       reviewer_note: null,
       reviewed_by: null,
@@ -6055,10 +7271,43 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid status' });
       return;
     }
+    if (payment.status !== 'pending') {
+      res.status(409).json({ error: 'Only pending payments can be reviewed' });
+      return;
+    }
+    if (reviewer_note !== undefined && (typeof reviewer_note !== 'string' || reviewer_note.length > 400)) {
+      res.status(400).json({ error: 'Reviewer note must be 400 characters or fewer' });
+      return;
+    }
+    const reviewedAt = new Date();
+    if (status === 'approved' && !payment.receipt_no) {
+      const receiptYear = reviewedAt.getFullYear();
+      const receiptPrefix = `ALF-EXAM-${receiptYear}-`;
+      const lastSequence = db.studyExamPayments.reduce((max, item) => {
+        if (!item.receipt_no?.startsWith(receiptPrefix)) return max;
+        const sequence = Number(item.receipt_no.slice(receiptPrefix.length));
+        return Number.isSafeInteger(sequence) && sequence > max ? sequence : max;
+      }, 0);
+      payment.receipt_no = `${receiptPrefix}${String(lastSequence + 1).padStart(6, '0')}`;
+    }
     payment.status = status;
     payment.reviewer_note = reviewer_note?.trim() || null;
     payment.reviewed_by = req.authUser!.id;
-    payment.reviewed_at = new Date().toISOString();
+    payment.reviewed_at = reviewedAt.toISOString();
+    if (status === 'approved' && !db.financeTransactions.some((item) => item.reference === `EXAM:${payment.id}`)) {
+      db.financeTransactions.unshift({
+        id: makeId('fin'),
+        type: 'income',
+        category: 'Safinat exam',
+        amount_etb: Math.round(payment.amount * 100) / 100,
+        description: `Safinat exam payment — ${payment.full_name}`,
+        payment_method: 'other',
+        reference: `EXAM:${payment.id}`,
+        occurred_at: reviewedAt.toISOString(),
+        created_by: req.authUser!.id,
+        created_at: reviewedAt.toISOString(),
+      });
+    }
     pushNotification(db, {
       user_id: payment.user_id,
       title_en: `Your Safinat exam payment (${payment.transaction_ref}) was ${status}`,
@@ -6076,60 +7325,97 @@ async function startServer() {
     const db = loadDb();
     const user = req.authUser!;
     const role = req.activeRole!;
-    const { full_name, phone, feedback, is_full, responses } = req.body as {
-      full_name?: string;
-      phone?: string;
-      feedback?: string;
-      is_full?: boolean;
-      responses?: Array<{ qId: string; selected?: string; correct?: boolean }>;
-    };
-    if (!full_name?.trim() || !phone?.trim() || !feedback?.trim() || !Array.isArray(responses) || responses.length === 0) {
-      res.status(400).json({ error: 'Name, phone, feedback, and exam responses are required' });
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body as Record<string, unknown>
+      : {};
+    const fullName = typeof body.full_name === 'string' ? body.full_name.trim() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const feedback = typeof body.feedback === 'string' ? body.feedback.trim() : '';
+    const isFull = body.is_full === undefined ? false : body.is_full;
+    const responses = body.responses;
+
+    if (
+      !fullName || fullName.length > 120 ||
+      !phone || phone.length > 40 ||
+      !feedback || feedback.length > 1000 ||
+      typeof isFull !== 'boolean' ||
+      !Array.isArray(responses) || responses.length === 0 || responses.length > 500
+    ) {
+      res.status(400).json({ error: 'Valid name, phone, feedback, exam type, and responses are required' });
       return;
     }
-    const wantFull = Boolean(is_full);
+    if (responses.some((item) =>
+      !item ||
+      typeof item !== 'object' ||
+      Array.isArray(item) ||
+      typeof (item as Record<string, unknown>).qId !== 'string' ||
+      ((item as Record<string, unknown>).selected !== undefined &&
+        typeof (item as Record<string, unknown>).selected !== 'string')
+    )) {
+      res.status(400).json({ error: 'Each response must contain a valid question ID and text answer' });
+      return;
+    }
+
+    const wantFull = isFull;
     if (wantFull && !hasStudyFullAccess(db, user.id, role)) {
       res.status(403).json({ error: 'Exam payment approval required for full exam & certificate' });
       return;
     }
 
-    const questionMap = new Map(SAFINAT_QUESTIONS.map((q) => [q.id, q]));
+    const approvedQuestions = db.studyQuestions.filter((q) => db.studyContentReviews[`q:${q.id}`]?.status === 'approved');
+    const questionMap = new Map(approvedQuestions.map((q) => [q.id, q]));
     const seenQIds = new Set<string>();
     const uniqueResponses: Array<{ qId: string; selected?: string; correct?: boolean }> = [];
-    for (const r of responses) {
-      if (!r || typeof r.qId !== 'string') continue;
-      if (!questionMap.has(r.qId) || seenQIds.has(r.qId)) continue;
-      seenQIds.add(r.qId);
-      uniqueResponses.push(r);
+    for (const item of responses as Array<{ qId: string; selected?: string }>) {
+      if (!questionMap.has(item.qId) || seenQIds.has(item.qId)) continue;
+      seenQIds.add(item.qId);
+      uniqueResponses.push(item);
     }
     if (uniqueResponses.length === 0) {
       res.status(400).json({ error: 'Valid unique exam responses are required' });
       return;
     }
+    if (wantFull && uniqueResponses.length !== questionMap.size) {
+      res.status(400).json({ error: 'A full exam must include every approved question exactly once' });
+      return;
+    }
 
-    const gradedResponses = uniqueResponses.map((r) => {
-      const q = questionMap.get(r.qId);
-      const override = db.studyContentReviews[`q:${r.qId}`]?.edited_data as { answer?: string } | null | undefined;
-      const expectedAnswer = override?.answer || q?.answer;
-      let isCorrect = Boolean(r.correct);
-      if (q && q.type === 'mcq' && r.selected !== undefined && expectedAnswer) {
-        isCorrect = r.selected.trim() === expectedAnswer.trim();
-      }
-      return { qId: r.qId, selected: r.selected, correct: isCorrect };
+    if (questionMap.size === 0) {
+      res.status(503).json({ error: 'The approved exam question bank is not available yet' });
+      return;
+    }
+
+    const gradedResponses = uniqueResponses.map((answer) => {
+      const question = questionMap.get(answer.qId);
+      const override = db.studyContentReviews[`q:${answer.qId}`]?.edited_data as { answer?: string } | null | undefined;
+      const expectedAnswer = override?.answer || question?.answer;
+      const isCorrect =
+        question?.type === 'mcq' &&
+        typeof answer.selected === 'string' &&
+        typeof expectedAnswer === 'string' &&
+        expectedAnswer.trim().length > 0 &&
+        answer.selected.trim() === expectedAnswer.trim();
+      return { qId: answer.qId, selected: answer.selected, correct: isCorrect };
     });
 
     const total = gradedResponses.length;
-    const correctCount = gradedResponses.filter((r) => r.correct).length;
-    const scorePct = Math.round((correctCount / total) * 100);
+    const correctCount = gradedResponses.filter((answer) => answer.correct).length;
+    const scorePct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
     const now = new Date().toISOString();
-    const qualifiesCert = wantFull && total >= SAFINAT_QUESTIONS.length && scorePct >= 80;
+    const completeExam = total === questionMap.size && seenQIds.size === questionMap.size;
+    const certificateQuestionsVerifiable =
+      approvedQuestions.length > 0 && approvedQuestions.every((question) => question.type === 'mcq');
+    const coveredChapterIds = new Set(approvedQuestions.map((question) => question.chapter));
+    const allChaptersCovered = SAFINAT_CHAPTERS.every((chapter) => coveredChapterIds.has(chapter.id));
+    const qualifiesCert =
+      wantFull && completeExam && certificateQuestionsVerifiable && allChaptersCovered && scorePct >= 80;
 
     const attempt: StudyExamAttempt = {
       id: makeId('satt'),
       user_id: user.id,
-      full_name: full_name.trim(),
-      phone: phone.trim(),
-      feedback: feedback.trim(),
+      full_name: fullName,
+      phone,
+      feedback,
       total_questions: total,
       correct_count: correctCount,
       score_pct: scorePct,
@@ -6138,6 +7424,12 @@ async function startServer() {
       certificate_issued_at: qualifiesCert ? now : null,
       created_at: now,
     };
+
+    // Preserve the in-memory state if durable persistence fails. A failed
+    // write must never be reported as a successful exam submission.
+    const previousAttempts = [...db.studyExamAttempts];
+    const previousEvents = [...db.studyEvents];
+    const previousNotifications = [...db.notifications];
 
     db.studyExamAttempts.unshift(attempt);
     db.studyEvents.unshift({
@@ -6159,7 +7451,16 @@ async function startServer() {
       });
     }
 
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      db.studyExamAttempts = previousAttempts;
+      db.studyEvents = previousEvents;
+      db.notifications = previousNotifications;
+      console.error('Unable to persist study exam attempt:', error);
+      res.status(503).json({ error: 'Your exam could not be saved. Please retry without changing your answers.' });
+      return;
+    }
     res.json({ attempt });
   });
 
@@ -6172,10 +7473,13 @@ async function startServer() {
     }
     const user = req.authUser!;
     const role = req.activeRole!;
+    // Exam responses and scores are private learner records. Payment and
+    // general study-activity permissions do not grant access to another
+    // learner's complete exam attempt.
     const canView =
       attempt.user_id === user.id ||
-      perms.manageStudyPayments(role) ||
-      perms.viewStudyActivity(role);
+      role === 'admin' ||
+      role === 'owner';
     if (!canView) {
       res.status(403).json({ error: 'Forbidden' });
       return;
@@ -6253,7 +7557,8 @@ async function startServer() {
             const stRec =
               (a.student_id ? db.students.find((s) => s.id === a.student_id) : undefined) ??
               db.students.find((s) => s.user_id === a.student_user_id);
-            if (!stRec) return true;
+            // Orphaned assignments have no verified group/registration ownership; keep them hidden from supervisors.
+            if (!stRec) return false;
             return (
               (stRec.group_id && ownSupervisorGroupIds?.has(stRec.group_id)) ||
               stRec.registered_by === user.id
@@ -6393,7 +7698,8 @@ async function startServer() {
       studentProfile,
       newlyAssigned: studentResult.newlyAssigned,
       linkJustDispatched: studentResult.linkJustDispatched,
-      openSlots,
+      // Students see only their assigned meeting link; never expose every Ustaz slot/link.
+      openSlots: role === 'student' ? [] : openSlots,
       manageSlots,
       assignments: enrichedAssignments,
       studentsForScheduling: schedulableStudents,
@@ -10008,15 +11314,13 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const { status, note, localTime, localDate } = req.body as {
+    const { status, note } = req.body as {
       status?: StaffAttendanceStatus;
       note?: string;
-      localTime?: string;
-      localDate?: string;
     };
     const allowedSelf: StaffAttendanceStatus[] = ['present', 'late', 'remote', 'excused'];
     const cleanStatus: StaffAttendanceStatus = status && allowedSelf.includes(status) ? status : 'present';
-    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    const timeInfo = getTrustedEthiopiaTimeInfo();
     const nowIso = new Date().toISOString();
     const cleanNote = note?.trim().slice(0, 400) ?? '';
 
@@ -10068,12 +11372,8 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const { note, localTime, localDate } = req.body as {
-      note?: string;
-      localTime?: string;
-      localDate?: string;
-    };
-    const timeInfo = getLocalTimeInfo(localTime, localDate);
+    const { note } = req.body as { note?: string };
+    const timeInfo = getTrustedEthiopiaTimeInfo();
     const nowIso = new Date().toISOString();
     const cleanNote = note?.trim().slice(0, 400);
 
@@ -10121,8 +11421,16 @@ async function startServer() {
       note?: string;
     };
     const validStatuses: StaffAttendanceStatus[] = ['present', 'late', 'absent', 'excused', 'remote'];
-    if (!user_id || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !status || !validStatuses.includes(status)) {
-      res.status(400).json({ error: 'Valid staff member, date, and attendance status are required' });
+    const validCalendarDate = typeof date === 'string'
+      && /^\d{4}-\d{2}-\d{2}$/.test(date)
+      && !Number.isNaN(Date.parse(`${date}T00:00:00.000Z`))
+      && new Date(`${date}T00:00:00.000Z`).toISOString().slice(0, 10) === date;
+    const validCheckIn = check_in_time === undefined || check_in_time === null
+      || check_in_time === '' || (typeof check_in_time === 'string' && parseMinutesHHMM(check_in_time.trim()) !== null);
+    const validCheckOut = check_out_time === undefined || check_out_time === null
+      || check_out_time === '' || (typeof check_out_time === 'string' && parseMinutesHHMM(check_out_time.trim()) !== null);
+    if (!user_id || !validCalendarDate || !status || !validStatuses.includes(status) || !validCheckIn || !validCheckOut) {
+      res.status(400).json({ error: 'Valid staff member, calendar date, attendance status, and HH:MM times are required' });
       return;
     }
     const targetAcc = db.accounts.find((a) => a.id === user_id && a.roles.some((r) => r !== 'student'));

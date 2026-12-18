@@ -40,6 +40,9 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [showManualAdminEmail, setShowManualAdminEmail] = useState(false);
   const [password, setPassword] = useState('');
+  const [studentLoginMethod, setStudentLoginMethod] = useState<'email' | 'pin'>('email');
+  const [studentId, setStudentId] = useState('');
+  const [studentPin, setStudentPin] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showTransferLogin, setShowTransferLogin] = useState(false);
   const [transferCode, setTransferCode] = useState('');
@@ -137,6 +140,9 @@ export function LoginPage() {
     setShowManualAdminEmail(false);
     setShowTransferLogin(false);
     setTransferCode('');
+    setStudentLoginMethod('email');
+    setStudentId('');
+    setStudentPin('');
   }, [role]);
 
   useEffect(() => {
@@ -361,12 +367,12 @@ export function LoginPage() {
         token: string;
         user: PublicUser;
         assignedMeeting?: StudentMeetingAssignment | null;
-      }>('/api/auth/login', {
+      }>(activeRole === 'student' && studentLoginMethod === 'pin' ? '/api/auth/student-pin-login' : '/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          email: submittedEmail,
-          password,
-          role: activeRole,
+          ...(activeRole === 'student' && studentLoginMethod === 'pin'
+            ? { studentId: studentId.trim(), pin: studentPin }
+            : { email: submittedEmail, password, role: activeRole }),
           localTime,
           localDate,
         }),
@@ -603,6 +609,22 @@ export function LoginPage() {
             ) : (
               <>
                 <form onSubmit={handleSubmit} className="space-y-4">
+                  {activeRole === 'student' && (
+                    <div className="grid grid-cols-2 gap-2 rounded-xl bg-muted p-1">
+                      <button type="button" onClick={() => { setStudentLoginMethod('email'); setLoginError(null); }} className={`rounded-lg px-3 py-2 text-sm font-semibold ${studentLoginMethod === 'email' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground'}`}>Email / Password</button>
+                      <button type="button" onClick={() => { setStudentLoginMethod('pin'); setLoginError(null); }} className={`rounded-lg px-3 py-2 text-sm font-semibold ${studentLoginMethod === 'pin' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground'}`}>Student ID / PIN</button>
+                    </div>
+                  )}
+                  {activeRole === 'student' && studentLoginMethod === 'pin' ? (
+                    <>
+                      <Field label="Student ID">
+                        <Input required autoComplete="username" value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="Enter your Student ID" />
+                      </Field>
+                      <Field label="6-digit PIN">
+                        <Input required inputMode="numeric" type="password" autoComplete="current-password" maxLength={6} value={studentPin} onChange={(e) => setStudentPin(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="••••••" />
+                      </Field>
+                    </>
+                  ) : <>
                   {isAdminOrOwnerRole(activeRole) && !showManualAdminEmail ? (
                     <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5">
                       <div className="flex items-start justify-between gap-2">
@@ -678,6 +700,7 @@ export function LoginPage() {
                     </div>
                   </Field>
 
+                  </>}
                   <Button type="submit" className="w-full" disabled={busy}>
                     {busy ? t('signingIn') : t('signIn')}
                   </Button>

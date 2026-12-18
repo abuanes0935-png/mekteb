@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { EXCLUSIVE_ADMIN_EMAIL, isExclusiveAdminEmail } from './adminConfig.ts';
 import { isAdminOrOwnerRole } from '../src/shared/roles.ts';
+import type { QuizQuestion } from '../src/data/safinatQuestions.ts';
 import type {
   AccountRecord,
   ActivityLog,
@@ -20,6 +22,7 @@ import type {
   E2eePublicKeyRecord,
   Exam,
   ExamResult,
+  FinanceTransaction,
   LearnerStudyEvent,
   LeaveReason,
   LeaveRequest,
@@ -36,6 +39,8 @@ import type {
   StaffAttendanceRecord,
   StaffMessage,
   Student,
+  StudentTuitionPayment,
+  StudentTuitionProof,
   StudentCase,
   StudentGroup,
   StudentLoginLinkRecord,
@@ -63,6 +68,9 @@ export interface DatabaseState {
   submissions: Submission[];
   activityLogs: ActivityLog[];
   salaries: SalaryRecord[];
+  financeTransactions: FinanceTransaction[];
+  studentTuitionPayments: StudentTuitionPayment[];
+  studentTuitionProofs: StudentTuitionProof[];
   payrollAdjustments: PayrollAdjustment[];
   payrollSettings: PayrollSettings;
   payrollRuns: PayrollRun[];
@@ -72,6 +80,7 @@ export interface DatabaseState {
   aiStudentChecks: AiStudentCheck[];
   aiFollowupReviews: AiFollowupReview[];
   studyProgressByUser: Record<string, StudentSrsProgress>;
+  studyQuestions: QuizQuestion[];
   studyContentReviews: Record<string, StudyContentReviewItem>;
   studyReviewNotes: StudyReviewNoteItem[];
   studyExamSettings: StudyExamSettings;
@@ -126,9 +135,14 @@ export interface PushSubscriptionRecord {
   last_sent_at?: string | null;
 }
 
-const ROOT_DATA_DIR = fs.existsSync(path.resolve(process.cwd(), 'data'))
-  ? path.resolve(process.cwd(), 'data')
-  : path.resolve(import.meta.dirname, '..', 'data');
+// Set DATA_DIR to a persistent mounted directory on hosts that support durable volumes.
+// Without it, the app keeps the existing project-local data directory behavior.
+const CONFIGURED_DATA_DIR = (process.env.DATA_DIR ?? '').trim();
+const ROOT_DATA_DIR = CONFIGURED_DATA_DIR
+  ? path.resolve(CONFIGURED_DATA_DIR)
+  : fs.existsSync(path.resolve(process.cwd(), 'data'))
+    ? path.resolve(process.cwd(), 'data')
+    : path.resolve(import.meta.dirname, '..', 'data');
 const DATA_DIR = ROOT_DATA_DIR;
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const FALLBACK_DATA_DIR = path.join(os.tmpdir(), 'alfewz-data');
@@ -154,7 +168,7 @@ function createSeedState(): DatabaseState {
   const thisMo = currentMonth();
   const lastMo = prevMonth();
 
-  const accounts: AccountRecord[] = [
+  const accounts: AccountRecord[] = process.env.NODE_ENV === 'production' ? [] : [
     {
       id: 'u-admin',
       email: EXCLUSIVE_ADMIN_EMAIL,
@@ -1280,6 +1294,9 @@ function createSeedState(): DatabaseState {
     submissions,
     activityLogs,
     salaries,
+    financeTransactions: [],
+    studentTuitionPayments: [],
+    studentTuitionProofs: [],
     payrollAdjustments,
     payrollSettings,
     payrollRuns,
@@ -1289,6 +1306,7 @@ function createSeedState(): DatabaseState {
     aiStudentChecks,
     aiFollowupReviews,
     studyProgressByUser,
+    studyQuestions: [],
     studyContentReviews,
     studyReviewNotes,
     studyExamSettings,
@@ -1500,10 +1518,16 @@ function createSeedState(): DatabaseState {
 }
 
 let stateCache: DatabaseState | null = null;
+// Last known durable snapshot. Used to discard in-memory mutations after a failed save.
+let lastPersistedSnapshot: string | null = null;
 
 function ensureStudyCollections(db: DatabaseState): void {
   const seed = createSeedState();
+  if (!Array.isArray(db.financeTransactions)) db.financeTransactions = [];
+  if (!Array.isArray(db.studentTuitionPayments)) db.studentTuitionPayments = [];
+  if (!Array.isArray(db.studentTuitionProofs)) db.studentTuitionProofs = [];
   if (!db.studyProgressByUser) db.studyProgressByUser = seed.studyProgressByUser;
+  if (!Array.isArray(db.studyQuestions)) db.studyQuestions = [];
   if (!db.studyContentReviews) db.studyContentReviews = seed.studyContentReviews;
   if (!db.studyReviewNotes) db.studyReviewNotes = seed.studyReviewNotes;
   if (!db.studyExamSettings) db.studyExamSettings = seed.studyExamSettings;
@@ -1624,6 +1648,12 @@ function ensureStudyCollections(db: DatabaseState): void {
       db.liveStream.title_am = 'የአል-ፈላህ ቀጥታ ስርጭት ክፍል';
     }
   }
+  // Disable only untouched demo credentials on production startup; retain records and references.
+  if (process.env.NODE_ENV === 'production') {
+    for (const account of db.accounts ?? []) {
+      if (account.password === 'Demo1234!') account.is_active = false;
+    }
+  }
   const existingOwnerAdmin = (db.accounts ?? []).find((a) => isExclusiveAdminEmail(a.email));
   if (!existingOwnerAdmin) {
     const legacyAdmin = (db.accounts ?? []).find(
@@ -1636,7 +1666,7 @@ function ensureStudyCollections(db: DatabaseState): void {
       legacyAdmin.email = EXCLUSIVE_ADMIN_EMAIL;
       if (!legacyAdmin.roles.includes('admin')) legacyAdmin.roles.unshift('admin');
       if (!legacyAdmin.roles.includes('owner')) legacyAdmin.roles.unshift('owner');
-    } else if (seed.accounts[0]) {
+    } else if (process.env.NODE_ENV !== 'production' && seed.accounts[0]) {
       db.accounts.unshift(seed.accounts[0]);
     }
   } else {
@@ -1719,43 +1749,157 @@ function ensureStudyCollections(db: DatabaseState): void {
 
 export function loadDb(): DatabaseState {
   if (stateCache) return stateCache;
+
+  // An explicitly configured DATA_DIR is an operator promise that durable storage
+  // is mounted there. Never silently fall back to ephemeral /tmp storage.
+  if (CONFIGURED_DATA_DIR) {
+    try {
+      const dirStat = fs.statSync(DATA_DIR);
+      if (!dirStat.isDirectory()) {
+        throw new Error('Configured DATA_DIR is not a directory.');
+      }
+    } catch (err) {
+      throw new Error(
+        `Configured DATA_DIR is unavailable at ${DATA_DIR}; refusing to start with temporary storage.`,
+        { cause: err }
+      );
+    }
+
+    if (fs.existsSync(DB_FILE)) {
+      try {
+        stateCache = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')) as DatabaseState;
+        ensureStudyCollections(stateCache);
+        lastPersistedSnapshot = JSON.stringify(stateCache);
+        activeDbFile = DB_FILE;
+        return stateCache;
+      } catch (err) {
+        throw new Error(
+          `Could not read the database in configured DATA_DIR at ${DB_FILE}; refusing to load a temporary or empty database.`,
+          { cause: err }
+        );
+      }
+    }
+
+    stateCache = createSeedState();
+    activeDbFile = DB_FILE;
+    saveDb(stateCache);
+    return stateCache;
+  }
+
+  const readFailures: string[] = [];
   for (const candidate of [activeDbFile, DB_FILE, FALLBACK_DB_FILE]) {
     try {
       if (fs.existsSync(candidate)) {
         const raw = fs.readFileSync(candidate, 'utf-8');
         stateCache = JSON.parse(raw) as DatabaseState;
         ensureStudyCollections(stateCache);
+        lastPersistedSnapshot = JSON.stringify(stateCache);
         activeDbFile = candidate;
         return stateCache;
       }
     } catch (err) {
-      console.warn(`Could not read ${candidate}, trying next fallback:`, err);
+      readFailures.push(candidate);
+      console.error(`Could not read database file ${candidate}; checking other configured fallback locations:`, err);
     }
+  }
+  if (readFailures.length > 0) {
+    throw new Error(
+      `No readable database was found. Refusing to replace an unreadable existing database with a new seed database. Check and restore one of these files: ${readFailures.join(', ')}.`
+    );
   }
   stateCache = createSeedState();
   saveDb(stateCache);
   return stateCache;
 }
 
+function writeDbFileAtomically(file: string, serialized: string): void {
+  // Keep the temporary file beside the destination so rename stays on the same
+  // filesystem and readers never observe a partially-written JSON database.
+  const temporaryFile = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporaryFile, serialized, { encoding: 'utf-8', flag: 'wx' });
+    fs.renameSync(temporaryFile, file);
+  } catch (error) {
+    try {
+      fs.unlinkSync(temporaryFile);
+    } catch {
+      // The temporary file may not exist if creation itself failed.
+    }
+    throw error;
+  }
+}
+
 export function saveDb(next?: DatabaseState): void {
   const target = next ?? stateCache;
   if (!target) return;
-  stateCache = target;
-  const serialized = JSON.stringify(target, null, 2);
-  for (const [dir, file] of [
-    [path.dirname(activeDbFile), activeDbFile],
-    [FALLBACK_DATA_DIR, FALLBACK_DB_FILE],
-  ] as const) {
-    try {
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+
+  try {
+    // Serialization can fail too (for example, if a circular value slips in).
+    // Keep it inside the rollback boundary so the cache is restored on every failure.
+    const serialized = JSON.stringify(target, null, 2);
+    if (CONFIGURED_DATA_DIR) {
+      const dirStat = fs.statSync(DATA_DIR);
+      if (!dirStat.isDirectory()) {
+        throw new Error('Configured DATA_DIR is not a directory.');
       }
-      fs.writeFileSync(file, serialized, 'utf-8');
-      activeDbFile = file;
-      return;
-    } catch (err) {
-      console.warn(`Unable to persist DB to ${file}:`, err);
+      writeDbFileAtomically(DB_FILE, serialized);
+      activeDbFile = DB_FILE;
+    } else {
+      const persistenceErrors: string[] = [];
+      for (const [dir, file] of [
+        [path.dirname(activeDbFile), activeDbFile],
+        [FALLBACK_DATA_DIR, FALLBACK_DB_FILE],
+      ] as const) {
+        try {
+          if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+          }
+          writeDbFileAtomically(file, serialized);
+          activeDbFile = file;
+          break;
+        } catch (err) {
+          persistenceErrors.push(file);
+          console.error(`Unable to persist DB to ${file}:`, err);
+        }
+      }
+      if (persistenceErrors.length === 2) {
+        throw new Error(
+          `Database persistence failed for all configured storage locations: ${persistenceErrors.join(', ')}.`
+        );
+      }
     }
+
+    // Publish the new in-memory state only after durable storage succeeds.
+    stateCache = target;
+    lastPersistedSnapshot = serialized;
+
+    // Dispatch only notifications included in this successfully persisted snapshot.
+    // Drop queued entries that were rolled back or otherwise removed before saving.
+    const persistedNotificationIds = new Set(target.notifications.map((item) => item.id));
+    const readyNotifications = pendingPushNotifications.filter(({ item }) =>
+      persistedNotificationIds.has(item.id)
+    );
+    pendingPushNotifications.length = 0;
+    for (const { db: notificationDb, item } of readyNotifications) {
+      try {
+        onPushNotificationHook?.(notificationDb, item);
+      } catch {
+        // Never fail a completed database save if background push dispatch fails.
+      }
+    }
+  } catch (err) {
+    // Callers often mutate loadDb()'s object in place before saving. Restore
+    // the last durable version so later requests cannot observe an unsaved write.
+    stateCache = lastPersistedSnapshot
+      ? (JSON.parse(lastPersistedSnapshot) as DatabaseState)
+      : null;
+    if (CONFIGURED_DATA_DIR) {
+      console.error(`Unable to persist database in configured DATA_DIR at ${DB_FILE}:`, err);
+      throw new Error('Database persistence failed. The configured durable storage is unavailable.', {
+        cause: err,
+      });
+    }
+    throw err;
   }
 }
 
@@ -1778,11 +1922,13 @@ export function sanitizeAccount(
 }
 
 export function makeId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}-${randomUUID()}`;
 }
 
 export type PushNotificationHook = (db: DatabaseState, item: NotificationItem) => void;
 let onPushNotificationHook: PushNotificationHook | null = null;
+// Notifications are delivered to browsers only after their records are durably saved.
+const pendingPushNotifications: Array<{ db: DatabaseState; item: NotificationItem }> = [];
 
 export function setOnPushNotificationHook(hook: PushNotificationHook | null): void {
   onPushNotificationHook = hook;
@@ -1806,10 +1952,6 @@ export function pushNotification(
   if (db.notifications.length > 600) {
     db.notifications = db.notifications.slice(0, 500);
   }
-  try {
-    onPushNotificationHook?.(db, item);
-  } catch {
-    // never fail caller if background push fails
-  }
+  pendingPushNotifications.push({ db, item });
 }
 

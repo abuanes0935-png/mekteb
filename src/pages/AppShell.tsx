@@ -7,6 +7,7 @@ import {
   CalendarOff,
   ChartPie,
   ClipboardList,
+  ClipboardCheck,
   Clock,
   Database,
   ExternalLink,
@@ -66,6 +67,7 @@ const NAV_CONFIG: Record<NavTab, { segment: string; icon: LucideIcon; label: str
   attendance: { segment: 'attendance', icon: UserCheck, label: 'attendance' },
   activity: { segment: 'activity', icon: NotebookPen, label: 'activity' },
   payroll: { segment: 'payroll', icon: Wallet, label: 'payroll' },
+  financeReconciliation: { segment: 'finance-reconciliation', icon: ClipboardCheck, label: 'financeReconciliation' },
   students: { segment: 'students', icon: Users, label: 'students' },
   groups: { segment: 'groups', icon: UsersRound, label: 'groups' },
   courses: { segment: 'courses', icon: BookMarked, label: 'courses' },
@@ -216,7 +218,7 @@ function ShellInner({ role }: { role: Role }) {
             )}
           >
             <Icon className="size-4 shrink-0" />
-            <span className="flex-1 truncate">{t(cfg.label)}</span>
+            <span className="flex-1 truncate">{t(['finance', 'admin', 'owner'].includes(role ?? '') && tab === 'payroll' ? 'financePayroll' : cfg.label)}</span>
             {tab === 'notifications' && totalAlertBadge > 0 && (
               <span className="rounded bg-gold px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-gold-foreground">
                 {totalAlertBadge}

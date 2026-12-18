@@ -40,6 +40,7 @@ export const ROLE_TABS: Record<Role, NavTab[]> = {
     'submissions',
     'attendance',
     'payroll',
+    'financeReconciliation',
     'students',
     'meetings',
     'workspaceHub',
@@ -74,9 +75,10 @@ export const ROLE_TABS: Record<Role, NavTab[]> = {
     'activity',
     'leave',
     'payroll',
+    'financeReconciliation',
     'notifications',
   ],
-  finance: ['dashboard', 'liveStream', 'submissions', 'attendance', 'payroll', 'students', 'reports', 'meetings', 'studyAdmin', 'adhkarStudy', 'notifications'],
+  finance: ['dashboard', 'attendance', 'payroll', 'financeReconciliation', 'studyAdmin', 'reports', 'notifications'],
   supervisor: [
     'dashboard',
     'liveStream',
@@ -120,7 +122,7 @@ export const ROLE_TABS: Record<Role, NavTab[]> = {
 
 export function hasTab(role: Role, tab: NavTab): boolean {
   if (tab === 'studyCertificate') {
-    return ['student', 'finance', 'admin', 'owner', 'qa'].includes(role);
+    return ['student', 'admin', 'owner', 'qa'].includes(role);
   }
   return (ROLE_TABS?.[role] ?? []).includes(tab);
 }
@@ -128,18 +130,18 @@ export function hasTab(role: Role, tab: NavTab): boolean {
 const allow = (...roles: Role[]) => (role: Role) => roles.includes(role);
 
 export const perms = {
-  setSalariesBonusesPenalties: allow('owner'),
-  preparePayroll: allow('finance'),
-  approvePayroll: allow('owner'),
-  markPayrollPaid: allow('finance'),
+  setSalariesBonusesPenalties: allow('owner', 'admin', 'finance'),
+  preparePayroll: allow('owner', 'admin', 'finance'),
+  approvePayroll: allow('owner', 'admin', 'finance'),
+  markPayrollPaid: allow('owner', 'admin', 'finance'),
   viewAllSalaries: allow('owner', 'admin', 'finance'),
   viewOwnSalary: allow('admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'),
-  registerStudents: allow('owner', 'admin', 'finance'),
-  addStudentLead: allow('owner', 'admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'),
-  approveStudentRegistration: allow('finance', 'owner'),
+  registerStudents: allow('owner', 'admin'),
+  addStudentLead: allow('owner', 'admin', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'),
+  approveStudentRegistration: allow('admin', 'owner'),
   markStudentLeft: allow('admin', 'owner'),
   deleteStudents: allow('admin', 'owner'),
-  waivePenalty: allow('owner', 'admin'),
+  waivePenalty: allow('owner', 'admin', 'finance'),
   reviewSubmissions: allow('owner', 'admin'),
   viewAllAutoReports: allow('owner', 'admin'),
   viewOwnGroupAutoReports: allow('supervisor'),
@@ -148,10 +150,10 @@ export const perms = {
   manageExams: allow('admin', 'qa'),
   viewOwnStudentsResults: allow('ustaz'),
   requestStudentLeave: allow('supervisor'),
-  decideStudentLeave: allow('admin'),
+  decideStudentLeave: allow('admin', 'owner'),
   logActivity: allow('operator', 'media_officer'),
   viewStaffActivity: allow('admin', 'owner'),
-  createAccounts: allow('admin'),
+  createAccounts: allow('admin', 'owner'),
   deleteAccounts: allow('admin', 'owner'),
   registerStudentCases: allow('admin', 'supervisor'),
   deleteStudentCases: allow('admin'),
@@ -159,12 +161,12 @@ export const perms = {
   reviewStudyContent: allow('qa', 'ustaz', 'admin', 'owner'),
   manageStudyPayments: allow('finance', 'admin', 'owner'),
   viewStudyActivity: allow('admin', 'owner', 'supervisor', 'ustaz'),
-  fullStudyAccess: allow('admin', 'owner', 'qa', 'finance', 'ustaz'),
+  fullStudyAccess: allow('admin', 'owner', 'qa', 'ustaz'),
   manageUstazSlots: allow('owner', 'admin', 'supervisor', 'ustaz'),
-  assignStudentSchedules: allow('owner', 'admin', 'finance', 'supervisor', 'operator'),
+  assignStudentSchedules: allow('owner', 'admin', 'supervisor', 'operator'),
   manageStaffAttendance: allow('owner', 'admin'),
   recordOwnAttendance: allow('admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'),
-  issueStudentLoginLink: allow('owner', 'admin', 'finance', 'supervisor'),
+  issueStudentLoginLink: allow('owner', 'admin', 'supervisor'),
   issueUserLoginLink: allow('owner', 'admin'),
   manageWebsiteContent: allow('owner', 'admin', 'media_officer', 'operator'),
   manageLiveStream: allow('owner', 'admin', 'media_officer'),

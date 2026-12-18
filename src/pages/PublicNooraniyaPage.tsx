@@ -606,7 +606,7 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
 
   const getSpokenTextForItem = useCallback((item: NooraniyaItem, modeOverride?: 'direct' | 'spelling') => {
     const mode = modeOverride ?? playbackRef.current.readingMode;
-    return mode === 'spelling' && item.spellingArabic ? item.spellingArabic : item.ttsArabic;
+    return (mode === 'spelling' && item.spellingArabic ? item.spellingArabic : item.ttsArabic) ?? '';
   }, []);
 
   // Unlock Web Audio silently on first pointer touch so audio starts immediately without gesture stalls
@@ -2683,8 +2683,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                 {activeLesson.items.map((item) => {
                   const isSelected = activeItem?.id === item.id;
                   const isVerified = matchedItemIds.includes(item.id);
-                  const ruleMeta = NOORANIYA_RULE_META[item.rule];
-                  const ruleColor = paperTheme === 'night' ? ruleMeta.darkColor : ruleMeta.color;
+                  const ruleMeta = item.rule ? NOORANIYA_RULE_META[item.rule] : undefined;
+                  const ruleColor = ruleMeta
+                    ? paperTheme === 'night' ? ruleMeta.darkColor : ruleMeta.color
+                    : undefined;
                   const note =
                     lang === 'ar' ? item.note_ar : lang === 'en' ? item.note_en : item.note_am;
 
@@ -2715,10 +2717,10 @@ const NOORANIYA_VOICES: Array<{ id: NooraniyaVoice; label_am: string; label_en: 
                             style={{ backgroundColor: ruleColor }}
                           />
                           {lang === 'ar'
-                            ? ruleMeta.label_ar.split(' ')[0]
+                            ? ruleMeta?.label_ar?.split(' ')[0] ?? ''
                             : lang === 'en'
-                              ? ruleMeta.label_en.split(' ')[0]
-                              : ruleMeta.label_am.split(' ')[0]}
+                              ? ruleMeta?.label_en?.split(' ')[0] ?? ''
+                              : ruleMeta?.label_am?.split(' ')[0] ?? ''}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           {isVerified && (

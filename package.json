@@ -12,7 +12,8 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:finance-reconciliation": "tsx --test src/shared/financeReconciliation.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
@@ -25,7 +26,7 @@
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
     "express": "^4.21.2",
-    "firebase": "^13.4.0",
+    "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
@@ -51,5 +52,16 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "@grpc/grpc-js": "^1.14.7",
+    "websocket-driver": "^0.8.3",
+    "esbuild": "^0.25.0",
+    "workbox-build": {
+      "glob": "^14.0.3",
+      "minimatch": "^11.0.10"
+    },
+    "minimatch": "^11.0.10"
   }
 }

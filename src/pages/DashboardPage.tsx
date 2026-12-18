@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Banknote, Bell, Clock, ExternalLink, FileText, GraduationCap, Mail, Phone, Radio, UserCheck, Users, Video, Wallet } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PublicLivePlayer } from '../components/PublicLivePlayer.tsx';
@@ -21,6 +21,7 @@ const TAB_PATH: Record<NavTab, string> = {
   attendance: 'attendance',
   activity: 'activity',
   payroll: 'payroll',
+  financeReconciliation: 'finance-reconciliation',
   students: 'students',
   groups: 'groups',
   courses: 'courses',
@@ -51,6 +52,15 @@ interface StudentDashSchedule extends StudentMeetingAssignment {
   is_due_now: boolean;
 }
 
+interface StudentTuitionSummary {
+  payment_proofs?: Array<{ id: string; amount_etb: number; covered_month: string; payment_method: string; reference: string | null; status: 'pending' | 'approved' | 'rejected'; review_note: string | null; created_at: string }>;
+  student: { id: string; full_name: string; status: string; enrollment_type: string };
+  payments: Array<{ id: string; amount_etb: number; covered_month: string; receipt_no: string; paid_at: string; payment_method: string }>;
+  paid_months: string[];
+  unpaid_months: string[];
+  current_month: string;
+}
+
 interface StudentDashProfile {
   id: string;
   full_name: string;
@@ -78,6 +88,11 @@ export function DashboardPage() {
   const { data, nameOf } = useAppData();
   const [assignment, setAssignment] = useState<StudentDashSchedule | null>(null);
   const [studentProfile, setStudentProfile] = useState<StudentDashProfile | null>(null);
+  const [tuitionSummary, setTuitionSummary] = useState<StudentTuitionSummary | null>(null);
+  const [tuitionProofForm, setTuitionProofForm] = useState({ amount_etb: '', covered_month: new Date().toISOString().slice(0, 7), payment_method: 'telebirr' as 'telebirr' | 'bank', reference: '', paid_at: new Date().toISOString().slice(0, 10) });
+  const [tuitionProofFile, setTuitionProofFile] = useState<File | null>(null);
+  const [tuitionProofBusy, setTuitionProofBusy] = useState(false);
+  const [tuitionProofMessage, setTuitionProofMessage] = useState('');
   const [serverDate, setServerDate] = useState('');
   const [overviewStudents, setOverviewStudents] = useState<Student[]>([]);
   const [monitorDate, setMonitorDate] = useState(() => getClientLocalClock().localDate);
@@ -103,6 +118,9 @@ export function DashboardPage() {
   useEffect(() => {
     if (!data) return;
     if (role === 'student') {
+      apiFetch<StudentTuitionSummary>('/api/student/tuition', { role: 'student' })
+        .then((res) => setTuitionSummary(res))
+        .catch(() => setTuitionSummary(null));
       const { localTime, localDate } = getClientLocalClock();
       apiFetch<{
         assignment: StudentDashSchedule | null;
@@ -132,6 +150,42 @@ export function DashboardPage() {
     void loadMonitoring();
   }, [role, data, loadMonitoring]);
 
+  async function submitTuitionProof(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!tuitionProofFile) {
+      setTuitionProofMessage(lang === 'en' ? 'Please select your receipt image.' : 'እባክዎ የደረሰኝ ፎቶ ይምረጡ።');
+      return;
+    }
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(tuitionProofFile.type) || tuitionProofFile.size > 2 * 1024 * 1024) {
+      setTuitionProofMessage(lang === 'en' ? 'Use JPG, PNG or WebP up to 2 MB.' : 'እስከ 2MB የሆነ JPG፣ PNG ወይም WebP ፎቶ ይጠቀሙ።');
+      return;
+    }
+    setTuitionProofBusy(true);
+    setTuitionProofMessage('');
+    try {
+      const imageData = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read image'));
+        reader.onerror = () => reject(new Error('Could not read image'));
+        reader.readAsDataURL(tuitionProofFile);
+      });
+      await apiFetch('/api/student/tuition-proofs', {
+        method: 'POST',
+        role: 'student',
+        body: JSON.stringify({ ...tuitionProofForm, amount_etb: Number(tuitionProofForm.amount_etb), image_data_url: imageData }),
+      });
+      const fresh = await apiFetch<StudentTuitionSummary>('/api/student/tuition', { role: 'student' });
+      setTuitionSummary(fresh);
+      setTuitionProofFile(null);
+      setTuitionProofForm((prev) => ({ ...prev, amount_etb: '', reference: '' }));
+      setTuitionProofMessage(lang === 'en' ? 'Receipt sent. Waiting for finance verification.' : 'ደረሰኙ ተልኳል። የፋይናንስ ማረጋገጫ ይጠብቁ።');
+    } catch (error) {
+      setTuitionProofMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTuitionProofBusy(false);
+    }
+  }
+
   if (!isValidRole(role) || !data) return null;
 
   const { user, counts = {}, notifications = [] } = data;
@@ -145,6 +199,87 @@ export function DashboardPage() {
         })}
         sub={t('youAreIn', { role: roleLabel(role) })}
       />
+
+      {role === 'student' && tuitionSummary && (
+        <Card className="mt-6">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-foreground">{lang === 'en' ? 'My tuition payments' : 'የእኔ የትምህርት ክፍያ'}</h2>
+                <p className="text-xs text-muted-foreground">{lang === 'en' ? 'Paid and unpaid monthly periods' : 'የተከፈሉና ያልተከፈሉ ወራት'}</p>
+              </div>
+              <span className="rounded-full bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                {tuitionSummary.unpaid_months.length > 0
+                  ? (lang === 'en' ? `${tuitionSummary.unpaid_months.length} unpaid month(s)` : `ያልተከፈሉ ${tuitionSummary.unpaid_months.length} ወራት`)
+                  : (lang === 'en' ? 'No unpaid months' : 'ያልተከፈለ ወር የለም')}
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+                <p className="text-xs text-muted-foreground">{lang === 'en' ? 'Paid months' : 'የተከፈሉ ወራት'}</p>
+                <p className="mt-1 text-2xl font-bold text-foreground">{tuitionSummary.paid_months.length}</p>
+              </div>
+              <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3">
+                <p className="text-xs text-muted-foreground">{lang === 'en' ? 'Unpaid months' : 'ያልተከፈሉ ወራት'}</p>
+                <p className="mt-1 text-2xl font-bold text-foreground">{tuitionSummary.unpaid_months.length}</p>
+              </div>
+            </div>
+            {tuitionSummary.unpaid_months.length > 0 && (
+              <div>
+                <h3 className="mb-2 text-sm font-semibold text-foreground">{lang === 'en' ? 'Unpaid periods' : 'ያልተከፈሉ ወራት'}</h3>
+                <div className="flex flex-wrap gap-2">
+                  {tuitionSummary.unpaid_months.map((month) => (
+                    <span key={month} className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-1 text-xs font-medium text-foreground">{month}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {tuitionSummary.student.status === 'approved' && tuitionSummary.student.enrollment_type !== 'trial' && (
+            <div className="rounded-xl border border-border p-4">
+              <h3 className="mb-3 font-semibold text-foreground">{lang === 'en' ? 'Submit payment receipt' : 'የክፍያ ደረሰኝ ላክ'}</h3>
+              <p className="mb-3 text-xs text-muted-foreground">{lang === 'en' ? 'Upload your Telebirr or bank receipt. Finance will verify it before it is added to your payment history.' : 'የቴሌብር ወይም የባንክ ደረሰኝዎን ይጫኑ። ወደ ክፍያ ታሪክ ከመግባቱ በፊት ፋይናንስ ያረጋግጠዋል።'}</p>
+              <form onSubmit={submitTuitionProof} className="grid gap-3 sm:grid-cols-2">
+                <label className="grid gap-1 text-xs text-muted-foreground"><span>{lang === 'en' ? 'Amount (ETB)' : 'የክፍያ መጠን (ብር)'}</span><input required type="number" min="0.01" max="100000000" step="0.01" value={tuitionProofForm.amount_etb} onChange={(e) => setTuitionProofForm((p) => ({ ...p, amount_etb: e.target.value }))} className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" /></label>
+                <label className="grid gap-1 text-xs text-muted-foreground"><span>{lang === 'en' ? 'Month covered' : 'የተከፈለበት ወር'}</span><input required type="month" value={tuitionProofForm.covered_month} onChange={(e) => setTuitionProofForm((p) => ({ ...p, covered_month: e.target.value }))} className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" /></label>
+                <label className="grid gap-1 text-xs text-muted-foreground"><span>{lang === 'en' ? 'Payment method' : 'የክፍያ ዘዴ'}</span><select value={tuitionProofForm.payment_method} onChange={(e) => setTuitionProofForm((p) => ({ ...p, payment_method: e.target.value as 'telebirr' | 'bank' }))} className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"><option value="telebirr">Telebirr</option><option value="bank">{lang === 'en' ? 'Bank transfer' : 'ባንክ'}</option></select></label>
+                <label className="grid gap-1 text-xs text-muted-foreground"><span>{lang === 'en' ? 'Payment date' : 'የክፍያ ቀን'}</span><input required type="date" value={tuitionProofForm.paid_at} onChange={(e) => setTuitionProofForm((p) => ({ ...p, paid_at: e.target.value }))} className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" /></label>
+                <label className="grid gap-1 text-xs text-muted-foreground sm:col-span-2"><span>{lang === 'en' ? 'Transaction reference' : 'የግብይት ቁጥር'}</span><input maxLength={120} value={tuitionProofForm.reference} onChange={(e) => setTuitionProofForm((p) => ({ ...p, reference: e.target.value }))} className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" /></label>
+                <label className="grid gap-1 text-xs text-muted-foreground sm:col-span-2"><span>{lang === 'en' ? 'Receipt photo (JPG, PNG, WebP · max 2 MB)' : 'የደረሰኝ ፎቶ (JPG፣ PNG፣ WebP · ከ2MB በታች)'}</span><input required type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setTuitionProofFile(e.target.files?.[0] ?? null)} className="block w-full text-sm text-foreground" /></label>
+                <div className="sm:col-span-2 flex flex-wrap items-center gap-3"><button type="submit" disabled={tuitionProofBusy || !(Number(tuitionProofForm.amount_etb) > 0)} className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50">{tuitionProofBusy ? (lang === 'en' ? 'Sending…' : 'በመላክ ላይ…') : (lang === 'en' ? 'Send receipt' : 'ደረሰኝ ላክ')}</button>{tuitionProofMessage && <span className="text-xs text-muted-foreground">{tuitionProofMessage}</span>}</div>
+              </form>
+              {(tuitionSummary.payment_proofs ?? []).length > 0 && <div className="mt-4 space-y-2"><h4 className="text-sm font-semibold">{lang === 'en' ? 'Submitted receipts' : 'የተላኩ ደረሰኞች'}</h4>{tuitionSummary.payment_proofs!.map((proof) => <div key={proof.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 p-3 text-xs"><span>{proof.covered_month} · {proof.amount_etb.toLocaleString()} {t('birr')} · {proof.payment_method}</span><span className={proof.status === 'approved' ? 'font-semibold text-emerald-600' : proof.status === 'rejected' ? 'font-semibold text-red-600' : 'font-semibold text-amber-600'}>{proof.status === 'approved' ? (lang === 'en' ? 'Approved' : 'ተፈቅዷል') : proof.status === 'rejected' ? (lang === 'en' ? 'Rejected' : 'ተከልክሏል') : (lang === 'en' ? 'Pending review' : 'በማረጋገጥ ላይ')}</span>{proof.review_note && <p className="w-full text-muted-foreground">{proof.review_note}</p>}</div>)}</div>}
+            </div>
+            )}
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-foreground">{lang === 'en' ? 'Payment history' : 'የክፍያ ታሪክ'}</h3>
+              {tuitionSummary.payments.length === 0 ? (
+                <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">{lang === 'en' ? 'No tuition payments have been recorded yet.' : 'እስካሁን የትምህርት ክፍያ አልተመዘገበም።'}</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead><tr className="border-b border-border text-muted-foreground">
+                      <th className="py-2 pr-3">{lang === 'en' ? 'Month' : 'ወር'}</th>
+                      <th className="py-2 pr-3">{lang === 'en' ? 'Amount' : 'መጠን'}</th>
+                      <th className="py-2 pr-3">{lang === 'en' ? 'Receipt' : 'ደረሰኝ'}</th>
+                      <th className="py-2">{lang === 'en' ? 'Paid date' : 'የከፈሉበት ቀን'}</th>
+                    </tr></thead>
+                    <tbody className="divide-y divide-border/70">
+                      {tuitionSummary.payments.map((payment) => (
+                        <tr key={payment.id}>
+                          <td className="py-2 pr-3 font-medium text-foreground">{payment.covered_month}</td>
+                          <td className="py-2 pr-3 tabular-nums text-foreground">{payment.amount_etb.toLocaleString()} {t('birr')}</td>
+                          <td className="py-2 pr-3 font-mono text-foreground">{payment.receipt_no}</td>
+                          <td className="py-2 text-muted-foreground">{formatDate(payment.paid_at)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
 
       {role === 'ustaz' && (
         <UstazTodayHub

@@ -1,6 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import type {
   Course,
+  FinanceTransaction,
   PayrollAdjustment,
   PayrollRun,
   PayrollRunLine,
@@ -11,14 +12,20 @@ import type {
   StudyExamPayment,
 } from '../shared/types.ts';
 import { db } from './index.ts';
+import { withSqlTransaction } from './transaction.ts';
 import {
   financeAdjustments,
+  financeTransactions,
   financeExamPayments,
   financePayrollRuns,
   financeSalaries,
   financeSettings,
   financeTuitionRecords,
 } from './schema.ts';
+
+function roundMoney(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
 
 function sanitizeDbError(context: string, error: unknown): never {
   console.error(`[cloudsql:finance:${context}]`, error);
@@ -27,15 +34,15 @@ function sanitizeDbError(context: string, error: unknown): never {
 
 export function resolveStudentTuitionEtb(st: Student, courses: Course[]): number {
   if (st.enrollment_type === 'trial') {
-    return Math.max(0, Math.round(st.fee_amount_etb ?? 0));
+    return Math.max(0, roundMoney(st.fee_amount_etb ?? 0));
   }
   if (typeof st.fee_amount_etb === 'number' && Number.isFinite(st.fee_amount_etb) && st.fee_amount_etb > 0) {
-    return Math.round(st.fee_amount_etb);
+    return roundMoney(st.fee_amount_etb);
   }
   const course = st.course_id ? courses.find((c) => c.id === st.course_id) : undefined;
   const monthlyRate = course?.monthly_fee_etb ?? 1500;
   const months = typeof st.paid_months === 'number' && st.paid_months > 0 ? st.paid_months : 1;
-  return Math.max(0, Math.round(monthlyRate * months));
+  return Math.max(0, roundMoney(monthlyRate * months));
 }
 
 export async function upsertSqlSalary(rec: SalaryRecord): Promise<void> {
@@ -45,7 +52,7 @@ export async function upsertSqlSalary(rec: SalaryRecord): Promise<void> {
       .values({
         externalId: rec.id,
         userId: rec.user_id,
-        monthlySalary: Math.max(0, Math.round(rec.monthly_salary)),
+        monthlySalary: Math.max(0, roundMoney(rec.monthly_salary)),
         effectiveFrom: rec.effective_from,
         setBy: rec.set_by,
         createdAt: rec.created_at,
@@ -55,7 +62,7 @@ export async function upsertSqlSalary(rec: SalaryRecord): Promise<void> {
         target: financeSalaries.externalId,
         set: {
           userId: rec.user_id,
-          monthlySalary: Math.max(0, Math.round(rec.monthly_salary)),
+          monthlySalary: Math.max(0, roundMoney(rec.monthly_salary)),
           effectiveFrom: rec.effective_from,
           setBy: rec.set_by,
           updatedAt: new Date(),
@@ -76,7 +83,7 @@ export async function upsertSqlAdjustment(adj: PayrollAdjustment): Promise<void>
         month: adj.month,
         type: adj.type,
         source: adj.source,
-        amount: Math.max(0, Math.round(adj.amount)),
+        amount: Math.max(0, roundMoney(adj.amount)),
         reason: adj.reason,
         studentId: adj.student_id ?? null,
         waived: Boolean(adj.waived),
@@ -90,7 +97,7 @@ export async function upsertSqlAdjustment(adj: PayrollAdjustment): Promise<void>
       .onConflictDoUpdate({
         target: financeAdjustments.externalId,
         set: {
-          amount: Math.max(0, Math.round(adj.amount)),
+          amount: Math.max(0, roundMoney(adj.amount)),
           reason: adj.reason,
           waived: Boolean(adj.waived),
           waiveReason: adj.waive_reason ?? null,
@@ -149,16 +156,16 @@ export async function upsertSqlPayrollSettings(settings: PayrollSettings): Promi
       .insert(financeSettings)
       .values({
         settingsKey: 'default',
-        referralDefault: Math.max(0, Math.round(settings.referral_default ?? 150)),
-        supervisorPenalty: Math.max(0, Math.round(settings.supervisor_penalty ?? 200)),
+        referralDefault: Math.max(0, roundMoney(settings.referral_default ?? 150)),
+        supervisorPenalty: Math.max(0, roundMoney(settings.supervisor_penalty ?? 200)),
         referralByRoleJson: roleJson,
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
         target: financeSettings.settingsKey,
         set: {
-          referralDefault: Math.max(0, Math.round(settings.referral_default ?? 150)),
-          supervisorPenalty: Math.max(0, Math.round(settings.supervisor_penalty ?? 200)),
+          referralDefault: Math.max(0, roundMoney(settings.referral_default ?? 150)),
+          supervisorPenalty: Math.max(0, roundMoney(settings.supervisor_penalty ?? 200)),
           referralByRoleJson: roleJson,
           updatedAt: new Date(),
         },
@@ -229,7 +236,7 @@ export async function upsertSqlExamPayment(payment: StudyExamPayment): Promise<v
         fullName: payment.full_name,
         phone: payment.phone || '',
         transactionRef: payment.transaction_ref,
-        amount: Math.max(0, Math.round(payment.amount)),
+        amount: Math.max(0, roundMoney(payment.amount)),
         status: payment.status,
         reviewerNote: payment.reviewer_note ?? null,
         reviewedBy: payment.reviewed_by ?? null,
@@ -252,6 +259,179 @@ export async function upsertSqlExamPayment(payment: StudyExamPayment): Promise<v
   }
 }
 
+export async function upsertSqlFinanceTransaction(transaction: FinanceTransaction): Promise<void> {
+  const values = {
+    externalId: transaction.id,
+    type: transaction.type,
+    category: transaction.category,
+    amountEtb: roundMoney(transaction.amount_etb).toFixed(2),
+    description: transaction.description,
+    paymentMethod: transaction.payment_method,
+    reference: transaction.reference ?? null,
+    occurredAt: transaction.occurred_at,
+    createdBy: transaction.created_by,
+    createdAt: transaction.created_at,
+  };
+
+  let stored: typeof financeTransactions.$inferSelect | undefined;
+  try {
+    // Ledger entries are immutable: a repeated external ID may confirm an
+    // identical retry, but must never rewrite an already-posted transaction.
+    await db
+      .insert(financeTransactions)
+      .values(values)
+      .onConflictDoNothing({ target: financeTransactions.externalId });
+
+    [stored] = await db
+      .select()
+      .from(financeTransactions)
+      .where(eq(financeTransactions.externalId, transaction.id))
+      .limit(1);
+  } catch (error) {
+    sanitizeDbError('upsertSqlFinanceTransaction', error);
+  }
+
+  if (!stored) {
+    throw new Error('Finance transaction could not be verified after insert.');
+  }
+
+  const matchesRequest = stored.type === values.type
+    && stored.category === values.category
+    && Number(stored.amountEtb) === Number(values.amountEtb)
+    && stored.description === values.description
+    && stored.paymentMethod === values.paymentMethod
+    && (stored.reference ?? null) === values.reference
+    && stored.occurredAt === values.occurredAt
+    && stored.createdBy === values.createdBy
+    && stored.createdAt === values.createdAt;
+
+  if (!matchesRequest) {
+    throw new Error('Finance transaction ID already exists with different immutable data.');
+  }
+}
+
+export interface SqlFinanceReconciliationSnapshot {
+  examPayments: StudyExamPayment[];
+  payrollRuns: PayrollRun[];
+  transactions: FinanceTransaction[];
+  snapshotAt: string;
+}
+
+/**
+ * Read the mirrored finance sources and ledger from one PostgreSQL MVCC snapshot.
+ * This is intentionally read-only and does not trigger JSON-to-SQL synchronization.
+ */
+export async function readSqlFinanceReconciliationSnapshot(): Promise<SqlFinanceReconciliationSnapshot> {
+  try {
+    return await withSqlTransaction(async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const snapshotResult = await client.query<{ snapshot_at: string }>(
+        'SELECT transaction_timestamp()::text AS snapshot_at'
+      );
+      const examResult = await client.query<Record<string, unknown>>(
+        'SELECT external_id, user_id, full_name, phone, transaction_ref, amount, status, reviewer_note, reviewed_by, reviewed_at, created_at FROM finance_exam_payments ORDER BY created_at, external_id'
+      );
+      const payrollResult = await client.query<Record<string, unknown>>(
+        'SELECT external_id, month, status, prepared_by, prepared_at, approved_by, approved_at, paid_by, paid_at, lines_json FROM finance_payroll_runs ORDER BY month, external_id'
+      );
+      const transactionResult = await client.query<Record<string, unknown>>(
+        'SELECT external_id, type, category, amount_etb, description, payment_method, reference, occurred_at, created_by, created_at FROM finance_transactions ORDER BY occurred_at, external_id'
+      );
+
+      const examPayments: StudyExamPayment[] = examResult.rows.map((row) => ({
+        id: String(row.external_id),
+        user_id: String(row.user_id),
+        full_name: String(row.full_name),
+        phone: String(row.phone ?? ''),
+        transaction_ref: String(row.transaction_ref),
+        amount: Number(row.amount),
+        status: row.status === 'approved' || row.status === 'rejected' ? row.status : 'pending',
+        reviewer_note: row.reviewer_note == null ? null : String(row.reviewer_note),
+        reviewed_by: row.reviewed_by == null ? null : String(row.reviewed_by),
+        reviewed_at: row.reviewed_at == null ? null : String(row.reviewed_at),
+        created_at: String(row.created_at),
+      }));
+
+      const payrollRuns: PayrollRun[] = payrollResult.rows.map((row) => {
+        let parsedLines: unknown;
+        try {
+          parsedLines = JSON.parse(String(row.lines_json));
+        } catch {
+          throw new Error(`Payroll run ${String(row.external_id)} contains invalid line data.`);
+        }
+        if (!Array.isArray(parsedLines)) {
+          throw new Error(`Payroll run ${String(row.external_id)} has an invalid line collection.`);
+        }
+        const status = row.status === 'approved' || row.status === 'paid' ? row.status : 'prepared';
+        return {
+          id: String(row.external_id),
+          month: String(row.month),
+          status,
+          prepared_by: String(row.prepared_by),
+          prepared_at: String(row.prepared_at),
+          approved_by: row.approved_by == null ? null : String(row.approved_by),
+          approved_at: row.approved_at == null ? null : String(row.approved_at),
+          paid_by: row.paid_by == null ? null : String(row.paid_by),
+          paid_at: row.paid_at == null ? null : String(row.paid_at),
+          lines: parsedLines as PayrollRunLine[],
+        };
+      });
+
+      const transactions: FinanceTransaction[] = transactionResult.rows.map((row) => {
+        if (row.type !== 'income' && row.type !== 'expense') {
+          throw new Error(`Finance transaction ${String(row.external_id)} has an unsupported type.`);
+        }
+        const paymentMethod = row.payment_method;
+        if (!['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))) {
+          throw new Error(`Finance transaction ${String(row.external_id)} has an unsupported payment method.`);
+        }
+        return {
+          id: String(row.external_id),
+          type: row.type,
+          category: String(row.category),
+          amount_etb: Number(row.amount_etb),
+          description: String(row.description),
+          payment_method: paymentMethod as FinanceTransaction['payment_method'],
+          reference: row.reference == null ? null : String(row.reference),
+          occurred_at: String(row.occurred_at),
+          created_by: String(row.created_by),
+          created_at: String(row.created_at),
+        };
+      });
+
+      return {
+        examPayments,
+        payrollRuns,
+        transactions,
+        snapshotAt: snapshotResult.rows[0]?.snapshot_at ?? new Date().toISOString(),
+      };
+    });
+  } catch (error) {
+    sanitizeDbError('readSqlFinanceReconciliationSnapshot', error);
+  }
+}
+
+export async function readSqlFinanceTransactions(): Promise<FinanceTransaction[]> {
+  try {
+    const rows = await db.select().from(financeTransactions).orderBy(desc(financeTransactions.occurredAt));
+    return rows.map((row) => ({
+      id: row.externalId,
+      type: row.type === 'expense' ? 'expense' : 'income',
+      category: row.category,
+      amount_etb: Number(row.amountEtb),
+      description: row.description,
+      payment_method: row.paymentMethod === 'telebirr' || row.paymentMethod === 'bank'
+        || row.paymentMethod === 'other' ? row.paymentMethod : 'cash',
+      reference: row.reference,
+      occurred_at: row.occurredAt,
+      created_by: row.createdBy,
+      created_at: row.createdAt,
+    }));
+  } catch (error) {
+    sanitizeDbError('readSqlFinanceTransactions', error);
+  }
+}
+
 export async function syncFinanceSnapshotToSql(input: {
   salaries: SalaryRecord[];
   adjustments: PayrollAdjustment[];
@@ -260,6 +440,7 @@ export async function syncFinanceSnapshotToSql(input: {
   students: Student[];
   examPayments: StudyExamPayment[];
   courses: Course[];
+  transactions: FinanceTransaction[];
 }): Promise<void> {
   try {
     await upsertSqlPayrollSettings(input.settings);
@@ -277,6 +458,9 @@ export async function syncFinanceSnapshotToSql(input: {
     }
     for (const pay of input.examPayments) {
       await upsertSqlExamPayment(pay);
+    }
+    for (const transaction of input.transactions) {
+      await upsertSqlFinanceTransaction(transaction);
     }
   } catch (error) {
     sanitizeDbError('syncFinanceSnapshotToSql', error);

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Award, BookOpen, CheckCircle2, CreditCard, Users } from 'lucide-react';
+import { Award, BookOpen, CheckCircle2, CreditCard, Printer, Users } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Button,
@@ -18,11 +18,11 @@ import {
   type TableCol,
 } from '../components/ui.tsx';
 import { SAFINAT_CHAPTERS, type KitabSection } from '../data/safinatChapters.ts';
-import { SAFINAT_QUESTIONS, type QuizQuestion } from '../data/safinatQuestions.ts';
+import type { QuizQuestion } from '../data/safinatQuestions.ts';
 import { apiFetch, formatDateTime, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { type LearnerSummaryRow, useStudy } from '../lib/studyProgress.tsx';
-import { perms } from '../shared/roles.ts';
+import { isAdminOrOwnerRole, perms } from '../shared/roles.ts';
 import type { Role, StudyExamPayment } from '../shared/types.ts';
 
 type AdminTab = 'content' | 'payments' | 'activity';
@@ -45,6 +45,7 @@ export function StudyManagePage() {
   const [kindFilter, setKindFilter] = useState<'sections' | 'questions'>('sections');
   const [editingSec, setEditingSec] = useState<KitabSection | null>(null);
   const [editingQ, setEditingQ] = useState<QuizQuestion | null>(null);
+  const [creatingQuestion, setCreatingQuestion] = useState(false);
   const [editFields, setEditFields] = useState<Record<string, string>>({});
   const [noteInput, setNoteInput] = useState('');
   const [savingReview, setSavingReview] = useState(false);
@@ -70,10 +71,10 @@ export function StudyManagePage() {
   }, [chapterFilter, resolveSection]);
 
   const questionRows = useMemo(() => {
-    return SAFINAT_QUESTIONS.filter((q) => chapterFilter === 'all' || q.chapter === chapterFilter).map(
+    return (study?.questions ?? []).filter((q) => chapterFilter === 'all' || q.chapter === chapterFilter).map(
       resolveQuestion
     );
-  }, [chapterFilter, resolveQuestion]);
+  }, [chapterFilter, resolveQuestion, study?.questions]);
 
   if (!study) {
     return (
@@ -91,7 +92,7 @@ export function StudyManagePage() {
       title: resolved.title,
       phonetic: resolved.phonetic,
       translation: resolved.translation,
-      explanation: resolved.explanation,
+      explanation: resolved.explanation ?? '',
     });
     setNoteInput('');
   }
@@ -103,9 +104,53 @@ export function StudyManagePage() {
     setEditFields({
       question: resolved.question,
       answer: resolved.answer,
-      explanation: resolved.explanation,
+      options: (resolved.options ?? []).join('\n'),
+      explanation: resolved.explanation ?? '',
     });
     setNoteInput('');
+  }
+
+  function openNewQuestionModal() {
+    setEditingSec(null);
+    setEditingQ(null);
+    setCreatingQuestion(true);
+    setEditFields({
+      chapter: SAFINAT_CHAPTERS[0]?.id ?? '',
+      type: 'mcq',
+      question: '',
+      options: '',
+      answer: '',
+      explanation: '',
+    });
+    setNoteInput('');
+  }
+
+  async function createQuestion() {
+    if (!role) return;
+    const options = (editFields.options ?? '').split(/\\r?\\n/).map((value) => value.trim()).filter(Boolean);
+    setSavingReview(true);
+    try {
+      await apiFetch('/api/study/questions', {
+        method: 'POST',
+        role,
+        body: JSON.stringify({
+          chapter: editFields.chapter,
+          type: editFields.type,
+          question: editFields.question,
+          options,
+          answer: editFields.answer,
+          explanation: editFields.explanation,
+        }),
+      });
+      toast.success('ጥያቄው ተመዝግቦ ለማረጋገጫ ተልኳል');
+      await refreshStudy(range);
+      setCreatingQuestion(false);
+      setEditFields({});
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('error'));
+    } finally {
+      setSavingReview(false);
+    }
   }
 
   async function saveContentReview(status: 'approved' | 'pending') {
@@ -114,10 +159,13 @@ export function StudyManagePage() {
     if (!itemId) return;
     setSavingReview(true);
     try {
+      const editedData = editingQ?.type === 'mcq'
+        ? { ...editFields, options: (editFields.options ?? '').split(/\\r?\\n/).map((value) => value.trim()).filter(Boolean) }
+        : editFields;
       await apiFetch(`/api/study/reviews/${encodeURIComponent(itemId)}`, {
         method: 'PUT',
         role,
-        body: JSON.stringify({ status, edited_data: editFields }),
+        body: JSON.stringify({ status, edited_data: editedData }),
       });
       toast.success(t('saved'));
       await refreshStudy(range);
@@ -149,6 +197,44 @@ export function StudyManagePage() {
     }
   }
 
+  function printPaymentReceipt(payment: StudyExamPayment) {
+    if (!payment.receipt_no) return;
+    const printWindow = window.open('', '_blank', 'width=720,height=800');
+    if (!printWindow) {
+      toast.error(t('popupBlocked'));
+      return;
+    }
+    const htmlEscapes: Record<string, string> = {
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    };
+    const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => htmlEscapes[char] ?? char);
+    const isAm = lang === 'am';
+    const title = isAm ? 'የክፍያ ደረሰኝ' : 'Payment Receipt';
+    const labels = isAm
+      ? { receipt: 'ደረሰኝ ቁጥር', student: 'የተማሪ ስም', phone: 'ስልክ', amount: 'የተከፈለ መጠን', reference: 'የግብይት ማጣቀሻ', date: 'የተፈቀደበት ቀን', status: 'ሁኔታ', paid: 'ተከፍሏል' }
+      : { receipt: 'Receipt No.', student: 'Student name', phone: 'Phone', amount: 'Amount paid', reference: 'Transaction reference', date: 'Approved date', status: 'Status', paid: 'PAID' };
+    printWindow.document.write(`<!doctype html><html lang="${isAm ? 'am' : 'en'}"><head><meta charset="utf-8"><title>${title}</title><style>
+      body{font-family:Arial,sans-serif;color:#172033;padding:36px;max-width:680px;margin:auto}
+      header{text-align:center;border-bottom:2px solid #15803d;padding-bottom:18px;margin-bottom:24px}
+      h1{font-size:26px;margin:0 0 8px} .sub{color:#64748b;font-size:13px}
+      .number{font-size:18px;font-weight:700;color:#15803d;margin-top:12px}
+      .row{display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid #e2e8f0}
+      .label{color:#64748b}.value{text-align:right;font-weight:600;overflow-wrap:anywhere}
+      .paid{margin-top:24px;padding:12px;text-align:center;background:#f0fdf4;color:#166534;font-weight:700;border-radius:8px}
+      footer{margin-top:38px;text-align:center;color:#64748b;font-size:12px}
+      @media print{body{padding:0}}
+    </style></head><body><header><h1>${title}</h1><div class="sub">Al-Falah Academy</div><div class="number">${escapeHtml(payment.receipt_no)}</div></header>
+    <div class="row"><span class="label">${labels.student}</span><span class="value">${escapeHtml(payment.full_name)}</span></div>
+    <div class="row"><span class="label">${labels.phone}</span><span class="value">${escapeHtml(payment.phone)}</span></div>
+    <div class="row"><span class="label">${labels.amount}</span><span class="value">${escapeHtml(payment.amount)} ETB</span></div>
+    <div class="row"><span class="label">${labels.reference}</span><span class="value">${escapeHtml(payment.transaction_ref)}</span></div>
+    <div class="row"><span class="label">${labels.date}</span><span class="value">${escapeHtml(payment.reviewed_at ? formatDateTime(payment.reviewed_at) : '')}</span></div>
+    <div class="paid">${labels.status}: ${labels.paid}</div><footer>Al-Falah Academy · ${escapeHtml(payment.receipt_no)}</footer></body></html>`);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
+  }
+
   async function decidePayment(payment: StudyExamPayment, status: 'approved' | 'rejected') {
     if (!role) return;
     try {
@@ -166,7 +252,7 @@ export function StudyManagePage() {
 
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
-    if (!role || !study) return;
+    if (!role || !study || !isAdminOrOwnerRole(role)) return;
     setSavingSettings(true);
     try {
       await apiFetch('/api/study/settings', {
@@ -267,9 +353,15 @@ export function StudyManagePage() {
                   kindFilter === 'questions' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'
                 )}
               >
-                {t('studyQuiz')} ({SAFINAT_QUESTIONS.length})
+                {t('studyQuiz')} ({study.questions.length})
               </button>
             </div>
+
+            {kindFilter === 'questions' && (
+              <Button size="sm" onClick={openNewQuestionModal}>
+                አዲስ ጥያቄ ጨምር
+              </Button>
+            )}
 
             <Select
               value={chapterFilter}
@@ -366,9 +458,18 @@ export function StudyManagePage() {
                       <p className="text-xs text-muted-foreground">
                         {pay.phone} · {pay.amount} {t('birr')} · {formatDateTime(pay.created_at)}
                       </p>
+                      {pay.receipt_no && (
+                        <p className="mt-1 text-xs font-semibold text-success">{t('receiptNumber')}: {pay.receipt_no}</p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <StatusTag status={pay.status} />
+                      {pay.receipt_no && (
+                        <Button size="sm" variant="outline" onClick={() => printPaymentReceipt(pay)}>
+                          <Printer className="size-4" />
+                          {t('printReceipt')}
+                        </Button>
+                      )}
                       {pay.status === 'pending' && (
                         <>
                           <Button size="sm" onClick={() => decidePayment(pay, 'approved')}>
@@ -386,6 +487,7 @@ export function StudyManagePage() {
             )}
           </Card>
 
+          {isAdminOrOwnerRole(role) && (
           <Card className="space-y-4">
             <h2 className="font-display text-lg font-semibold text-foreground">
               {t('examSettingsTitle')}
@@ -412,6 +514,7 @@ export function StudyManagePage() {
               </Button>
             </form>
           </Card>
+          )}
 
           <Card className="space-y-3">
             <h2 className="font-display text-lg font-semibold text-foreground">
@@ -509,16 +612,56 @@ export function StudyManagePage() {
 
       {/* Modal for editing & approving Kitab Section or Quiz Question */}
       <Modal
-        open={Boolean(editingSec || editingQ)}
+        open={Boolean(editingSec || editingQ || creatingQuestion)}
         onClose={() => {
           setEditingSec(null);
           setEditingQ(null);
+          setCreatingQuestion(false);
         }}
-        title={editingSec ? editingSec.title : editingQ ? `${editingQ.id} — ${t('studyQuiz')}` : ''}
+        title={creatingQuestion ? 'አዲስ ጥያቄ መፍጠር' : editingSec ? editingSec.title : editingQ ? `${editingQ.id} — ${t('studyQuiz')}` : ''}
         maxWidth="max-w-2xl"
       >
         <div className="space-y-4">
-          {editingSec && (
+                    {creatingQuestion && (
+            <>
+              <Field label="ምዕራፍ">
+                <Select
+                  value={editFields.chapter || ''}
+                  onChange={(e) => setEditFields((p) => ({ ...p, chapter: e.target.value }))}
+                >
+                  {SAFINAT_CHAPTERS.map((chapter) => (
+                    <option key={chapter.id} value={chapter.id}>{chapter.title}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="የጥያቄ ዓይነት">
+                <Select
+                  value={editFields.type || 'mcq'}
+                  onChange={(e) => setEditFields((p) => ({ ...p, type: e.target.value }))}
+                >
+                  <option value="mcq">ምርጫ ያለው</option>
+                  <option value="flashcard">ጥያቄና መልስ</option>
+                </Select>
+              </Field>
+              <Field label="ጥያቄ">
+                <Textarea rows={3} value={editFields.question || ''} onChange={(e) => setEditFields((p) => ({ ...p, question: e.target.value }))} />
+              </Field>
+              {editFields.type === 'mcq' && (
+                <Field label="የምርጫ አማራጮች (እያንዳንዱን በተለየ መስመር)">
+                  <Textarea rows={4} value={editFields.options || ''} onChange={(e) => setEditFields((p) => ({ ...p, options: e.target.value }))} />
+                </Field>
+              )}
+              <Field label="ትክክለኛ መልስ">
+                <Input value={editFields.answer || ''} onChange={(e) => setEditFields((p) => ({ ...p, answer: e.target.value }))} />
+              </Field>
+              <Field label="ማብራሪያ (ካለ)">
+                <Textarea rows={3} value={editFields.explanation || ''} onChange={(e) => setEditFields((p) => ({ ...p, explanation: e.target.value }))} />
+              </Field>
+              <p className="text-xs text-muted-foreground">ጥያቄው በመጀመሪያ ለማረጋገጫ ይቀመጣል፤ ከተፈቀደ በኋላ ብቻ ለተማሪዎች ይታያል።</p>
+            </>
+          )}
+
+{editingSec && (
             <>
               <div className="rounded-xl bg-muted/50 p-3">
                 <p dir="rtl" className="font-arabic text-lg leading-loose text-foreground">
@@ -564,6 +707,15 @@ export function StudyManagePage() {
                   onChange={(e) => setEditFields((p) => ({ ...p, question: e.target.value }))}
                 />
               </Field>
+              {editingQ.type === 'mcq' && (
+                <Field label="የምርጫ አማራጮች (እያንዳንዱን በተለየ መስመር)">
+                  <Textarea
+                    rows={4}
+                    value={editFields.options || ''}
+                    onChange={(e) => setEditFields((p) => ({ ...p, options: e.target.value }))}
+                  />
+                </Field>
+              )}
               <Field label={t('showAnswer')}>
                 <Input
                   value={editFields.answer || ''}
@@ -580,6 +732,12 @@ export function StudyManagePage() {
             </>
           )}
 
+          {creatingQuestion ? (
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={savingReview} onClick={createQuestion}>ለማረጋገጫ አስቀምጥ</Button>
+              <Button variant="outline" disabled={savingReview} onClick={() => setCreatingQuestion(false)}>ዝጋ</Button>
+            </div>
+          ) : (
           <div className="flex flex-wrap gap-2">
             <Button disabled={savingReview} onClick={() => saveContentReview('approved')}>
               {t('approveAndSave')}
@@ -588,8 +746,9 @@ export function StudyManagePage() {
               {t('savePending')}
             </Button>
           </div>
+          )}
 
-          <div className="space-y-3 border-t border-border pt-4">
+          {!creatingQuestion && <div className="space-y-3 border-t border-border pt-4">
             <h4 className="text-xs font-semibold text-muted-foreground">{t('reviewerNotes')}</h4>
             {activeNotes.length === 0 ? (
               <p className="text-xs text-muted-foreground">{t('noNotes')}</p>
@@ -615,7 +774,7 @@ export function StudyManagePage() {
                 {t('add')}
               </Button>
             </form>
-          </div>
+          </div>}
         </div>
       </Modal>
 

@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, integer, numeric, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -54,11 +54,25 @@ export const savedContacts = pgTable('saved_contacts', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const financeTransactions = pgTable('finance_transactions', {
+  id: serial('id').primaryKey(),
+  externalId: text('external_id').notNull().unique(),
+  type: text('type').notNull(),
+  category: text('category').notNull(),
+  amountEtb: numeric('amount_etb', { precision: 14, scale: 2 }).notNull(),
+  description: text('description').notNull(),
+  paymentMethod: text('payment_method').notNull(),
+  reference: text('reference'),
+  occurredAt: text('occurred_at').notNull(),
+  createdBy: text('created_by').notNull(),
+  createdAt: text('created_at').notNull(),
+});
+
 export const financeSalaries = pgTable('finance_salaries', {
   id: serial('id').primaryKey(),
   externalId: text('external_id').notNull().unique(),
   userId: text('user_id').notNull(),
-  monthlySalary: integer('monthly_salary').notNull(),
+  monthlySalary: numeric('monthly_salary', { precision: 14, scale: 2, mode: 'number' }).notNull(),
   effectiveFrom: text('effective_from').notNull(),
   setBy: text('set_by').notNull(),
   createdAt: text('created_at').notNull(),
@@ -72,7 +86,7 @@ export const financeAdjustments = pgTable('finance_adjustments', {
   month: text('month').notNull(),
   type: text('type').notNull(),
   source: text('source').notNull(),
-  amount: integer('amount').notNull(),
+  amount: numeric('amount', { precision: 14, scale: 2, mode: 'number' }).notNull(),
   reason: text('reason').notNull(),
   studentId: text('student_id'),
   waived: boolean('waived').default(false).notNull(),
@@ -102,8 +116,8 @@ export const financePayrollRuns = pgTable('finance_payroll_runs', {
 export const financeSettings = pgTable('finance_settings', {
   id: serial('id').primaryKey(),
   settingsKey: text('settings_key').notNull().unique(),
-  referralDefault: integer('referral_default').notNull(),
-  supervisorPenalty: integer('supervisor_penalty').notNull(),
+  referralDefault: numeric('referral_default', { precision: 14, scale: 2, mode: 'number' }).notNull(),
+  supervisorPenalty: numeric('supervisor_penalty', { precision: 14, scale: 2, mode: 'number' }).notNull(),
   referralByRoleJson: text('referral_by_role_json').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -116,7 +130,7 @@ export const financeTuitionRecords = pgTable('finance_tuition_records', {
   courseId: text('course_id'),
   enrollmentType: text('enrollment_type').default('regular').notNull(),
   paidMonths: integer('paid_months').default(0).notNull(),
-  feeAmountEtb: integer('fee_amount_etb').default(0).notNull(),
+  feeAmountEtb: numeric('fee_amount_etb', { precision: 14, scale: 2, mode: 'number' }).default(0).notNull(),
   status: text('status').default('pending').notNull(),
   startDate: text('start_date'),
   updatedBy: text('updated_by').default('').notNull(),
@@ -131,7 +145,7 @@ export const financeExamPayments = pgTable('finance_exam_payments', {
   fullName: text('full_name').notNull(),
   phone: text('phone').default('').notNull(),
   transactionRef: text('transaction_ref').notNull(),
-  amount: integer('amount').notNull(),
+  amount: numeric('amount', { precision: 14, scale: 2, mode: 'number' }).notNull(),
   status: text('status').default('pending').notNull(),
   reviewerNote: text('reviewer_note'),
   reviewedBy: text('reviewed_by'),

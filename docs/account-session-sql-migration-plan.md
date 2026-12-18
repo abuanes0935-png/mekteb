@@ -139,3 +139,5 @@ The current server falls back to a newly generated random signing secret when `S
 
 
 GitHub Actions run [50351762895](https://github.com/abuanes0935-png/mekteb/actions/runs/50351762895) passed the TypeScript/build verification and both disposable PostgreSQL service integration suites on commit `7ad73637c121c609ce7fb8a57ce356b53ce98f9d`.
+
+The guarded backfill preparation and CLI safety tests also passed in GitHub Actions run [50352764541](https://github.com/abuanes0935-png/mekteb/actions/runs/50352764541), which passed both the full verification and disposable PostgreSQL integration jobs on commit `908c474638b6a3f2e9493bf01425333bb540ed2a`.

@@ -41,7 +41,7 @@ test('rejects malformed identity, role, password version, timestamps and token I
     { ...payload, jti: 'short' },
   ];
   for (const invalid of invalidPayloads) {
-    const token = signSignedSessionToken(invalid as SignedSessionPayload, secret);
+    const token = signSignedSessionToken(invalid as unknown as SignedSessionPayload, secret);
     assert.equal(verifySignedSessionToken(token, secret, payload.iat + 1), null);
   }
 });

@@ -1,4 +1,4 @@
-import express, { type Request, type RequestHandler, type Response } from 'express';
+import express, { type Request, type RequestHandler, type Response, type Router } from 'express';
 import type { PoolClient } from 'pg';
 import { perms } from './roles.ts';
 import { getStaffAttendanceDate } from './staffAttendanceDate.ts';
@@ -92,7 +92,7 @@ export function createStaffAttendanceQrRouter(deps: {
   withTransaction: StaffAttendanceQrTransaction;
   now?: () => Date;
   rateLimiter?: StaffAttendanceQrRateLimiter;
-}): express.Router {
+}): Router {
   const router = express.Router();
   const now = deps.now ?? (() => new Date());
   const rateLimiter = deps.rateLimiter ?? new StaffAttendanceQrRateLimiter();

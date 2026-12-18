@@ -9,7 +9,7 @@ import {
 } from './staffAttendanceQrCredential.ts';
 
 function requireId(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 256) {
+  if (typeof value !== 'string' || !value.trim() || value.trim() !== value || value.length > 256) {
     throw new Error(`${field} must be a non-empty string of at most 256 characters.`);
   }
   return value;

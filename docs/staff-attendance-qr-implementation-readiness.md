@@ -14,6 +14,12 @@
 - `src/db/staffAttendanceQrCredential.ts` now provides transaction-scoped SQL primitives to issue/rotate a hash-only credential, revoke an active credential idempotently, and resolve only active credentials. Its unit tests use a fake `PoolClient`; they do not prove a live database connection or execute SQL against PostgreSQL.
 - PostgreSQL disposable migration smoke tests cover the draft schema constraints.
 
+## Latest automated verification
+
+- GitHub Actions run `50338188129` completed successfully for both `verify` and `postgres-migration-smoke`.
+- The run included the QR credential persistence fake-client tests, permission and timezone tests, TypeScript check, production build, and disposable PostgreSQL migration smoke tests for the draft QR schema.
+- These results validate the tested branch snapshot only. They do not establish a live/staging database connection, production migration, or runtime API behavior.
+
 ## Current integration blocker
 
 The repository already has a PostgreSQL pool in `src/db/index.ts` and a transaction wrapper in `src/db/transaction.ts`. However, the application's authoritative account/session and current attendance state are still loaded from and saved to the JSON file through `server/store.ts` (`loadDb` / `saveDb`). The draft QR tables are in PostgreSQL, but there is no verified transaction-scoped adapter joining those tables to the authoritative account records, and no live SQL connection/configuration has been verified in this review.

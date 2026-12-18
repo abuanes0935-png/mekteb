@@ -104,8 +104,8 @@ BEGIN
     INSERT INTO tuition_payment_proofs_test
       (id, student_id, amount, payment_method, paid_at, private_file_key,
        status, reviewed_by, reviewed_at, payment_id)
-    VALUES ('test-proof-cross-student', 'test-student-002', 10, 'bank', now(),
-      'test/private/cross-student', 'approved', 'test-finance-user', now(), 'test-payment-001');
+    VALUES ('test-proof-cross-student', 'test-student-001', 10, 'bank', now(),
+      'test/private/cross-student', 'approved', 'test-finance-user', now(), 'test-payment-002');
     RAISE EXCEPTION 'FAIL: cross-student proof/payment link was accepted';
   EXCEPTION WHEN foreign_key_violation THEN
     NULL;

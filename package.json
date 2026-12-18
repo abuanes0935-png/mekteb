@@ -44,7 +44,8 @@
     "test:tuition-proof-review-integration": "tsx --test src/db/tuitionProofReviewService.integration.test.ts",
     "test:account-session-integration": "tsx --test src/db/appAccountSession.integration.test.ts",
     "test:account-backfill": "tsx --test src/db/accountBackfill.test.ts",
-    "backfill:accounts": "tsx scripts/backfill-sql-accounts.ts"
+    "backfill:accounts": "tsx scripts/backfill-sql-accounts.ts",
+    "test:account-backfill-cli": "tsx --test src/db/accountBackfillCli.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

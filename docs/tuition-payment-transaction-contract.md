@@ -82,7 +82,7 @@ Any failure must roll back every item. No route may report success before COMMIT
 
 ## Audit storage foundation (added 2026-12-18)
 
-Migration `0005_tuition_payment_audit_events.sql` adds an append-only audit-event table linked optionally to the payment and proof records. It records the authenticated actor ID, a constrained action, entity type/ID, related record IDs, JSON metadata, and database timestamp. A database trigger rejects UPDATE and DELETE so corrections must be represented as additional events.
+Migration `0005_tuition_payment_audit_events.sql` adds an append-only audit-event table linked optionally to the payment and proof records. It records the authenticated actor ID, a constrained action, entity type/ID, related record IDs, JSON metadata, and database timestamp. Database triggers reject UPDATE, DELETE, and TRUNCATE so corrections must be represented as additional events.
 
 This is schema foundation only. No current route writes to this table, the migration has not been applied, and audit completeness is not yet achieved. The future transaction service must insert the audit event using the same checked-out PostgreSQL client and transaction as the payment, allocation, proof, and ledger writes. Metadata must not contain proof image bytes, credentials, or unnecessary student contact details.
 

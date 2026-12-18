@@ -74,6 +74,8 @@ jobs:
         run: npm run test:staff-attendance-qr-db
       - name: Staff attendance QR eligibility tests
         run: npm run test:staff-attendance-qr-access
+      - name: Staff attendance QR identity tests
+        run: npm run test:staff-attendance-qr-identity
       - name: Staff attendance QR schema tests
         run: npm run test:staff-attendance-qr-schema
       - name: Staff attendance QR permission tests

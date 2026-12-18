@@ -86,7 +86,7 @@ test('check-out requires an open check-in and updates it only once', async () =>
   });
   assert.equal(result.status, 'recorded');
   assert.match(calls[3].sql, /check_out_at IS NULL/);
-  assert.match(calls[1].sql, /check_in_at <= \$3/);
+  assert.match(calls[3].sql, /check_in_at <= \$3/);
   assert.deepEqual(calls[3].values, ['staff-1', '2026-12-18', checkOutAt]);
 });
 

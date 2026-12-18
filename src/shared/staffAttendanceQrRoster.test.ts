@@ -53,9 +53,10 @@ test('rejects malformed IDs without exposing account data', () => {
   const result = buildStaffAttendanceQrRoster([
     account('', ['ustaz']),
     account('   ', ['operator']),
+    account(' padded-id ', ['ustaz']),
     account('valid', ['admin']),
   ]);
   assert.deepEqual(result.eligible, [{ staffUserId: 'valid', roles: ['admin'] }]);
-  assert.equal(result.excluded.invalidIds, 2);
+  assert.equal(result.excluded.invalidIds, 3);
   assert.equal(result.safeToIssue, false);
 });

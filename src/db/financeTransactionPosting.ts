@@ -18,9 +18,9 @@ function toCents(value: string | number): bigint | null {
   const normalized = typeof value === 'number'
     ? (Number.isFinite(value) ? value.toFixed(2) : '')
     : value;
-  if (!/^(?:0|[1-9][0-9]{0,15})\.[0-9]{2}$/.test(normalized)) return null;
-  const [whole, fraction] = normalized.split('.');
-  return BigInt(whole) * 100n + BigInt(fraction);
+  if (!/^(?:0|[1-9][0-9]{0,15})(?:\\.[0-9]{1,2})?$/.test(normalized)) return null;
+  const [whole, fraction = ''] = normalized.split('.');
+  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, ''));
 }
 
 /**

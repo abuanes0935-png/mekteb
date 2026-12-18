@@ -5387,9 +5387,11 @@ async function startServer() {
       return;
     }
     const db = loadDb();
+    // The Finance review queue only needs pending proofs. Avoid sending archived
+    // approved/rejected receipt images on every page load.
     const proofs = db.studentTuitionProofs
-      .slice()
-      .sort((a, b) => (a.status === 'pending' ? -1 : 1) - (b.status === 'pending' ? -1 : 1) || b.created_at.localeCompare(a.created_at));
+      .filter((item) => item.status === 'pending')
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
     res.json({ proofs });
   });
 

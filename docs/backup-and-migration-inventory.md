@@ -148,3 +148,12 @@ A follow-up review of the study UI and API confirms the current branch does not 
 - No authoritative production question-bank feed or separate dynamic loading path was identified in the reviewed files. This is a repository finding, not proof of the current live site's exact data state.
 
 Next safe implementation step: agree on the canonical question-bank storage and import workflow (including who can create, approve, and publish questions), then implement a server-owned read/write path with validation and tests. Do not invent replacement religious-study questions or alter the certificate threshold as a workaround. Keep certificate issuance disabled or non-authoritative until the server can verify every eligible answer against the approved question bank.
+
+
+### Exam scoring hardening — implemented on review branch
+
+- In `server.ts`, exam scoring no longer trusts the client-submitted `correct` flag. Only multiple-choice responses with a non-empty server-known expected answer are scored as correct.
+- Exam submission now returns HTTP 503 while the approved question bank is empty, rather than recording a meaningless zero-question/partial attempt.
+- Certificate eligibility now requires a complete response set covering every server-known question, all questions to be MCQ (server-verifiable under the current implementation), and a score of at least 80% with full-exam access.
+- This is a defensive interim measure, not a complete question-bank solution. The question source remains the empty `SAFINAT_QUESTIONS` constant; the learner quiz and content-review page still read that constant directly. The admin page can edit existing questions but cannot create new ones. Therefore the question-bank authoring/storage workflow remains the next required implementation.
+- CI for commit `25b7ce8758fb8d9067623d16c017793178f3a0f0` completed successfully for both push and pull-request workflows. This validates repository checks/build only; it is not a live-site or production test.

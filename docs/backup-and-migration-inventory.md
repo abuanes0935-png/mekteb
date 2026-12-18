@@ -97,3 +97,21 @@ The hosting operator must confirm the production values for `DATA_DIR`, PostgreS
 - [ ] Restore all backups in an isolated environment.
 - [ ] Reconcile counts, relationships, balances, and file checksums.
 - [ ] Approve migration and rollback plan before production changes.
+
+
+## Firestore security review findings
+
+The reviewed rules have a default-deny rule and apply ownership checks to the main user, study, attendance, messaging, and academy-record collections. They also validate many fields and restrict updates to selected fields.
+
+One issue requires a design change before treating cloud exam records as authoritative:
+
+- A signed-in, email-verified learner can create a `studyAttempts` document with client-supplied `correctCount`, `scorePct`, `isFull`, and `certificateIssued` values. The rule checks ranges and types but does not prove that the score was calculated by the trusted server.
+- The application currently syncs these fields from its server-returned exam attempt, but Firestore rules do not prevent a modified client from directly creating a forged document.
+- Do not use Firestore `studyAttempts` records alone as proof of a result or certificate.
+- Recommended remediation: make the server the only writer of authoritative exam-attempt and certificate fields, using a trusted server-side Firebase Admin path with narrowly scoped credentials. Keep learner-readable access limited to their own records. If the client still needs to submit answers, submit them to the server and have the server calculate and write the result.
+- Before changing the rule, verify all current client flows and deploy rules through a staging Firebase project. A direct client-write removal without a server-side replacement would break the existing sync flow.
+
+Other review notes:
+
+- The bootstrapped administrator check is tied to a fixed verified email address in the rules. Confirm that this address is the intended permanent owner identity and plan a controlled owner-transfer mechanism.
+- This was a static review of repository rules and client code. No live Firebase rules test, emulator test, or production rules deployment was performed.

@@ -32,6 +32,8 @@ jobs:
         run: npm run test:finance-receipt-sequence
       - name: Transaction-scoped tuition proof review tests
         run: npm run test:tuition-proof-review
+      - name: Transaction-scoped tuition audit tests
+        run: npm run test:tuition-payment-audit
       - name: Security audit diagnostics
         run: |
           npm audit --json > npm-audit.json || true

@@ -1,4 +1,5 @@
-import { ROLES, type Role } from './roles.ts';
+import { ROLES } from './roles.ts';
+import type { Role } from './types.ts';
 
 export interface StaffAttendanceAccountPreflight {
   totalAccounts: number;

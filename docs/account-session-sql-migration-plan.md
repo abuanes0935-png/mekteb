@@ -115,6 +115,11 @@ These are persistence/service foundations only. No current JSON-backed account/s
 This design can move to implementation only when the full account mutation inventory is complete, the preflight report is available from a safe snapshot, schema ownership and rollback are agreed, and CI covers account/session concurrency and migration reconciliation.
 
 
+
+## Session signing secret gate
+
+The current server falls back to a newly generated random signing secret when `SESSION_SECRET` is absent. That is acceptable only for local development; it makes existing signed tokens unverifiable after a restart and inconsistent across multiple instances. Before SQL session cutover, production startup must require a stable, high-entropy `SESSION_SECRET` (at least 32 random bytes), shared securely by all instances and never committed to the repository. This environment requirement has not been verified in staging or production.
+
 ## SQL service integration coverage
 
 `src/db/appAccountSession.integration.test.ts` runs against disposable PostgreSQL and verifies session creation/resolution, role-removal revocation, account deactivation, reactivation without reviving old sessions, explicit session revocation, soft deletion, and refusal to create sessions for deleted accounts. It uses hashed 32-byte session identifiers only.

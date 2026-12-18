@@ -1,0 +1,118 @@
+import { ROLES, type Role } from './roles.ts';
+
+export interface StaffAttendanceAccountPreflight {
+  totalAccounts: number;
+  eligibleStaff: Array<{ staffUserId: string; roles: Role[] }>;
+  issues: {
+    invalidIds: number;
+    duplicateIds: number;
+    invalidEmails: number;
+    duplicateEmails: number;
+    missingPasswordHashes: number;
+    invalidRoleSets: number;
+    inactiveAccounts: number;
+    studentOnlyAccounts: number;
+  };
+  safeToIssueQr: boolean;
+  safeToMigrateAccounts: boolean;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Read-only, privacy-minimal preflight for a copied account snapshot.
+ * Never returns email, name, password, PIN, or session values.
+ */
+export function inspectStaffAttendanceAccountSnapshot(
+  input: readonly unknown[]
+): StaffAttendanceAccountPreflight {
+  const issues = {
+    invalidIds: 0,
+    duplicateIds: 0,
+    invalidEmails: 0,
+    duplicateEmails: 0,
+    missingPasswordHashes: 0,
+    invalidRoleSets: 0,
+    inactiveAccounts: 0,
+    studentOnlyAccounts: 0,
+  };
+
+  const validIdCounts = new Map<string, number>();
+  const validEmailCounts = new Map<string, number>();
+  for (const raw of input) {
+    if (!isRecord(raw)) continue;
+    const id = raw.id;
+    if (typeof id === 'string' && id.trim().length > 0 && id.length <= 256) {
+      validIdCounts.set(id, (validIdCounts.get(id) ?? 0) + 1);
+    }
+    const email = raw.email;
+    if (typeof email === 'string' && email.trim().length > 0 && email.length <= 320) {
+      const normalized = email.trim().toLowerCase();
+      validEmailCounts.set(normalized, (validEmailCounts.get(normalized) ?? 0) + 1);
+    }
+  }
+
+  const eligibleStaff: Array<{ staffUserId: string; roles: Role[] }> = [];
+  for (const raw of input) {
+    if (!isRecord(raw)) {
+      issues.invalidIds++;
+      issues.invalidRoleSets++;
+      issues.invalidEmails++;
+      issues.missingPasswordHashes++;
+      continue;
+    }
+
+    const id = raw.id;
+    const validId = typeof id === 'string' && id.trim().length > 0 && id.length <= 256;
+    if (!validId) issues.invalidIds++;
+    else if ((validIdCounts.get(id) ?? 0) > 1) issues.duplicateIds++;
+
+    const email = raw.email;
+    if (typeof email !== 'string' || !email.trim() || email.length > 320) {
+      issues.invalidEmails++;
+    } else if ((validEmailCounts.get(email.trim().toLowerCase()) ?? 0) > 1) {
+      issues.duplicateEmails++;
+    }
+
+    if (typeof raw.password !== 'string' || !raw.password.trim()) {
+      issues.missingPasswordHashes++;
+    }
+
+    const rawRoles = raw.roles;
+    const rolesAreValid =
+      Array.isArray(rawRoles) &&
+      rawRoles.length > 0 &&
+      rawRoles.every((role): role is Role => typeof role === 'string' && (ROLES as string[]).includes(role)) &&
+      new Set(rawRoles).size === rawRoles.length;
+    if (!rolesAreValid) {
+      issues.invalidRoleSets++;
+      continue;
+    }
+
+    if (raw.is_active !== true) {
+      issues.inactiveAccounts++;
+      continue;
+    }
+
+    const roles = rawRoles as Role[];
+    const staffRoles = roles.filter((role) => role !== 'student');
+    if (staffRoles.length === 0) {
+      issues.studentOnlyAccounts++;
+      continue;
+    }
+
+    if (validId && (validIdCounts.get(id) ?? 0) === 1) {
+      eligibleStaff.push({ staffUserId: id, roles: [...staffRoles] });
+    }
+  }
+
+  return {
+    totalAccounts: input.length,
+    eligibleStaff,
+    issues,
+    safeToIssueQr: issues.invalidIds === 0 && issues.duplicateIds === 0,
+    safeToMigrateAccounts: Object.values(issues).every((count) => count === 0),
+  };
+}

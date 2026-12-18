@@ -159,10 +159,13 @@ export function StudyManagePage() {
     if (!itemId) return;
     setSavingReview(true);
     try {
+      const editedData = editingQ?.type === 'mcq'
+        ? { ...editFields, options: (editFields.options ?? '').split(/\\r?\\n/).map((value) => value.trim()).filter(Boolean) }
+        : editFields;
       await apiFetch(`/api/study/reviews/${encodeURIComponent(itemId)}`, {
         method: 'PUT',
         role,
-        body: JSON.stringify({ status, edited_data: editFields }),
+        body: JSON.stringify({ status, edited_data: editedData }),
       });
       toast.success(t('saved'));
       await refreshStudy(range);

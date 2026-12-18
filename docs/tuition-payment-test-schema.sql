@@ -72,8 +72,11 @@ CREATE TABLE IF NOT EXISTS tuition_payment_proofs_test (
   review_note TEXT,
   reviewed_by TEXT,
   reviewed_at TIMESTAMPTZ,
-  payment_id TEXT UNIQUE REFERENCES tuition_payments_test(id),
+  payment_id TEXT UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, student_id),
+  CONSTRAINT tuition_proofs_test_payment_student_fkey
+    FOREIGN KEY (payment_id, student_id) REFERENCES tuition_payments_test(id, student_id),
   CHECK (
     (status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL AND payment_id IS NULL)
     OR
@@ -86,7 +89,7 @@ CREATE TABLE IF NOT EXISTS tuition_payment_proofs_test (
 CREATE TABLE IF NOT EXISTS tuition_adjustments_test (
   id TEXT PRIMARY KEY,
   student_id TEXT NOT NULL,
-  charge_id TEXT NOT NULL REFERENCES tuition_charges_test(id),
+  charge_id TEXT NOT NULL,
   adjustment_type TEXT NOT NULL
     CHECK (adjustment_type IN ('discount','scholarship','waiver','correction')),
   amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
@@ -94,7 +97,9 @@ CREATE TABLE IF NOT EXISTS tuition_adjustments_test (
   reason TEXT NOT NULL,
   approved_by TEXT NOT NULL,
   approved_at TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT tuition_adjustments_test_charge_student_fkey
+    FOREIGN KEY (charge_id, student_id) REFERENCES tuition_charges_test(id, student_id)
 );
 
 CREATE TABLE IF NOT EXISTS finance_receipt_sequences_test (

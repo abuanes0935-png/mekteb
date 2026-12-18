@@ -6,6 +6,7 @@ import {
   lockSqlAppAccount,
   replaceSqlAppAccountRoles,
   setSqlAppAccountActive,
+  softDeleteSqlAppAccount,
 } from './appAccount.ts';
 
 function fakeClient(handler: (sql: string, values?: unknown[]) => { rows?: unknown[]; rowCount?: number }) {
@@ -103,4 +104,19 @@ test('validates roles and identifiers before any database call', async () => {
   await assert.rejects(() => replaceSqlAppAccountRoles(client, 'staff-1', ['ustaz', 'ustaz']), /duplicates/);
   await assert.rejects(() => setSqlAppAccountActive(client, '', false), /User ID/);
   assert.equal(calls.length, 0);
+});
+
+test('soft deletion preserves account history while revoking sessions and QR credentials', async () => {
+  const { client, calls } = fakeClient((sql) => {
+    if (sql.includes('SELECT a.id')) {
+      return { rows: [{ id: 'staff-1', is_active: true, role: 'operator' }] };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+  assert.equal(await softDeleteSqlAppAccount(client, 'staff-1'), true);
+  const accountUpdate = calls.find((call) => call.sql.includes('UPDATE app_accounts'));
+  assert.match(accountUpdate?.sql ?? '', /deleted_at = COALESCE/);
+  assert.equal(calls.some((call) => call.sql.includes('UPDATE app_sessions')), true);
+  assert.equal(calls.some((call) => call.sql.includes('UPDATE staff_attendance_qr_credentials')), true);
+  assert.equal(calls.some((call) => call.sql.trimStart().startsWith('DELETE FROM app_accounts')), false);
 });

@@ -27,3 +27,17 @@ The SQL uses `IF NOT EXISTS`, is additive, and does not delete or alter existing
 ## Important
 
 The API currently syncs JSON ledger rows to SQL before reads and writes new rows to the JSON store before attempting SQL upsert. A SQL failure after the JSON save can leave a locally saved row that still needs reconciliation; the API returns an error and advises against retrying blindly. This is not an atomic dual-write. Keep a verified backup and reconcile before retries or any backfill.
+
+## Decimal precision migration
+
+The review branch also includes `drizzle/0002_finance_decimal_precision.sql`. It changes existing SQL-backed salary, adjustment, payroll-setting, tuition-fee, and exam-payment amount columns to `NUMERIC(14, 2)`. Existing whole-birr values are retained and represented with two decimal places. The application mapping now preserves cents instead of rounding these values to whole birr.
+
+Before applying this migration:
+
+1. Take and verify a restorable backup of the intended PostgreSQL database.
+2. Confirm which Finance tables exist in that database and compare their columns with `src/db/schema.ts`.
+3. Apply `0001_finance_transactions.sql` first if the transaction ledger table is not yet present.
+4. Apply `0002_finance_decimal_precision.sql` only after confirming the target database and backup.
+5. Reconcile salary, adjustment, tuition, and exam-payment totals before and after migration.
+
+The migration is conditional for tables that do not exist yet; it does not create those missing tables. It has not been applied to production. Do not deploy the updated application against an existing SQL database until the corresponding schema migration has been applied and verified.

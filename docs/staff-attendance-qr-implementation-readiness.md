@@ -23,10 +23,10 @@
 
 ## Latest automated verification
 
-- GitHub Actions run [50343803012](https://github.com/abuanes0935-png/mekteb/actions/runs/50343803012) completed successfully.
-- Both `verify` and `postgres-migration-smoke` passed, including QR service/flow tests, SQL session/account tests, account-preflight tests, TypeScript check, production build, migrations `0008`/`0009`, and disposable PostgreSQL integrity/lock smoke tests.
-- The run included QR credential, identity, roster, permission, timezone, finance regression, TypeScript, production build, and disposable PostgreSQL migration checks.
-- This validates the commit tested by that run. It does not establish a live/staging database connection, production migration, or runtime API behavior.
+- GitHub Actions run [50345993984](https://github.com/abuanes0935-png/mekteb/actions/runs/50345993984) completed successfully on commit `480861a41890fa6cb5eba3efbb86b59d796a9d86`.
+- Both `verify` and `postgres-migration-smoke` passed, including QR router/service/flow tests, SQL session/account tests, account-preflight tests (including legacy credential checks), TypeScript check, production build, migrations `0008`/`0009`, and disposable PostgreSQL integrity/lock smoke tests.
+- The QR router memory-bound rate limiter test passed as part of the verification run.
+- This validates the tested branch commit only. It does not establish a live/staging database connection, production migration, production route mount, or live-site behavior.
 
 ## Account source-of-truth blocker
 

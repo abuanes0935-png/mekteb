@@ -97,6 +97,8 @@ jobs:
         run: npm run test:staff-attendance-account-preflight
       - name: SQL app account eligibility tests
         run: npm run test:app-account-db
+      - name: SQL app session tests
+        run: npm run test:app-session-db
       - name: Staff attendance QR schema tests
         run: npm run test:staff-attendance-qr-schema
       - name: Staff attendance QR permission tests

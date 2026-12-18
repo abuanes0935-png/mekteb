@@ -135,3 +135,16 @@ Required safe remediation before relying on certificates:
 6. Add tests for forged correctness flags, duplicate/unknown question IDs, incomplete exams, and attempts to claim certificates.
 
 No runtime code was changed for this finding because the correct question-bank source and production data-loading path must be confirmed first.
+
+
+### Question-bank availability and management limitation
+
+A follow-up review of the study UI and API confirms the current branch does not provide a dynamic question-bank source:
+
+- `src/data/safinatQuestions.ts` exports `SAFINAT_QUESTIONS` as an empty array. The server, quiz page, study progress calculations, and study management page all import this same constant.
+- `StudyManagePage` builds its question list by filtering that constant and offers an edit/review action only for an existing question row. The save endpoint stores review overrides under `q:<id>`; it does not create a new question or add an item to the base question bank.
+- The study progress API returns review metadata, but the reviewed client code does not load a separate question collection from the database or another API.
+- Consequently, in this checked branch the quiz deck and question-management list are empty unless the question constant is populated by a code change. A review override alone cannot create a question because the quiz and server first require its ID to exist in the imported question constant.
+- No authoritative production question-bank feed or separate dynamic loading path was identified in the reviewed files. This is a repository finding, not proof of the current live site's exact data state.
+
+Next safe implementation step: agree on the canonical question-bank storage and import workflow (including who can create, approve, and publish questions), then implement a server-owned read/write path with validation and tests. Do not invent replacement religious-study questions or alter the certificate threshold as a workaround. Keep certificate issuance disabled or non-authoritative until the server can verify every eligible answer against the approved question bank.

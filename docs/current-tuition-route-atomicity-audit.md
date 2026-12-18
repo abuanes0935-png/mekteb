@@ -97,3 +97,17 @@ The working branch now contains an interim change to reduce exposure of receipt 
 ### Explicit limitations
 
 This is a protected delivery route over the existing JSON-backed base64 storage, **not** the final private object-storage solution. The image bytes still live in the general JSON snapshot. The new unit test validates decoding only; it does not replace route-level tests for anonymous denial, role denial, proof-ID guessing, and status transitions. Those tests and private bucket integration remain required before production storage cutover. No live endpoint, production configuration, database, or deployed behavior was exercised by this change.
+
+## Additional proof-image access hardening
+
+The interim protected image route was hardened further:
+
+- Access policy is centralized in `canReadTuitionProofImage`: only Finance/Admin/Owner may retrieve a proof image, and only while its proof is pending.
+- The image route returns the same 404 response for unknown proofs, non-pending proofs, and roles outside the allowed set, reducing proof-ID existence disclosure.
+- The decoder rejects oversized encoded strings before allocating the decoded buffer, then enforces a 2 MiB decoded limit, canonical base64, and matching JPEG/PNG/WebP signatures.
+- Image responses include private/no-store cache controls, `Pragma: no-cache`, `Expires: 0`, `Vary: Authorization`, `X-Content-Type-Options: nosniff`, a restrictive content security policy, and no-referrer policy.
+- Unit tests cover allowed and denied role/status combinations and oversized input rejection.
+
+### Remaining verification gap
+
+These are unit-level policy/decoder tests plus static route inspection. They are **not** end-to-end HTTP tests proving Firebase/session authentication, role switching, or route behavior against a real data store. Those route-level tests remain required. The current JSON snapshot still stores the image bytes; private object storage and its authenticated retrieval remain the final target. No production environment or live database has been touched.

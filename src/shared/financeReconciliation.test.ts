@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildFinanceReconciliation } from './financeReconciliation.ts';
+import type { FinanceTransaction, PayrollRun, StudentTuitionPayment, StudyExamPayment } from './types.ts';
+
+const tuition = (id = 'tu1'): StudentTuitionPayment => ({
+  id, student_id: 'st1', student_name: 'Student', student_phone: '000',
+  amount_etb: 100, covered_month: '2026-12', payment_method: 'cash',
+  reference: null, receipt_no: 'R-1', paid_at: '2026-12-18T08:00:00.000Z',
+  received_by: 'staff1', created_at: '2026-12-18T08:00:00.000Z',
+});
+
+const exam = (id: string, status: StudyExamPayment['status']): StudyExamPayment => ({
+  id, user_id: 'u1', full_name: 'Learner', phone: '000', transaction_ref: 'X-1',
+  amount: 50, status, reviewer_note: null, reviewed_by: status === 'pending' ? null : 'staff1',
+  reviewed_at: status === 'approved' ? '2026-12-18T08:00:00.000Z' : null,
+  created_at: '2026-12-18T08:00:00.000Z',
+});
+
+const ledger = (reference: string, overrides: Partial<FinanceTransaction> = {}): FinanceTransaction => ({
+  id: 'fin1', type: 'income', category: 'Test', amount_etb: 100, description: 'Test',
+  payment_method: 'cash', reference, occurred_at: '2026-12-18T08:00:00.000Z',
+  created_by: 'staff1', created_at: '2026-12-18T08:00:00.000Z', ...overrides,
+});
+
+const empty = {
+  tuitionPayments: [] as StudentTuitionPayment[],
+  examPayments: [] as StudyExamPayment[],
+  payrollRuns: [] as PayrollRun[],
+  transactions: [] as FinanceTransaction[],
+};
+
+test('marks exact tuition reference and amount/type/date as matched', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [tuition()],
+    transactions: [ledger('TUITION:tu1')],
+  });
+  assert.deepEqual(report.rows[0].flags, ['matched']);
+  assert.equal(report.matched, 1);
+});
+
+test('flags missing, duplicate, amount, type, date and orphan ledger records', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [tuition('missing'), tuition('duplicate'), tuition('mismatch')],
+    transactions: [
+      ledger('TUITION:duplicate'),
+      ledger('TUITION:duplicate', { id: 'fin2' }),
+      ledger('TUITION:mismatch', { amount_etb: 101, type: 'expense', occurred_at: '2026-12-20T08:00:00.000Z' }),
+      ledger('TUITION:unknown'),
+    ],
+  });
+  assert.ok(report.rows.find((row) => row.reference === 'TUITION:missing')?.flags.includes('missing_ledger'));
+  assert.ok(report.rows.find((row) => row.reference === 'TUITION:duplicate')?.flags.includes('duplicate'));
+  const mismatch = report.rows.find((row) => row.reference === 'TUITION:mismatch');
+  assert.ok(mismatch?.flags.includes('amount_mismatch'));
+  assert.ok(mismatch?.flags.includes('type_mismatch'));
+  assert.ok(mismatch?.flags.includes('date_mismatch'));
+  assert.ok(report.rows.find((row) => row.reference === 'TUITION:unknown')?.flags.includes('orphan_ledger'));
+});
+
+test('exam source only expects approved payments and flags ledger for pending or rejected source', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    examPayments: [exam('approved', 'approved'), exam('pending', 'pending'), exam('rejected', 'rejected')],
+    transactions: [
+      ledger('EXAM:approved', { amount_etb: 50 }),
+      ledger('EXAM:pending', { amount_etb: 50 }),
+      ledger('EXAM:rejected', { amount_etb: 50 }),
+    ],
+  });
+  assert.deepEqual(report.rows.find((row) => row.reference === 'EXAM:approved')?.flags, ['matched']);
+  assert.ok(report.rows.find((row) => row.reference === 'EXAM:pending')?.flags.includes('review_required'));
+  assert.ok(report.rows.find((row) => row.reference === 'EXAM:rejected')?.flags.includes('review_required'));
+});
+
+test('payroll is reconciled as one aggregate; zero aggregate is excluded but linked ledger requires review', () => {
+  const run = (id: string, net: number): PayrollRun => ({
+    id, month: '2026-12', status: 'paid', prepared_by: 'a', prepared_at: '2026-12-01T00:00:00.000Z',
+    approved_by: 'a', approved_at: '2026-12-02T00:00:00.000Z', paid_by: 'a',
+    paid_at: '2026-12-18T08:00:00.000Z',
+    lines: [{ user_id: 'staff1', base: net, bonuses: 0, deductions: 0, net, paid: true }],
+  });
+  const report = buildFinanceReconciliation({
+    ...empty,
+    payrollRuns: [run('positive', 125.50), run('zero', 0)],
+    transactions: [
+      ledger('PAYROLL:positive', { type: 'expense', amount_etb: 125.50 }),
+      ledger('PAYROLL:zero', { type: 'expense', amount_etb: 1 }),
+    ],
+  });
+  assert.deepEqual(report.rows.find((row) => row.reference === 'PAYROLL:positive')?.flags, ['matched']);
+  assert.ok(report.rows.find((row) => row.reference === 'PAYROLL:zero')?.flags.includes('review_required'));
+  assert.equal(report.source_counts.zero_value_payroll_excluded, 1);
+  assert.equal(report.source_counts.payroll, 1);
+});

@@ -148,7 +148,7 @@ export const perms = {
   manageExams: allow('admin', 'qa'),
   viewOwnStudentsResults: allow('ustaz'),
   requestStudentLeave: allow('supervisor'),
-  decideStudentLeave: allow('admin'),
+  decideStudentLeave: allow('admin', 'owner'),
   logActivity: allow('operator', 'media_officer'),
   viewStaffActivity: allow('admin', 'owner'),
   createAccounts: allow('admin', 'owner'),

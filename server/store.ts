@@ -1779,6 +1779,7 @@ export function loadDb(): DatabaseState {
     return stateCache;
   }
 
+  const readFailures: string[] = [];
   for (const candidate of [activeDbFile, DB_FILE, FALLBACK_DB_FILE]) {
     try {
       if (fs.existsSync(candidate)) {
@@ -1789,8 +1790,14 @@ export function loadDb(): DatabaseState {
         return stateCache;
       }
     } catch (err) {
-      console.warn(`Could not read ${candidate}, trying next fallback:`, err);
+      readFailures.push(candidate);
+      console.error(`Could not read database file ${candidate}; checking other configured fallback locations:`, err);
     }
+  }
+  if (readFailures.length > 0) {
+    throw new Error(
+      `No readable database was found. Refusing to replace an unreadable existing database with a new seed database. Check and restore one of these files: ${readFailures.join(', ')}.`
+    );
   }
   stateCache = createSeedState();
   saveDb(stateCache);

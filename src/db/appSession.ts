@@ -78,20 +78,45 @@ export async function findSqlAppSession(
   tokenIdHashInput: Buffer
 ): Promise<SqlAppSession | null> {
   const tokenIdHash = requireTokenIdHash(tokenIdHashInput);
+
+  // Resolve the account ID without locking, then always lock account before
+  // session. Account mutations use the same order before revoking sessions.
+  const lookup = await client.query<{ user_id: string }>(
+    'SELECT user_id FROM app_sessions WHERE token_id_hash = $1',
+    [tokenIdHash]
+  );
+  const userId = lookup.rows[0]?.user_id;
+  if (!userId) return null;
+
+  const account = await client.query<{
+    id: string;
+    is_active: boolean;
+    deleted_at: Date | null;
+    sessions_revoked_before: Date | null;
+  }>(
+    `SELECT id, is_active, deleted_at, sessions_revoked_before
+       FROM app_accounts
+      WHERE id = $1
+      FOR SHARE`,
+    [userId]
+  );
+  const accountRow = account.rows[0];
+  if (!accountRow || accountRow.is_active !== true || accountRow.deleted_at !== null) {
+    return null;
+  }
+
   const result = await client.query<SqlAppSession>(
     `SELECT s.user_id, s.active_role, s.issued_at, s.expires_at
        FROM app_sessions s
-       JOIN app_accounts a ON a.id = s.user_id
        JOIN app_account_roles r
-         ON r.user_id = a.id AND r.role = s.active_role
+         ON r.user_id = s.user_id AND r.role = s.active_role
       WHERE s.token_id_hash = $1
+        AND s.user_id = $2
         AND s.revoked_at IS NULL
         AND s.expires_at > NOW()
-        AND a.is_active = TRUE
-        AND a.deleted_at IS NULL
-        AND (a.sessions_revoked_before IS NULL OR s.issued_at >= a.sessions_revoked_before)
-      FOR SHARE OF s, a`,
-    [tokenIdHash]
+        AND ($3::timestamptz IS NULL OR s.issued_at >= $3::timestamptz)
+      FOR SHARE OF s`,
+    [tokenIdHash, userId, accountRow.sessions_revoked_before]
   );
   const row = result.rows[0];
   if (!row) return null;

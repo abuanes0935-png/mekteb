@@ -5520,7 +5520,7 @@ async function startServer() {
       effective_from?: string;
     };
     const salaryTarget = user_id ? db.accounts.find((account) => account.id === user_id) : undefined;
-    const effectiveDate = effective_from && /^\\d{4}-\\d{2}-\\d{2}$/.test(effective_from)
+    const effectiveDate = effective_from && /^\d{4}-\d{2}-\d{2}$/.test(effective_from)
       ? new Date(effective_from)
       : null;
     if (
@@ -5569,7 +5569,7 @@ async function startServer() {
       !adjustmentTarget ||
       !adjustmentTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
       !month ||
-      !/^\\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
+      !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
       (type !== 'bonus' && type !== 'deduction') ||
       amount === undefined ||
       !Number.isFinite(Number(amount)) ||

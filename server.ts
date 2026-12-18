@@ -6840,7 +6840,7 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const item: QuizQuestion = {
+    const item: (typeof SAFINAT_QUESTIONS)[number] = {
       id: makeId('sfq'),
       chapter,
       type,

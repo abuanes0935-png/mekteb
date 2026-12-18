@@ -62,3 +62,14 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 - No production database or account data has been changed.
 - No QR issuance/revocation API endpoint or scan endpoint is implemented.
 - No deployment or live-site verification is claimed.
+
+
+## Account/session preflight and mutation inventory
+
+- Added `src/shared/staffAttendanceAccountPreflight.ts` with tests. It inspects an explicitly supplied snapshot without returning names, emails, passwords, PINs, or sessions; reports malformed/duplicate IDs, invalid/duplicate normalized emails, missing password fields, invalid role sets, inactive accounts, and student-only accounts.
+- It separates QR roster readiness from account migration readiness. Inactive and student-only records are valid account records and do not by themselves block migration; duplicate/malformed IDs and invalid identity/credential/role fields do.
+- CI script: `test:staff-attendance-account-preflight`.
+- Added `docs/account-session-mutation-inventory.md`, covering initial admin creation, password/Firebase/portal-link sign-in, logout, password resets, admin session revocation, account CRUD, student account provisioning, startup normalization, and signed-session resolution.
+- Important detail from the source audit: ordinary logout deletes the session-map entry, but portable signed tokens can be reconstructed if otherwise valid. The SQL session migration must deliberately preserve or improve logout semantics and test it.
+- The preflight helper has only been tested against synthetic fixtures. It has not read a real account snapshot and must not be treated as a completed data reconciliation.
+

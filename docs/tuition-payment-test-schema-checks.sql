@@ -8,13 +8,20 @@ BEGIN;
 INSERT INTO tuition_charges_test
   (id, student_id, billing_period, amount_due, created_by)
 VALUES
-  ('test-charge-001', 'test-student-001', '2026-12', 1500.00, 'test-runner');
+  ('test-charge-001', 'test-student-001', '2026-12', 1500.00, 'test-runner'),
+  ('test-charge-002', 'test-student-002', '2026-12', 900.00, 'test-runner');
 
 INSERT INTO tuition_payments_test
   (id, student_id, amount, payment_method, receipt_number, paid_at, idempotency_key, received_by)
 VALUES
   ('test-payment-001', 'test-student-001', 500.00, 'cash',
    'TEST-RECEIPT-001', now(), 'test-idempotency-001', 'test-runner');
+
+INSERT INTO tuition_payments_test
+  (id, student_id, amount, payment_method, receipt_number, paid_at, idempotency_key, received_by)
+VALUES
+  ('test-payment-002', 'test-student-002', 100.00, 'cash',
+   'TEST-RECEIPT-002', now(), 'test-idempotency-002', 'test-runner');
 
 INSERT INTO tuition_payment_allocations_test
   (id, payment_id, charge_id, student_id, allocated_amount, created_by)
@@ -77,6 +84,40 @@ BEGIN
       (id, payment_id, charge_id, student_id, allocated_amount, created_by)
     VALUES ('test-allocation-bad-fk', 'missing-payment', 'test-charge-001', 'test-student-001', 10, 'test-runner');
     RAISE EXCEPTION 'FAIL: invalid payment reference was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- Allocation cannot link a payment to another student's charge.
+  BEGIN
+    INSERT INTO tuition_payment_allocations_test
+      (id, payment_id, charge_id, student_id, allocated_amount, created_by)
+    VALUES ('test-allocation-cross-student', 'test-payment-001', 'test-charge-002',
+      'test-student-001', 10, 'test-runner');
+    RAISE EXCEPTION 'FAIL: cross-student allocation was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- A proof cannot link to another student's payment.
+  BEGIN
+    INSERT INTO tuition_payment_proofs_test
+      (id, student_id, amount, payment_method, paid_at, private_file_key,
+       status, reviewed_by, reviewed_at, payment_id)
+    VALUES ('test-proof-cross-student', 'test-student-002', 10, 'bank', now(),
+      'test/private/cross-student', 'approved', 'test-finance-user', now(), 'test-payment-001');
+    RAISE EXCEPTION 'FAIL: cross-student proof/payment link was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- An adjustment cannot point at another student's charge.
+  BEGIN
+    INSERT INTO tuition_adjustments_test
+      (id, student_id, charge_id, adjustment_type, amount, reason, approved_by, approved_at)
+    VALUES ('test-adjustment-cross-student', 'test-student-001', 'test-charge-002',
+      'discount', 10, 'test', 'test-finance-user', now());
+    RAISE EXCEPTION 'FAIL: cross-student adjustment was accepted';
   EXCEPTION WHEN foreign_key_violation THEN
     NULL;
   END;

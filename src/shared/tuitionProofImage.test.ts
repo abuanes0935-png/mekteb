@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import testCase from 'node:test';
-import { decodeTuitionProofImageDataUrl } from './tuitionProofImage.ts';
+import {
+  canReadTuitionProofImage,
+  decodeTuitionProofImageDataUrl,
+} from './tuitionProofImage.ts';
 
 function dataUrl(type: 'jpeg' | 'png' | 'webp', signature: number[]): string {
   const bytes = Buffer.alloc(128, 0);
@@ -8,6 +11,18 @@ function dataUrl(type: 'jpeg' | 'png' | 'webp', signature: number[]): string {
   if (type === 'webp') Buffer.from('WEBP').copy(bytes, 8);
   return `data:image/${type};base64,${bytes.toString('base64')}`;
 }
+
+testCase('allows image retrieval only for finance roles and pending proofs', () => {
+  for (const role of ['finance', 'admin', 'owner']) {
+    assert.equal(canReadTuitionProofImage(role, 'pending'), true);
+  }
+  for (const role of ['student', 'ustaz', 'supervisor', 'operator', 'qa', 'media_officer', null, undefined]) {
+    assert.equal(canReadTuitionProofImage(role, 'pending'), false);
+  }
+  for (const status of ['approved', 'rejected', 'deleted', null, undefined]) {
+    assert.equal(canReadTuitionProofImage('finance', status), false);
+  }
+});
 
 testCase('decodes verified JPEG, PNG and WebP proof images', () => {
   for (const [type, signature, expected] of [
@@ -30,4 +45,5 @@ testCase('rejects malformed, mismatched, non-canonical and oversized data URLs',
   const huge = Buffer.alloc(2 * 1024 * 1024 + 1, 1);
   Buffer.from([0xff, 0xd8, 0xff]).copy(huge);
   assert.equal(decodeTuitionProofImageDataUrl(`data:image/jpeg;base64,${huge.toString('base64')}`), null);
+  assert.equal(decodeTuitionProofImageDataUrl('data:image/jpeg;base64,' + 'A'.repeat(8 * 1024 * 1024)), null);
 });

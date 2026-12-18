@@ -99,6 +99,7 @@ import {
   submissionTarget,
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
+import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -5706,6 +5707,34 @@ async function startServer() {
     res.status(201).json({ proof: { ...proof, image_data_url: undefined } });
   });
 
+  app.get('/api/finance/tuition-proofs/:id/image', requireAuth, (req: AuthedRequest, res) => {
+    if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const proof = db.studentTuitionProofs.find(
+      (item) => item.id === req.params.id && item.status === 'pending'
+    );
+    if (!proof) {
+      res.status(404).json({ error: 'Payment proof image not found' });
+      return;
+    }
+    const image = decodeTuitionProofImageDataUrl(proof.image_data_url);
+    if (!image) {
+      res.status(404).json({ error: 'Payment proof image not found' });
+      return;
+    }
+    res.set({
+      'Content-Type': image.contentType,
+      'Content-Length': String(image.bytes.length),
+      'Cache-Control': 'private, no-store, max-age=0',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': 'inline',
+    });
+    res.status(200).send(image.bytes);
+  });
+
   app.get('/api/finance/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {
     if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
       res.status(403).json({ error: 'Forbidden' });
@@ -5716,7 +5745,11 @@ async function startServer() {
     // approved/rejected receipt images on every page load.
     const proofs = db.studentTuitionProofs
       .filter((item) => item.status === 'pending')
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((item) => {
+        const { image_data_url: _imageDataUrl, ...safeProof } = item;
+        return safeProof;
+      });
     res.json({ proofs });
   });
 

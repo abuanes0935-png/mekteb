@@ -3541,6 +3541,25 @@ async function startServer() {
       return;
     }
     const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
+    const validRoles = roles?.filter((r): r is Role => isValidRole(r));
+    const effectiveRoles = roles && roles.length > 0 ? validRoles! : acc.roles;
+    const effectiveStudentId = student_id !== undefined ? student_id : acc.student_id;
+    if (effectiveRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
+      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
+      return;
+    }
+    if (effectiveStudentId && db.accounts.some((a) => a.id !== acc.id && a.student_id === effectiveStudentId && a.roles.includes('student'))) {
+      res.status(400).json({ error: 'This student record already has a login account' });
+      return;
+    }
+    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || effectiveRoles.includes('student')) && student_pin === undefined) {
+      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
+      return;
+    }
+    if (student_pin !== undefined && (!effectiveRoles.includes('student') || !effectiveStudentId || !/^\\d{6}$/.test(student_pin))) {
+      res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
+      return;
+    }
     if (student_id && !db.students.some((st) => st.id === student_id)) {
       res.status(400).json({ error: 'Linked student record not found' });
       return;
@@ -3557,12 +3576,7 @@ async function startServer() {
     if (phone !== undefined) acc.phone = phone.trim();
     if (is_active !== undefined) acc.is_active = Boolean(is_active);
     if (roles && roles.length > 0) {
-      const validRoles = roles.filter((r): r is Role => isValidRole(r));
-      if (validRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
-        res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-        return;
-      }
-      if (validRoles.length > 0) acc.roles = validRoles;
+      if (validRoles!.length > 0) acc.roles = validRoles!;
     }
     if (password && password.length >= 8) {
       acc.password = hashPassword(password);
@@ -3573,10 +3587,6 @@ async function startServer() {
         const previousStudent = db.students.find((st) => st.id === acc.student_id);
         if (previousStudent?.user_id === acc.id) previousStudent.user_id = null;
       }
-      if (student_id && db.accounts.some((a) => a.id !== acc.id && a.student_id === student_id && a.roles.includes('student'))) {
-        res.status(400).json({ error: 'This student record already has a login account' });
-        return;
-      }
       acc.student_id = student_id || null;
       if (!acc.student_id) acc.student_pin_hash = null;
       if (student_id) {
@@ -3585,10 +3595,6 @@ async function startServer() {
       }
     }
     if (student_pin !== undefined) {
-      if (!acc.roles.includes('student') || !acc.student_id || !/^\d{6}$/.test(student_pin)) {
-        res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
-        return;
-      }
       acc.student_pin_hash = hashPassword(student_pin);
       acc.sessions_revoked_before = Date.now();
     }

@@ -105,28 +105,36 @@ export function ReportsPage() {
 
   function handleExportCsv() {
     if (!report) return;
+    // Quote every cell and neutralize formula-leading user-controlled values.
+    const csvCell = (value: string | number) => {
+      const raw = String(value);
+      const safe = /^\\s*[=+\\-@]/.test(raw) ? "'" + raw : raw;
+      return '"' + safe.replace(/"/g, '""') + '"';
+    };
     const lines = [
-      `Report Range,${report.from},${report.to}`,
+      ['Report Range', report.from, report.to].map(csvCell).join(','),
       '',
-      'Group,Active,New,Left,Pending',
-      ...report.studentsByGroup.map(
-        (g) => `"${g.group_name}",${g.active},${g.new_registered},${g.left},${g.pending}`
+      ['Group', 'Active', 'New', 'Left', 'Pending'].map(csvCell).join(','),
+      ...report.studentsByGroup.map((g) =>
+        [g.group_name, g.active, g.new_registered, g.left, g.pending].map(csvCell).join(',')
       ),
       '',
-      'Staff,Total,Approved,Pending,Left',
-      ...report.registrationsByStaff.map(
-        (s) => `"${nameOf(s.user_id)}",${s.total},${s.approved},${s.pending},${s.left}`
+      ['Staff', 'Total', 'Approved', 'Pending', 'Left'].map(csvCell).join(','),
+      ...report.registrationsByStaff.map((s) =>
+        [nameOf(s.user_id), s.total, s.approved, s.pending, s.left].map(csvCell).join(',')
       ),
       '',
-      'Source,Count',
-      ...report.registrationsBySource.map((s) => `"${s.source}",${s.count}`),
+      ['Source', 'Count'].map(csvCell).join(','),
+      ...report.registrationsBySource.map((s) => [s.source, s.count].map(csvCell).join(',')),
     ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(['\\uFEFF' + lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `report_${report.from}_to_${report.to}.csv`;
+    link.download = 'report_' + report.from + '_to_' + report.to + '.csv';
+    document.body.appendChild(link);
     link.click();
+    link.remove();
     URL.revokeObjectURL(url);
   }
 

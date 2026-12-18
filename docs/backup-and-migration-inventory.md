@@ -177,3 +177,25 @@ The review endpoint now also rejects missing or invalid review statuses instead 
 - Certificate eligibility now requires a complete response set covering every server-known question, all questions to be MCQ (server-verifiable under the current implementation), and a score of at least 80% with full-exam access.
 - This is a defensive interim measure, not a complete question-bank solution. The question source remains the empty `SAFINAT_QUESTIONS` constant; the learner quiz and content-review page still read that constant directly. The admin page can edit existing questions but cannot create new ones. Therefore the question-bank authoring/storage workflow remains the next required implementation.
 - CI for commit `25b7ce8758fb8d9067623d16c017793178f3a0f0` completed successfully for both push and pull-request workflows. This validates repository checks/build only; it is not a live-site or production test.
+
+
+### Concurrent finance and student-write review — current branch
+
+Static inspection of the current branch's route handlers identified these specific race conditions. This is repository-level analysis only; no production requests or live data were inspected.
+
+- **Manual finance transactions:** the route checks for an existing idempotency key and reference, then inserts into the in-memory JSON snapshot and saves. The stable transaction ID helps retries after a completed save, but two overlapping requests can both pass the pre-insert checks when they run on separate instances with stale snapshots. There is no demonstrated database unique constraint enforcing the request key/reference across all finance sources.
+- **Tuition collection:** the route checks whether a student/month or payment reference already exists, calculates the next receipt number from the current snapshot, then writes a payment and ledger row. Concurrent requests can both pass the checks and allocate the same receipt sequence or create duplicate tuition payments. A unique constraint on (student_id, covered_month), normalized external reference, and receipt number is needed in the authoritative database.
+- **Tuition-proof approval:** the route checks references and creates a payment/ledger row before marking the proof linked. Two reviewers acting concurrently can both observe the proof as pending and create separate payment records. Approval must be a conditional database state transition (pending -> approved) inside a transaction, with a unique constraint on proof/payment linkage.
+- **Payroll payment:** the route checks the run status and searches for a PAYROLL reference, then marks the run paid and adds the expense row. Concurrent requests can both observe approved status and pass the duplicate check. Use a conditional update from approved to paid and a unique ledger reference in one database transaction.
+- **Student records:** student creation uses generated IDs but has no demonstrated uniqueness constraint for natural identity fields such as phone. Simultaneous edits of the same student mutate a shared JSON object without an expected-version check; separate instances can overwrite each other's changes. Do not impose a unique phone constraint without a reviewed policy because family members may share a phone number.
+
+### Required remediation sequence
+
+1. Keep production writes and deployment unchanged until the production backup, host, and database access are confirmed.
+2. Move authoritative finance transactions, tuition payments/proof decisions, payroll state transitions, and student records into PostgreSQL transactions.
+3. Add database-enforced unique constraints for stable IDs, idempotency keys, tuition student/month, proof-to-payment linkage, receipt numbers, and payroll references. Normalize references consistently before uniqueness checks.
+4. Implement idempotent conditional updates and return the existing committed result for safe retries.
+5. Add integration tests with parallel requests from separate database connections, including duplicate manual transaction requests, tuition payments for the same month, double proof approval, double payroll payment, and concurrent edits to one student.
+6. Reconcile legacy JSON and SQL records before enabling the new constraints; report conflicts for manual review rather than deleting or silently merging records.
+
+A process-local mutex would reduce some same-process races but cannot guarantee correctness across multiple service instances. No mutex-only patch was applied. No production database migration, backup, deployment, or data modification was performed for this review.

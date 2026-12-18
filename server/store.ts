@@ -1872,6 +1872,21 @@ export function saveDb(next?: DatabaseState): void {
     // Publish the new in-memory state only after durable storage succeeds.
     stateCache = target;
     lastPersistedSnapshot = serialized;
+
+    // Dispatch only notifications included in this successfully persisted snapshot.
+    // Drop queued entries that were rolled back or otherwise removed before saving.
+    const persistedNotificationIds = new Set(target.notifications.map((item) => item.id));
+    const readyNotifications = pendingPushNotifications.filter(({ item }) =>
+      persistedNotificationIds.has(item.id)
+    );
+    pendingPushNotifications.length = 0;
+    for (const { db: notificationDb, item } of readyNotifications) {
+      try {
+        onPushNotificationHook?.(notificationDb, item);
+      } catch {
+        // Never fail a completed database save if background push dispatch fails.
+      }
+    }
   } catch (err) {
     // Callers often mutate loadDb()'s object in place before saving. Restore
     // the last durable version so later requests cannot observe an unsaved write.
@@ -1912,6 +1927,8 @@ export function makeId(prefix: string): string {
 
 export type PushNotificationHook = (db: DatabaseState, item: NotificationItem) => void;
 let onPushNotificationHook: PushNotificationHook | null = null;
+// Notifications are delivered to browsers only after their records are durably saved.
+const pendingPushNotifications: Array<{ db: DatabaseState; item: NotificationItem }> = [];
 
 export function setOnPushNotificationHook(hook: PushNotificationHook | null): void {
   onPushNotificationHook = hook;
@@ -1935,10 +1952,6 @@ export function pushNotification(
   if (db.notifications.length > 600) {
     db.notifications = db.notifications.slice(0, 500);
   }
-  try {
-    onPushNotificationHook?.(db, item);
-  } catch {
-    // never fail caller if background push fails
-  }
+  pendingPushNotifications.push({ db, item });
 }
 

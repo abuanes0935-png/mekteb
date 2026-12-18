@@ -13,7 +13,7 @@ import {
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Button, Card, EmptyState, Field, Input, PageHeader, Select, StatusTag, Textarea, cn } from '../components/ui.tsx';
 import { SAFINAT_CHAPTERS } from '../data/safinatChapters.ts';
-import { SAFINAT_QUESTIONS, pickBalancedSample, type QuizQuestion } from '../data/safinatQuestions.ts';
+import { pickBalancedSample, type QuizQuestion } from '../data/safinatQuestions.ts';
 import { apiFetch, formatDateTime, useAppData, useToast } from '../lib/api.tsx';
 import { useFirebase } from '../lib/firebaseProvider.tsx';
 import { useI18n } from '../lib/i18n.tsx';
@@ -75,7 +75,7 @@ export function StudyQuizPage() {
 
   const deck = useMemo<QuizQuestion[]>(() => {
     void sessionSeed;
-    let pool = SAFINAT_QUESTIONS.map(resolveQuestion);
+    let pool = (study?.questions ?? []).map(resolveQuestion);
     if (chapterFilter !== 'all') {
       pool = pool.filter((q) => q.chapter === chapterFilter);
     }
@@ -88,7 +88,7 @@ export function StudyQuizPage() {
       return pickBalancedSample(pool, 15);
     }
     return pool;
-  }, [chapterFilter, queueMode, mode, sessionSeed, resolveQuestion, study?.progress.cards]);
+  }, [chapterFilter, queueMode, mode, sessionSeed, resolveQuestion, study?.progress.cards, study?.questions]);
 
   useEffect(() => {
     setIdx(0);
@@ -240,7 +240,7 @@ export function StudyQuizPage() {
               )}
             >
               {!hasFull && <Lock className="size-3.5" />}
-              {t('fullExamMode', { n: SAFINAT_QUESTIONS.length })}
+              {t('fullExamMode', { n: study?.questions.length ?? 0 })}
             </button>
           </div>
 

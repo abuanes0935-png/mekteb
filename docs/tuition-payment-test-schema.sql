@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS tuition_charges_test (
     CHECK (status IN ('open','partially_paid','paid','waived','cancelled')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_by TEXT NOT NULL,
-  UNIQUE (student_id, billing_period, id)
+  UNIQUE (student_id, billing_period)
 );
 
 CREATE INDEX IF NOT EXISTS tuition_charges_test_student_period_idx
@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS tuition_payment_proofs_test (
   CHECK (
     (status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL AND payment_id IS NULL)
     OR
-    (status IN ('approved','rejected') AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)
+    (status = 'approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND payment_id IS NOT NULL)
+    OR
+    (status = 'rejected' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND payment_id IS NULL)
   )
 );
 

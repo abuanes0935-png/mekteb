@@ -76,7 +76,7 @@ export const ROLE_TABS: Record<Role, NavTab[]> = {
     'payroll',
     'notifications',
   ],
-  finance: ['dashboard', 'attendance', 'payroll', 'studyAdmin', 'reports', 'notifications'],
+  finance: ['dashboard', 'attendance', 'payroll', 'financeReconciliation', 'studyAdmin', 'reports', 'notifications'],
   supervisor: [
     'dashboard',
     'liveStream',

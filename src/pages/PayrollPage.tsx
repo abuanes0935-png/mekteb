@@ -198,7 +198,7 @@ export function PayrollPage() {
           ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).catch(() => ({ transactions: [] }))
           : Promise.resolve({ transactions: [] }),
         canViewAll
-          ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).catch(() => ({ payments: [] }))
+          ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).catch(() => ({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7) }))
           : Promise.resolve({ payments: [] }),
         canViewAll
           ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).catch(() => ({ proofs: [] }))

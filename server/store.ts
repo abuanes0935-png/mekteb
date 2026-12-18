@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { EXCLUSIVE_ADMIN_EMAIL, isExclusiveAdminEmail } from './adminConfig.ts';
@@ -1796,6 +1797,23 @@ export function loadDb(): DatabaseState {
   return stateCache;
 }
 
+function writeDbFileAtomically(file: string, serialized: string): void {
+  // Keep the temporary file beside the destination so rename stays on the same
+  // filesystem and readers never observe a partially-written JSON database.
+  const temporaryFile = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporaryFile, serialized, { encoding: 'utf-8', flag: 'wx' });
+    fs.renameSync(temporaryFile, file);
+  } catch (error) {
+    try {
+      fs.unlinkSync(temporaryFile);
+    } catch {
+      // The temporary file may not exist if creation itself failed.
+    }
+    throw error;
+  }
+}
+
 export function saveDb(next?: DatabaseState): void {
   const target = next ?? stateCache;
   if (!target) return;
@@ -1808,7 +1826,7 @@ export function saveDb(next?: DatabaseState): void {
       if (!dirStat.isDirectory()) {
         throw new Error('Configured DATA_DIR is not a directory.');
       }
-      fs.writeFileSync(DB_FILE, serialized, 'utf-8');
+      writeDbFileAtomically(DB_FILE, serialized);
       activeDbFile = DB_FILE;
       return;
     } catch (err) {
@@ -1827,7 +1845,7 @@ export function saveDb(next?: DatabaseState): void {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      fs.writeFileSync(file, serialized, 'utf-8');
+      writeDbFileAtomically(file, serialized);
       activeDbFile = file;
       return;
     } catch (err) {

@@ -79,9 +79,11 @@ test('detects legacy plaintext passwords and malformed student PIN hashes', () =
   const result = inspectStaffAttendanceAccountSnapshot([
     account({ id: 'legacy', password: 'LegacyPlaintext!' }),
     account({ id: 'bad-pin', student_pin_hash: '123456' }),
+    account({ id: 'malformed-hash', password: 'scrypt:broken' }),
   ]);
   assert.equal(result.issues.legacyPasswordValues, 1);
   assert.equal(result.issues.invalidStudentPinHashes, 1);
+  assert.equal(result.issues.invalidPasswordHashes, 1);
   assert.equal(result.safeToMigrateAccounts, false);
 });
 

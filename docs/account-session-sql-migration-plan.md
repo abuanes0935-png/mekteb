@@ -35,7 +35,7 @@ The additive draft schema is in `drizzle/0008_app_accounts_and_sessions.sql`. It
 The current draft schema in `drizzle/0008_app_accounts_and_sessions.sql` contains:
 - `id TEXT PRIMARY KEY` (preserve stable account IDs)
 - `email_normalized TEXT NOT NULL UNIQUE`
-- `password_hash TEXT NOT NULL`
+- `password_hash TEXT NOT NULL` constrained to the application's `scrypt:<salt-hex>:<derived-hex>` storage format; legacy plaintext seed values must be re-hashed before SQL insertion
 - `full_name TEXT NOT NULL`
 - `phone TEXT NOT NULL DEFAULT ''`
 - `is_active BOOLEAN NOT NULL DEFAULT TRUE`
@@ -81,7 +81,7 @@ These are persistence/service foundations only. No current JSON-backed account/s
 ## Migration and cutover stages
 
 1. **Inventory and freeze contract** — enumerate all account creation, update, deletion, setup, import, startup-normalization, login, portal-link login, logout, and session-revocation paths. Identify any other service writing the JSON account list. Inventory the separate student portal-link token flow as well.
-2. **Read-only preflight** — report total accounts, malformed IDs, duplicate IDs, normalized-email collisions, empty/invalid roles, unsupported role values, missing password hashes, and dangling student references. Do not auto-correct or discard records.
+2. **Read-only preflight** — report total accounts, malformed IDs, duplicate IDs, normalized-email collisions, empty/invalid roles, unsupported role values, missing passwords, legacy non-scrypt password values, malformed student PIN hashes, and dangling student references. Do not auto-correct or discard records.
 3. **Schema and repository layer** — add tables, transaction-scoped repositories, and tests. Keep current JSON routes as source of truth until the cutover plan is approved internally by CI and staging verification.
 4. **Backfill rehearsal** — load a copy of a real snapshot into a disposable database. Preserve IDs, compare counts and normalized fields, and produce a deterministic reconciliation report. Never use demo seed data as a substitute for a production snapshot.
 5. **Dual-read verification (read-only)** — compare SQL results with JSON for a controlled period. Do not dual-write across independent stores and assume atomicity.

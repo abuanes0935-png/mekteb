@@ -143,6 +143,27 @@ export async function reviewTuitionPaymentProof(
   }
   if (proof.currency !== 'ETB') throw new Error('UNSUPPORTED_TUITION_CURRENCY');
 
+  const normalizedReference = proof.provider_reference?.trim().toLowerCase() || null;
+  if (input.decision === 'approved' && normalizedReference) {
+    // Serialize approvals using the same normalized transfer reference.
+    // Other SQL payment/proof creation paths must use this lock as well.
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [normalizedReference]
+    );
+    const duplicate = await client.query<{ duplicate: boolean }>(
+      'SELECT EXISTS (' +
+        'SELECT 1 FROM tuition_payments WHERE lower(trim(provider_reference)) = $1 ' +
+        'UNION ALL ' +
+        'SELECT 1 FROM tuition_payment_proofs WHERE id <> $2 AND lower(trim(provider_reference)) = $1 ' +
+        'UNION ALL ' +
+        'SELECT 1 FROM finance_transactions WHERE lower(trim(reference)) = $1' +
+      ') AS duplicate',
+      [normalizedReference, proofId]
+    );
+    if (duplicate.rows[0]?.duplicate) throw new Error('DUPLICATE_PAYMENT_REFERENCE');
+  }
+
   if (input.decision === 'rejected') {
     const finalized = await finalizeTuitionProofReview(client, {
       proofId,

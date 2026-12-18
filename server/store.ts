@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EXCLUSIVE_ADMIN_EMAIL, isExclusiveAdminEmail } from './adminConfig.ts';
 import { isAdminOrOwnerRole } from '../src/shared/roles.ts';
+import type { QuizQuestion } from '../src/data/safinatQuestions.ts';
 import type {
   AccountRecord,
   ActivityLog,
@@ -79,6 +80,7 @@ export interface DatabaseState {
   aiStudentChecks: AiStudentCheck[];
   aiFollowupReviews: AiFollowupReview[];
   studyProgressByUser: Record<string, StudentSrsProgress>;
+  studyQuestions: QuizQuestion[];
   studyContentReviews: Record<string, StudyContentReviewItem>;
   studyReviewNotes: StudyReviewNoteItem[];
   studyExamSettings: StudyExamSettings;
@@ -1304,6 +1306,7 @@ function createSeedState(): DatabaseState {
     aiStudentChecks,
     aiFollowupReviews,
     studyProgressByUser,
+    studyQuestions: [],
     studyContentReviews,
     studyReviewNotes,
     studyExamSettings,
@@ -1522,6 +1525,7 @@ function ensureStudyCollections(db: DatabaseState): void {
   if (!Array.isArray(db.studentTuitionPayments)) db.studentTuitionPayments = [];
   if (!Array.isArray(db.studentTuitionProofs)) db.studentTuitionProofs = [];
   if (!db.studyProgressByUser) db.studyProgressByUser = seed.studyProgressByUser;
+  if (!Array.isArray(db.studyQuestions)) db.studyQuestions = [];
   if (!db.studyContentReviews) db.studyContentReviews = seed.studyContentReviews;
   if (!db.studyReviewNotes) db.studyReviewNotes = seed.studyReviewNotes;
   if (!db.studyExamSettings) db.studyExamSettings = seed.studyExamSettings;

@@ -1,0 +1,49 @@
+# Staff attendance QR implementation readiness
+
+## Verified foundations
+
+- QR credentials are opaque 256-bit random values with the `alf-staff-v1.` prefix.
+- Only SHA-256 token hashes are intended for persistence; raw QR values are returned once for rendering.
+- Credential comparison validates token/hash formats and uses a timing-safe comparison.
+- QR eligibility requires an active account with at least one non-student role.
+- Existing permission policy already separates administration from self-attendance:
+  - `perms.manageStaffAttendance`: owner and admin only.
+  - `perms.recordOwnAttendance`: owner, admin, finance, supervisor, operator, media officer, QA, and ustaz.
+- Draft migration `drizzle/0007_staff_attendance_qr.sql` provides one active credential row per staff account, revocation timestamp, and one attendance record per staff member per local date.
+- PostgreSQL disposable migration smoke tests cover the draft schema constraints.
+
+## Current integration blocker
+
+The application's authoritative account/session and attendance state is still loaded from and saved to the JSON file through `server/store.ts` (`loadDb` / `saveDb`). The draft QR tables are in PostgreSQL, but there is no verified transaction-scoped adapter joining those tables to the authoritative account records.
+
+Do not implement QR scan check-in/out as a JSON read-modify-write operation. Concurrent scans, duplicate submissions, or two server instances could race and create inconsistent attendance. Do not treat an un-applied migration as available storage.
+
+## Required implementation sequence
+
+1. Establish a production-capable PostgreSQL connection module and transaction wrapper, with explicit configuration validation and safe pool lifecycle.
+2. Define and rehearse the account identity bridge. The current account store has text IDs and no SQL account foreign key; verify that each staff ID maps uniquely before issuing credentials.
+3. Apply the additive QR migration only after staging backup/restore rehearsal, account-ID reconciliation, and operational approval.
+4. Implement owner/admin-only issue, reissue (rotate and invalidate prior credential), and revoke operations. Return raw QR token only at issuance; never log or persist it.
+5. Implement scan handling in one SQL transaction:
+   - resolve only an active, non-revoked credential;
+   - resolve an active non-student account;
+   - use the server clock and the agreed Africa/Addis_Ababa attendance-day boundary;
+   - atomically insert check-in or conditionally update check-out;
+   - rely on the unique staff/date constraint and conditional updates to reject duplicates and replay;
+   - return generic invalid/revoked-token errors without exposing account details.
+6. Add rate limiting, no-store responses, audit events, authentication/authorization for management endpoints, and operational monitoring.
+7. Test parallel duplicate scans, simultaneous reissue/revoke versus scan, inactive accounts, student-only accounts, date-boundary behavior, and transaction rollback against disposable PostgreSQL.
+8. Only then connect the employee QR administration and scan UI.
+
+## Permission contract
+
+- Credential administration: owner/admin only, using the existing `manageStaffAttendance` permission.
+- Self check-in/out: active staff roles only, using `recordOwnAttendance` plus the active-account eligibility check.
+- Student-only accounts must never receive staff attendance credentials or create staff attendance records.
+
+## Explicit non-goals at this stage
+
+- No production migration has been run.
+- No production database or account data has been changed.
+- No QR issuance/revocation or scan endpoint is claimed to be implemented.
+- No deployment or live-site verification is claimed.

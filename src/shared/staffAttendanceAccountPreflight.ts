@@ -10,6 +10,8 @@ export interface StaffAttendanceAccountPreflight {
     invalidEmails: number;
     duplicateEmails: number;
     missingPasswordHashes: number;
+    legacyPasswordValues: number;
+    invalidStudentPinHashes: number;
     invalidRoleSets: number;
     inactiveAccounts: number;
     studentOnlyAccounts: number;
@@ -35,6 +37,8 @@ export function inspectStaffAttendanceAccountSnapshot(
     invalidEmails: 0,
     duplicateEmails: 0,
     missingPasswordHashes: 0,
+    legacyPasswordValues: 0,
+    invalidStudentPinHashes: 0,
     invalidRoleSets: 0,
     inactiveAccounts: 0,
     studentOnlyAccounts: 0,
@@ -79,6 +83,13 @@ export function inspectStaffAttendanceAccountSnapshot(
 
     if (typeof raw.password !== 'string' || !raw.password.trim()) {
       issues.missingPasswordHashes++;
+    } else if (!/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(raw.password)) {
+      issues.legacyPasswordValues++;
+    }
+    if (raw.student_pin_hash != null &&
+        (typeof raw.student_pin_hash !== 'string' ||
+         !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(raw.student_pin_hash))) {
+      issues.invalidStudentPinHashes++;
     }
 
     const rawRoles = raw.roles;
@@ -120,6 +131,8 @@ export function inspectStaffAttendanceAccountSnapshot(
       issues.invalidEmails === 0 &&
       issues.duplicateEmails === 0 &&
       issues.missingPasswordHashes === 0 &&
+      issues.legacyPasswordValues === 0 &&
+      issues.invalidStudentPinHashes === 0 &&
       issues.invalidRoleSets === 0,
   };
 }

@@ -122,7 +122,9 @@ export function PayrollPage() {
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
   const [transactionsUnavailable, setTransactionsUnavailable] = useState(false);
   const [tuitionPayments, setTuitionPayments] = useState<StudentTuitionPayment[]>([]);
+  const [tuitionPaymentsUnavailable, setTuitionPaymentsUnavailable] = useState(false);
   const [tuitionProofs, setTuitionProofs] = useState<TuitionProofItem[]>([]);
+  const [tuitionProofsUnavailable, setTuitionProofsUnavailable] = useState(false);
   const [tuitionArrears, setTuitionArrears] = useState<TuitionArrears[]>([]);
   const [tuitionPaymentForm, setTuitionPaymentForm] = useState({
     student_id: '',
@@ -200,11 +202,11 @@ export function PayrollPage() {
           ? apiFetch<FinanceTransactionsPayload>(`/api/finance/transactions?from=${encodeURIComponent(transactionFrom)}&to=${encodeURIComponent(transactionTo)}`, { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ transactions: [], unavailable: true }))
           : Promise.resolve({ transactions: [], unavailable: false }),
         canViewAll
-          ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).catch(() => ({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7) }))
-          : Promise.resolve({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7) }),
+          ? apiFetch<TuitionPaymentsPayload>('/api/finance/tuition-payments', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7), unavailable: true }))
+          : Promise.resolve({ payments: [], arrears: [], current_month: new Date().toISOString().slice(0, 7), unavailable: false }),
         canViewAll
-          ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).catch(() => ({ proofs: [] }))
-          : Promise.resolve({ proofs: [] }),
+          ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ proofs: [], unavailable: true }))
+          : Promise.resolve({ proofs: [], unavailable: false }),
       ]);
       setData(res);
       setOverview(overviewRes.data);
@@ -212,7 +214,9 @@ export function PayrollPage() {
       setTransactions(transactionsRes.transactions ?? []);
       setTransactionsUnavailable(transactionsRes.unavailable);
       setTuitionPayments(tuitionPaymentsRes.payments ?? []);
+      setTuitionPaymentsUnavailable(tuitionPaymentsRes.unavailable);
       setTuitionProofs(tuitionProofsRes.proofs ?? []);
+      setTuitionProofsUnavailable(tuitionProofsRes.unavailable);
       setTuitionArrears(tuitionPaymentsRes.arrears ?? []);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
@@ -996,7 +1000,7 @@ export function PayrollPage() {
                   <h2 className="font-semibold text-foreground">Student payment receipt review</h2>
                   <span className="text-xs text-muted-foreground">{tuitionProofs.filter((proof) => proof.status === 'pending').length} pending</span>
                 </div>
-                {tuitionProofs.filter((proof) => proof.status === 'pending').length === 0 ? <EmptyState message="No payment receipts waiting for review." /> : (
+                {tuitionProofsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionProofs.filter((proof) => proof.status === 'pending').length === 0 ? <EmptyState message="No payment receipts waiting for review." /> : (
                   <div className="grid gap-4 md:grid-cols-2">
                     {tuitionProofs.filter((proof) => proof.status === 'pending').map((proof) => (
                       <div key={proof.id} className="rounded-xl border border-border p-3">
@@ -1015,7 +1019,7 @@ export function PayrollPage() {
                   <span className="text-xs text-muted-foreground">{tuitionArrears.length} {t('students')}</span>
                 </div>
                 <p className="mb-3 text-xs text-muted-foreground">{t('unpaidTuitionMonthsNote')}</p>
-                {tuitionArrears.length === 0 ? <EmptyState message={t('noUnpaidTuitionMonths')} /> : (
+                {tuitionPaymentsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionArrears.length === 0 ? <EmptyState message={t('noUnpaidTuitionMonths')} /> : (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[620px] text-left text-sm">
                       <thead><tr className="border-b border-border text-xs text-muted-foreground">
@@ -1039,7 +1043,7 @@ export function PayrollPage() {
                   <h2 className="font-semibold text-foreground">{t('tuitionPaymentHistory')}</h2>
                   <span className="text-xs text-muted-foreground">{tuitionPayments.length} {t('records')}</span>
                 </div>
-                {tuitionPayments.length === 0 ? <EmptyState message={t('noTuitionPayments')} /> : (
+                {tuitionPaymentsUnavailable ? <EmptyState message={t('financeRecordsUnavailable')} /> : tuitionPayments.length === 0 ? <EmptyState message={t('noTuitionPayments')} /> : (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[760px] text-left text-sm">
                       <thead><tr className="border-b border-border text-xs text-muted-foreground">

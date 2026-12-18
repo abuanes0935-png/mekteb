@@ -203,7 +203,8 @@ test('scan routes record check-in and check-out without returning staff identity
   assert.ok(calls.some((call) => call.sql.includes('UPDATE staff_attendance_records')));
 });
 
-test('scan routes return generic invalid responses and enforce the rate limit', async () => {
+test('scan routes return generic invalid responses and enforce per-token rate limits', async () => {
+  const credential = createStaffAttendanceQrCredential();
   const { client, calls } = fakeClient(() => ({ rows: [] }));
   const router = createStaffAttendanceQrRouter({
     requireAuth: authMiddleware(),
@@ -214,7 +215,7 @@ test('scan routes return generic invalid responses and enforce the rate limit', 
     const invalid = await fetch(baseUrl + '/staff-attendance/qr/check-in', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: 'not-a-qr-token' }),
+      body: JSON.stringify({ token: credential.token }),
     });
     assert.equal(invalid.status, 401);
     assert.deepEqual(await invalid.json(), { status: 'invalid' });
@@ -222,10 +223,28 @@ test('scan routes return generic invalid responses and enforce the rate limit', 
     const limited = await fetch(baseUrl + '/staff-attendance/qr/check-in', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: 'not-a-qr-token' }),
+      body: JSON.stringify({ token: credential.token }),
     });
     assert.equal(limited.status, 429);
     assert.deepEqual(await limited.json(), { error: 'RATE_LIMITED' });
+  });
+  assert.equal(calls.length, 1);
+});
+
+test('malformed QR tokens are rejected without a database lookup', async () => {
+  const { client, calls } = fakeClient(() => ({ rows: [] }));
+  const router = createStaffAttendanceQrRouter({
+    requireAuth: authMiddleware(),
+    withTransaction: transaction(client),
+  });
+  await withServer(router, async (baseUrl) => {
+    const response = await fetch(baseUrl + '/staff-attendance/qr/check-in', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'not-a-qr-token' }),
+    });
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { status: 'invalid' });
   });
   assert.equal(calls.length, 0);
 });

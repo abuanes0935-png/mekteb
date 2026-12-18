@@ -84,3 +84,16 @@ Do not remove the image from the Finance queue until a replacement authenticated
 ### Scope and limitation
 
 This was a static source review of the working branch. It did not exercise live HTTP requests, inspect production configuration, verify deployed authorization behavior, or access production data. The current route behavior should therefore be treated as source-confirmed, not production-verified.
+
+## Interim authenticated proof-image delivery (2026-12-18)
+
+The working branch now contains an interim change to reduce exposure of receipt bytes in Finance queue JSON:
+
+- `GET /api/finance/tuition-proofs` now returns pending proof metadata without `image_data_url`.
+- `GET /api/finance/tuition-proofs/:id/image` requires an authenticated Finance/Admin/Owner active role, only serves an existing pending proof, re-validates the data URL and file signature, and responds with a private/no-store cache policy plus `X-Content-Type-Options: nosniff`.
+- The Finance page retrieves each image through the authenticated API helper and revokes its browser object URL when the proof card unmounts or changes.
+- A pure decoder test covers accepted JPEG/PNG/WebP signatures and malformed, mismatched, non-canonical and oversized values. The CI workflow now runs this test.
+
+### Explicit limitations
+
+This is a protected delivery route over the existing JSON-backed base64 storage, **not** the final private object-storage solution. The image bytes still live in the general JSON snapshot. The new unit test validates decoding only; it does not replace route-level tests for anonymous denial, role denial, proof-ID guessing, and status transitions. Those tests and private bucket integration remain required before production storage cutover. No live endpoint, production configuration, database, or deployed behavior was exercised by this change.

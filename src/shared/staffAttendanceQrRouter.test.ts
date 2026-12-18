@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import express, { type RequestHandler } from 'express';
+import express, { type RequestHandler, type Router } from 'express';
 import type { PoolClient } from 'pg';
 import test from 'node:test';
 import type { AccountRecord } from './types.ts';
@@ -32,7 +32,7 @@ function fakeClient(handler: (sql: string, values?: unknown[]) => { rows?: unkno
 }
 
 async function withServer(
-  router: express.Router,
+  router: Router,
   run: (baseUrl: string) => Promise<void>
 ) {
   const app = express();
@@ -141,8 +141,8 @@ test('admin QR routes reject non-manager roles before database access', async ()
 
 test('scan routes record check-in and check-out without returning staff identity', async () => {
   const credential = createStaffAttendanceQrCredential();
-  const checkedAt = new Date('2026-12-18T20:59:59.000Z');
-  const checkedOutAt = new Date('2026-12-18T21:30:00.000Z');
+  const checkedAt = new Date('2026-12-18T18:00:00.000Z');
+  const checkedOutAt = new Date('2026-12-18T20:30:00.000Z');
   const { client, calls } = fakeClient((sql) => {
     if (sql.includes('FROM staff_attendance_qr_credentials')) {
       return { rows: [{ staff_user_id: 'staff-1', issued_by: 'admin-1' }] };

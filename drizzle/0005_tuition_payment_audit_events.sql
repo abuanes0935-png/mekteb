@@ -24,3 +24,17 @@ CREATE INDEX IF NOT EXISTS tuition_payment_audit_entity_idx
 
 CREATE INDEX IF NOT EXISTS tuition_payment_audit_actor_idx
   ON tuition_payment_audit_events (actor_id, created_at DESC);
+
+-- Audit rows are append-only. Corrections are represented by a new event.
+CREATE OR REPLACE FUNCTION prevent_tuition_payment_audit_event_mutation()
+RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'tuition payment audit events are append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS tuition_payment_audit_events_no_update
+  ON tuition_payment_audit_events;
+CREATE TRIGGER tuition_payment_audit_events_no_update
+  BEFORE UPDATE OR DELETE ON tuition_payment_audit_events
+  FOR EACH ROW EXECUTE FUNCTION prevent_tuition_payment_audit_event_mutation();

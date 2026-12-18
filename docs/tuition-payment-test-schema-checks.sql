@@ -17,9 +17,9 @@ VALUES
    'TEST-RECEIPT-001', now(), 'test-idempotency-001', 'test-runner');
 
 INSERT INTO tuition_payment_allocations_test
-  (id, payment_id, charge_id, allocated_amount, created_by)
+  (id, payment_id, charge_id, student_id, allocated_amount, created_by)
 VALUES
-  ('test-allocation-001', 'test-payment-001', 'test-charge-001', 500.00, 'test-runner');
+  ('test-allocation-001', 'test-payment-001', 'test-charge-001', 'test-student-001', 500.00, 'test-runner');
 
 -- Valid pending proof: no reviewer and no payment link yet.
 INSERT INTO tuition_payment_proofs_test
@@ -74,8 +74,8 @@ BEGIN
   -- Allocations must point to existing payments and charges.
   BEGIN
     INSERT INTO tuition_payment_allocations_test
-      (id, payment_id, charge_id, allocated_amount, created_by)
-    VALUES ('test-allocation-bad-fk', 'missing-payment', 'test-charge-001', 10, 'test-runner');
+      (id, payment_id, charge_id, student_id, allocated_amount, created_by)
+    VALUES ('test-allocation-bad-fk', 'missing-payment', 'test-charge-001', 'test-student-001', 10, 'test-runner');
     RAISE EXCEPTION 'FAIL: invalid payment reference was accepted';
   EXCEPTION WHEN foreign_key_violation THEN
     NULL;

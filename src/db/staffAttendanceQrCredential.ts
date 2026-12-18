@@ -59,7 +59,11 @@ export async function revokeStaffAttendanceQrCredential(
   return (result.rowCount ?? 0) > 0;
 }
 
-/** Resolve only active QR credentials; never return the stored token hash. */
+/**
+ * Resolve and lock only an active QR credential; never return its stored hash.
+ * Call inside the same transaction as account eligibility and attendance writes
+ * so concurrent revoke/reissue cannot race a scan.
+ */
 export async function findStaffAttendanceQrCredential(
   client: PoolClient,
   tokenHash: string
@@ -71,7 +75,8 @@ export async function findStaffAttendanceQrCredential(
     `SELECT staff_user_id, issued_by
        FROM staff_attendance_qr_credentials
      WHERE token_hash = $1 AND revoked_at IS NULL
-     LIMIT 1`,
+     LIMIT 1
+     FOR UPDATE`,
     [tokenHash]
   );
   return result.rows[0] ?? null;

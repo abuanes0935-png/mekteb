@@ -60,6 +60,8 @@ jobs:
         run: npm run test:staff-attendance-rules
       - name: Staff attendance QR credential tests
         run: npm run test:staff-attendance-qr
+      - name: Staff attendance QR eligibility tests
+        run: npm run test:staff-attendance-qr-access
       - name: Finance role access regression tests
         run: npm run test:finance-role-access
       - name: Finance reconciliation tests

@@ -345,10 +345,24 @@ export function PayrollPage() {
       amount_etb: Number(transactionForm.amount_etb),
     };
     const fingerprint = JSON.stringify(requestPayload);
-    const requestKey = transactionRequest?.fingerprint === fingerprint
-      ? transactionRequest.key
-      : crypto.randomUUID();
-    setTransactionRequest({ fingerprint, key: requestKey });
+    let savedRequest: { fingerprint: string; key: string } | null = null;
+    try {
+      const raw = sessionStorage.getItem('al-falah-finance-transaction-request');
+      if (raw) savedRequest = JSON.parse(raw) as { fingerprint: string; key: string };
+    } catch {
+      savedRequest = null;
+    }
+    const previousRequest = transactionRequest?.fingerprint === fingerprint
+      ? transactionRequest
+      : savedRequest?.fingerprint === fingerprint ? savedRequest : null;
+    const requestKey = previousRequest?.key ?? crypto.randomUUID();
+    const currentRequest = { fingerprint, key: requestKey };
+    setTransactionRequest(currentRequest);
+    try {
+      sessionStorage.setItem('al-falah-finance-transaction-request', JSON.stringify(currentRequest));
+    } catch {
+      // The in-memory key still protects retries while this page remains open.
+    }
     try {
       await apiFetch('/api/finance/transactions', {
         method: 'POST',
@@ -359,6 +373,11 @@ export function PayrollPage() {
         }),
       });
       setTransactionRequest(null);
+      try {
+        sessionStorage.removeItem('al-falah-finance-transaction-request');
+      } catch {
+        // The request has already been confirmed by the server.
+      }
       toast.success(t('saved'));
       setTransactionForm((prev) => ({
         ...prev,

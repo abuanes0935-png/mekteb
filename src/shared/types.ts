@@ -15,6 +15,7 @@ export type NavTab =
   | 'submissions'
   | 'activity'
   | 'payroll'
+  | 'financeReconciliation'
   | 'students'
   | 'followups'
   | 'aiCheck'

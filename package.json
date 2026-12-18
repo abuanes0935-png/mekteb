@@ -42,7 +42,9 @@
     "test:staff-attendance-qr-service": "tsx --test src/db/staffAttendanceQrService.test.ts",
     "test:tuition-proof-review-service": "tsx --test src/db/tuitionProofReviewService.test.ts",
     "test:tuition-proof-review-integration": "tsx --test src/db/tuitionProofReviewService.integration.test.ts",
-    "test:account-session-integration": "tsx --test src/db/appAccountSession.integration.test.ts"
+    "test:account-session-integration": "tsx --test src/db/appAccountSession.integration.test.ts",
+    "test:account-backfill": "tsx --test src/db/accountBackfill.test.ts",
+    "backfill:accounts": "tsx scripts/backfill-sql-accounts.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

@@ -40,12 +40,13 @@ The application's authoritative account/session state is still JSON-backed throu
 
 A generic `saveDb()` synchronization hook is unsafe: it writes the entire application snapshot, is called by unrelated features, and cannot atomically commit a JSON file write with a PostgreSQL transaction. The current identity resolver and roster builder are intentionally read-only; they do not solve this race.
 
-Detailed audit: `docs/staff-attendance-qr-account-source-audit.md`.
+Detailed account lifecycle audit: `docs/staff-attendance-qr-account-source-audit.md`.
+Account read-dependency inventory: `docs/account-read-dependency-inventory.md` (approximately 70 direct account collection references remain in `server.ts`).
 Account/session migration design: `docs/account-session-sql-migration-plan.md`. The migration design also records that current `v2` sessions are HMAC-signed/stateless and that production must use a stable `SESSION_SECRET`; the current random fallback is not suitable for multi-instance/restart-safe production sessions.
 
 ## Required implementation sequence
 
-1. Complete the account/session mutation inventory, including login, portal-link login, logout, password changes, session revocation, and startup normalization.
+1. Complete the account/session mutation inventory and convert all approximately 70 account read dependencies, including login, portal-link login, logout, password changes, session revocation, teaching, student links, payroll, finance, attendance, and startup normalization.
 2. Run a read-only preflight against a safe copy of the real account snapshot. Report duplicate/malformed IDs, normalized-email collisions, unsupported roles, missing hashes, and dangling references. Never silently merge or repair accounts.
 3. SQL account/session repositories, account eligibility services, QR credential services, QR check-in/out flow, and an HTTP router have been implemented and have unit/HTTP-router tests. The router is not yet mounted in `server.ts`; the existing account/login routes remain JSON-backed.
 4. Rehearse backfill and reconciliation using a disposable database and a safe account snapshot. Preserve stable IDs and prove rollback without resurrecting revoked accounts or sessions.

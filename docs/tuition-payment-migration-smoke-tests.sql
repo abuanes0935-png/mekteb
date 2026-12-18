@@ -102,9 +102,9 @@ BEGIN
     INSERT INTO tuition_payment_proofs
       (id, student_id, amount, payment_method, paid_at, private_file_key,
        status, reviewed_by, reviewed_at, payment_id)
-    VALUES ('smoke-cross-student-proof', 'smoke-student-002', 10, 'bank', now(),
+    VALUES ('smoke-cross-student-proof', 'smoke-student-001', 10, 'bank', now(),
        'smoke/private/cross-student', 'approved', 'smoke-finance-user', now(),
-       'smoke-payment-001');
+       'smoke-payment-002');
     RAISE EXCEPTION 'FAIL: cross-student proof/payment link was accepted';
   EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;

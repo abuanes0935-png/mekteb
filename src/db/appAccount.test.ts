@@ -23,6 +23,7 @@ function fakeClient(handler: (sql: string, values?: unknown[]) => { rows?: unkno
 test('locks account row and returns only validated current roles', async () => {
   const { client, calls } = fakeClient((sql) => {
     assert.match(sql, /FOR UPDATE OF a/);
+    assert.match(sql, /sessions_revoked_before/);
     return {
       rows: [
         { id: 'staff-1', is_active: true, role: 'finance' },
@@ -34,6 +35,7 @@ test('locks account row and returns only validated current roles', async () => {
     id: 'staff-1',
     is_active: true,
     roles: ['finance', 'ustaz'],
+    sessions_revoked_before: null,
   });
   assert.equal(calls.length, 1);
 });
@@ -46,6 +48,11 @@ test('returns null for unknown accounts and rejects malformed database roles', a
     rows: [{ id: 'staff-1', is_active: true, role: 'superuser' }],
   }));
   await assert.rejects(() => lockSqlAppAccount(malformed.client, 'staff-1'), /unsupported role/);
+
+  const malformedCutoff = fakeClient(() => ({
+    rows: [{ id: 'staff-1', is_active: true, role: 'finance', sessions_revoked_before: 'not-a-date' }],
+  }));
+  await assert.rejects(() => lockSqlAppAccount(malformedCutoff.client, 'staff-1'), /revocation cutoff is malformed/);
 });
 
 test('staff eligibility rejects inactive and student-only accounts', async () => {

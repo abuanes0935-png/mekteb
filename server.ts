@@ -6602,10 +6602,29 @@ async function startServer() {
       return;
     }
 
-    const from = (req.query.from as string) || new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
-    const to = (req.query.to as string) || new Date().toISOString().slice(0, 10);
-    const diffDays = (new Date(to).getTime() - new Date(from).getTime()) / 86400000;
-    if (Number.isNaN(diffDays) || diffDays < 0 || diffDays > 366) {
+    // Organization-wide report dates use the center's configured business timezone.
+    const reportTimeZone = process.env.ORGANIZATION_TIME_ZONE || 'Africa/Addis_Ababa';
+    const formatBusinessDate = (date: Date) => {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: reportTimeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(date);
+      const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
+      return `${part('year')}-${part('month')}-${part('day')}`;
+    };
+    const isValidBusinessDate = (value: string) => {
+      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+      const parsed = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    };
+    const from = (req.query.from as string) || formatBusinessDate(new Date(Date.now() - 30 * 86400000));
+    const to = (req.query.to as string) || formatBusinessDate(new Date());
+    const fromTime = new Date(`${from}T00:00:00.000Z`).getTime();
+    const toTime = new Date(`${to}T00:00:00.000Z`).getTime();
+    const diffDays = (toTime - fromTime) / 86400000;
+    if (!isValidBusinessDate(from) || !isValidBusinessDate(to) || !Number.isFinite(diffDays) || diffDays < 0 || diffDays > 366) {
       res.status(400).json({ error: 'MAX_RANGE' });
       return;
     }
@@ -6621,8 +6640,13 @@ async function startServer() {
 
     const inRange = (iso?: string | null) => {
       if (!iso) return false;
-      const d = iso.slice(0, 10);
-      return d >= from && d <= to;
+      // Date-only business values remain unchanged; timestamps are grouped by the
+      // organization's IANA timezone rather than their UTC date prefix.
+      const dateOnly = /^\\d{4}-\\d{2}-\\d{2}$/.test(iso) ? iso : null;
+      const instant = dateOnly ? null : new Date(iso);
+      if (!dateOnly && (!instant || Number.isNaN(instant.getTime()))) return false;
+      const businessDate = dateOnly || formatBusinessDate(instant!);
+      return businessDate >= from && businessDate <= to;
     };
 
     const studentsByGroup = scopedGroups.map((g) => {

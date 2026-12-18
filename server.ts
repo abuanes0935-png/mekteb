@@ -6671,6 +6671,20 @@ async function startServer() {
     payment.reviewer_note = reviewer_note?.trim() || null;
     payment.reviewed_by = req.authUser!.id;
     payment.reviewed_at = reviewedAt.toISOString();
+    if (status === 'approved' && !db.financeTransactions.some((item) => item.reference === `EXAM:${payment.id}`)) {
+      db.financeTransactions.unshift({
+        id: makeId('fin'),
+        type: 'income',
+        category: 'Safinat exam',
+        amount_etb: Math.round(payment.amount * 100) / 100,
+        description: `Safinat exam payment — ${payment.full_name}`,
+        payment_method: 'other',
+        reference: `EXAM:${payment.id}`,
+        occurred_at: reviewedAt.toISOString(),
+        created_by: req.authUser!.id,
+        created_at: reviewedAt.toISOString(),
+      });
+    }
     pushNotification(db, {
       user_id: payment.user_id,
       title_en: `Your Safinat exam payment (${payment.transaction_ref}) was ${status}`,

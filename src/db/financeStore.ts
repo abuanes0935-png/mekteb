@@ -12,6 +12,7 @@ import type {
   StudyExamPayment,
 } from '../shared/types.ts';
 import { db } from './index.ts';
+import { withSqlTransaction } from './transaction.ts';
 import {
   financeAdjustments,
   financeTransactions,
@@ -306,6 +307,107 @@ export async function upsertSqlFinanceTransaction(transaction: FinanceTransactio
 
   if (!matchesRequest) {
     throw new Error('Finance transaction ID already exists with different immutable data.');
+  }
+}
+
+export interface SqlFinanceReconciliationSnapshot {
+  examPayments: StudyExamPayment[];
+  payrollRuns: PayrollRun[];
+  transactions: FinanceTransaction[];
+  snapshotAt: string;
+}
+
+/**
+ * Read the mirrored finance sources and ledger from one PostgreSQL MVCC snapshot.
+ * This is intentionally read-only and does not trigger JSON-to-SQL synchronization.
+ */
+export async function readSqlFinanceReconciliationSnapshot(): Promise<SqlFinanceReconciliationSnapshot> {
+  try {
+    return await withSqlTransaction(async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const snapshotResult = await client.query<{ snapshot_at: string }>(
+        'SELECT transaction_timestamp()::text AS snapshot_at'
+      );
+      const examResult = await client.query<Record<string, unknown>>(
+        'SELECT external_id, user_id, full_name, phone, transaction_ref, amount, status, reviewer_note, reviewed_by, reviewed_at, created_at FROM finance_exam_payments ORDER BY created_at, external_id'
+      );
+      const payrollResult = await client.query<Record<string, unknown>>(
+        'SELECT external_id, month, status, prepared_by, prepared_at, approved_by, approved_at, paid_by, paid_at, lines_json FROM finance_payroll_runs ORDER BY month, external_id'
+      );
+      const transactionResult = await client.query<Record<string, unknown>>(
+        'SELECT external_id, type, category, amount_etb, description, payment_method, reference, occurred_at, created_by, created_at FROM finance_transactions ORDER BY occurred_at, external_id'
+      );
+
+      const examPayments: StudyExamPayment[] = examResult.rows.map((row) => ({
+        id: String(row.external_id),
+        user_id: String(row.user_id),
+        full_name: String(row.full_name),
+        phone: String(row.phone ?? ''),
+        transaction_ref: String(row.transaction_ref),
+        amount: Number(row.amount),
+        status: row.status === 'approved' || row.status === 'rejected' ? row.status : 'pending',
+        reviewer_note: row.reviewer_note == null ? null : String(row.reviewer_note),
+        reviewed_by: row.reviewed_by == null ? null : String(row.reviewed_by),
+        reviewed_at: row.reviewed_at == null ? null : String(row.reviewed_at),
+        created_at: String(row.created_at),
+      }));
+
+      const payrollRuns: PayrollRun[] = payrollResult.rows.map((row) => {
+        let parsedLines: unknown;
+        try {
+          parsedLines = JSON.parse(String(row.lines_json));
+        } catch {
+          throw new Error(`Payroll run ${String(row.external_id)} contains invalid line data.`);
+        }
+        if (!Array.isArray(parsedLines)) {
+          throw new Error(`Payroll run ${String(row.external_id)} has an invalid line collection.`);
+        }
+        const status = row.status === 'approved' || row.status === 'paid' ? row.status : 'prepared';
+        return {
+          id: String(row.external_id),
+          month: String(row.month),
+          status,
+          prepared_by: String(row.prepared_by),
+          prepared_at: String(row.prepared_at),
+          approved_by: row.approved_by == null ? null : String(row.approved_by),
+          approved_at: row.approved_at == null ? null : String(row.approved_at),
+          paid_by: row.paid_by == null ? null : String(row.paid_by),
+          paid_at: row.paid_at == null ? null : String(row.paid_at),
+          lines: parsedLines as PayrollRunLine[],
+        };
+      });
+
+      const transactions: FinanceTransaction[] = transactionResult.rows.map((row) => {
+        if (row.type !== 'income' && row.type !== 'expense') {
+          throw new Error(`Finance transaction ${String(row.external_id)} has an unsupported type.`);
+        }
+        const paymentMethod = row.payment_method;
+        if (!['cash', 'telebirr', 'bank', 'other'].includes(String(paymentMethod))) {
+          throw new Error(`Finance transaction ${String(row.external_id)} has an unsupported payment method.`);
+        }
+        return {
+          id: String(row.external_id),
+          type: row.type,
+          category: String(row.category),
+          amount_etb: Number(row.amount_etb),
+          description: String(row.description),
+          payment_method: paymentMethod as FinanceTransaction['payment_method'],
+          reference: row.reference == null ? null : String(row.reference),
+          occurred_at: String(row.occurred_at),
+          created_by: String(row.created_by),
+          created_at: String(row.created_at),
+        };
+      });
+
+      return {
+        examPayments,
+        payrollRuns,
+        transactions,
+        snapshotAt: snapshotResult.rows[0]?.snapshot_at ?? new Date().toISOString(),
+      };
+    });
+  } catch (error) {
+    sanitizeDbError('readSqlFinanceReconciliationSnapshot', error);
   }
 }
 

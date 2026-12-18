@@ -5743,11 +5743,10 @@ async function startServer() {
     }
 
     // Use one complete source for all SQL-backed totals, or fall back together to JSON.
-    const useSqlSnapshot = sqlSnapshotReady && sqlLedger !== null;
     const currentMonth = getTrustedEthiopiaTimeInfo().date.slice(0, 7);
-    const salariesList = useSqlSnapshot ? sqlLedger.salaries : db.salaries;
-    const runsList = useSqlSnapshot ? sqlLedger.runs : db.payrollRuns;
-    const examPaymentsList = useSqlSnapshot ? sqlLedger.examPayments : db.studyExamPayments;
+    const salariesList = sqlLedger?.salaries ?? db.salaries;
+    const runsList = sqlLedger?.runs ?? db.payrollRuns;
+    const examPaymentsList = sqlLedger?.examPayments ?? db.studyExamPayments;
 
     const effectiveMonthlySalaryOf = (userId: string) => {
       const cutoff = `${currentMonth}-31`;

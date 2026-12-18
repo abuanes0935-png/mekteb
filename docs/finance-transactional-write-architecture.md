@@ -80,3 +80,34 @@ If non-financial application state remains JSON-backed temporarily, keep that se
 
 ## Explicitly out of scope
 This decision does not authorize applying migrations, changing production data, configuring hosting secrets, enabling payment gateways, changing ETB base currency, merging the review pull request, or deploying the application.
+
+## Concrete normalized record design (implementation gate)
+
+The current schema is not yet sufficient to implement the transaction boundaries above. In particular, `finance_tuition_records` is a per-student summary, not a payment receipt table; tuition payments and proof-review state still live in the JSON application snapshot. Do not try to represent those records by overwriting the student summary or by putting receipt details only in the general ledger.
+
+Before switching any write path, prepare and reconcile these normalized records:
+
+- **Tuition payments:** stable internal payment ID, legacy payment ID for backfill, student ID, covered month, original amount, currency code (ETB for current records), payment method, descriptive external reference, receipt number, paid-at instant, receiver/actor, and creation time. Keep the original payment identity stable through import.
+- **Tuition proof submissions:** stable proof ID, student ID, covered month, submitted amount/currency, payment method, descriptive reference, submitted-at instant, status, review note, reviewer and review timestamp, and optional linked payment ID. Proof image bytes/URLs should remain in the existing protected media/storage path, not be copied into ledger rows.
+- **Payroll run payment:** retain the existing payroll-run ID and lines, but enforce a conditional approved-to-paid transition in PostgreSQL. The expense ledger posting must use a stable source key derived from the payroll-run ID.
+- **Command idempotency:** a command record with operation type, idempotency key, normalized request fingerprint, actor, result record ID, and committed timestamp. A repeated identical command returns the same result; a changed payload under the same key is a conflict.
+- **Receipt numbering:** allocate from a PostgreSQL sequence or locked counter within the tuition-payment transaction. Preserve all historical receipt numbers; reconcile duplicates before adding any uniqueness constraint.
+
+Candidate database constraints, subject to legacy-data reconciliation:
+- Unique tuition payment ID and unique receipt number.
+- Unique tuition business key on (student ID, covered month) only if the business rule remains exactly one full payment per student/month and historical data supports it. If partial installments are to be supported, use a different model and do not add this constraint.
+- Unique command idempotency key within operation/organization scope.
+- Unique ledger source key for each originating payment or payroll run.
+- Check constraints for positive amounts, supported currency codes, and allowed state values.
+- Foreign keys from proof-to-payment and source-ledger records where the legacy relationships can be verified.
+
+### Safe implementation order
+1. Confirm and document the tuition business rule: one payment per student/month versus partial installments.
+2. Produce a read-only inventory of legacy payments, proofs, receipt numbers, payroll runs, and matching ledger entries; report duplicates and orphaned references without changing data.
+3. Add normalized tables and indexes through additive migrations only after the inventory is reviewed.
+4. Backfill into a disposable database and compare counts, receipt sequences, student/month coverage, payroll totals, and ledger totals.
+5. Implement PostgreSQL transaction functions and route-level idempotency against the disposable database; keep JSON writes as the sole live write path until cutover is explicitly approved.
+6. Test parallel submissions and forced rollback cases using independent connections.
+7. Only then plan one-command-at-a-time cutover with backup, reconciliation, rollback, and operator approval.
+
+No normalized payment tables or production writes are authorized by this design note. The current application remains JSON-primary; its SQL Finance tables are a mirror, not yet the authoritative transactional store.

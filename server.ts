@@ -5725,7 +5725,12 @@ async function startServer() {
       'Content-Type': image.contentType,
       'Content-Length': String(image.bytes.length),
       'Cache-Control': 'private, no-store, max-age=0',
+      'Pragma': 'no-cache',
+      'Expires': '0',
+      'Vary': 'Authorization',
       'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Referrer-Policy': 'no-referrer',
       'Content-Disposition': 'inline',
     });
     res.status(200).send(image.bytes);

@@ -7054,22 +7054,36 @@ async function startServer() {
       return;
     }
 
+    if (questionMap.size === 0) {
+      res.status(503).json({ error: 'The approved exam question bank is not available yet' });
+      return;
+    }
+
     const gradedResponses = uniqueResponses.map((r) => {
       const q = questionMap.get(r.qId);
       const override = db.studyContentReviews[`q:${r.qId}`]?.edited_data as { answer?: string } | null | undefined;
       const expectedAnswer = override?.answer || q?.answer;
-      let isCorrect = Boolean(r.correct);
-      if (q && q.type === 'mcq' && r.selected !== undefined && expectedAnswer) {
-        isCorrect = r.selected.trim() === expectedAnswer.trim();
-      }
+      // Never trust the learner's self-reported correctness. Only MCQ answers
+      // can currently be graded deterministically by the server.
+      const isCorrect =
+        q?.type === 'mcq' &&
+        typeof r.selected === 'string' &&
+        typeof expectedAnswer === 'string' &&
+        expectedAnswer.trim().length > 0 &&
+        r.selected.trim() === expectedAnswer.trim();
       return { qId: r.qId, selected: r.selected, correct: isCorrect };
     });
 
     const total = gradedResponses.length;
     const correctCount = gradedResponses.filter((r) => r.correct).length;
-    const scorePct = Math.round((correctCount / total) * 100);
+    const scorePct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
     const now = new Date().toISOString();
-    const qualifiesCert = wantFull && total >= SAFINAT_QUESTIONS.length && scorePct >= 80;
+    // Certificates are restricted to complete, server-verifiable MCQ exams.
+    // Self-marked flashcards and mixed question sets are not certificate eligible.
+    const completeExam = total === questionMap.size && seenQIds.size === questionMap.size;
+    const certificateQuestionsVerifiable = SAFINAT_QUESTIONS.every((q) => q.type === 'mcq');
+    const qualifiesCert =
+      wantFull && completeExam && certificateQuestionsVerifiable && scorePct >= 80;
 
     const attempt: StudyExamAttempt = {
       id: makeId('satt'),

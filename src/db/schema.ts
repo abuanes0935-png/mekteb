@@ -68,8 +68,8 @@ export const financeTransactions = pgTable('finance_transactions', {
   createdAt: text('created_at').notNull(),
 }, (table) => ({
   referenceLowerUnique: uniqueIndex('finance_transactions_reference_lower_uidx')
-    .on(table.reference)
-    .where(sql` ${table.reference} IS NOT NULL `),
+    .on(sql`lower(${table.reference})`)
+    .where(sql`${table.reference} IS NOT NULL`),
 }));
 
 export const financeSalaries = pgTable('finance_salaries', {

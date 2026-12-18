@@ -165,7 +165,7 @@ function createSeedState(): DatabaseState {
   const thisMo = currentMonth();
   const lastMo = prevMonth();
 
-  const accounts: AccountRecord[] = [
+  const accounts: AccountRecord[] = process.env.NODE_ENV === 'production' ? [] : [
     {
       id: 'u-admin',
       email: EXCLUSIVE_ADMIN_EMAIL,
@@ -1641,6 +1641,12 @@ function ensureStudyCollections(db: DatabaseState): void {
       db.liveStream.title_am = 'የአል-ፈላህ ቀጥታ ስርጭት ክፍል';
     }
   }
+  // Disable only untouched demo credentials on production startup; retain records and references.
+  if (process.env.NODE_ENV === 'production') {
+    for (const account of db.accounts ?? []) {
+      if (account.password === 'Demo1234!') account.is_active = false;
+    }
+  }
   const existingOwnerAdmin = (db.accounts ?? []).find((a) => isExclusiveAdminEmail(a.email));
   if (!existingOwnerAdmin) {
     const legacyAdmin = (db.accounts ?? []).find(
@@ -1653,7 +1659,7 @@ function ensureStudyCollections(db: DatabaseState): void {
       legacyAdmin.email = EXCLUSIVE_ADMIN_EMAIL;
       if (!legacyAdmin.roles.includes('admin')) legacyAdmin.roles.unshift('admin');
       if (!legacyAdmin.roles.includes('owner')) legacyAdmin.roles.unshift('owner');
-    } else if (seed.accounts[0]) {
+    } else if (process.env.NODE_ENV !== 'production' && seed.accounts[0]) {
       db.accounts.unshift(seed.accounts[0]);
     }
   } else {

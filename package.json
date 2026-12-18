@@ -28,7 +28,8 @@
     "test:tuition-schema-consistency": "tsx --test src/db/tuitionSchemaMigrationConsistency.test.ts",
     "test:staff-attendance-qr": "tsx --test src/shared/staffAttendanceQr.test.ts",
     "test:staff-attendance-qr-access": "tsx --test src/shared/staffAttendanceQrAccess.test.ts",
-    "test:staff-attendance-qr-schema": "tsx --test src/shared/staffAttendanceQrSchema.test.ts"
+    "test:staff-attendance-qr-schema": "tsx --test src/shared/staffAttendanceQrSchema.test.ts",
+    "test:staff-attendance-qr-permissions": "tsx --test src/shared/staffAttendanceQrPermissions.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

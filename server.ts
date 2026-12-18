@@ -4796,9 +4796,11 @@ async function startServer() {
         ...c,
         notes: db.caseNotes.filter((n) => n.case_id === c.id),
       }));
+      const openCaseById = new Map(openCases.map((item) => [item.id, item]));
       const aiResult = await prioritizeFollowupCases(enriched, lang === 'en' ? 'en' : 'am');
-      const reviewItems = aiResult.items.map((it) => {
-        const target = db.studentCases.find((c) => c.id === it.case_id);
+      const reviewItems = aiResult.items.flatMap((it) => {
+        const target = openCaseById.get(it.case_id);
+        if (!target) return [];
         if (target) {
           target.priority = it.priority;
           target.next_action = it.next_action;

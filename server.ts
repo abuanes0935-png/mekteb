@@ -2978,7 +2978,16 @@ async function startServer() {
     pruneLiveBroadcastState(mainRoom);
     res.json({
       user: sanitizeAccount(user, { maskExclusiveEmail: isAdminOrOwnerRole(role) }),
-      people: db.accounts.map((a) => sanitizeAccount(a, { maskExclusiveEmail: true })),
+      people: db.accounts
+        .filter((a) => role !== 'student' || a.is_active)
+        .map((a) => {
+          const person = sanitizeAccount(a, { maskExclusiveEmail: true });
+          // Students need staff identities/roles for schedules and encrypted messaging,
+          // but not the private email, phone, or linked student-account metadata.
+          return role === 'student'
+            ? { ...person, email: '', phone: '', student_id: null, created_at: '' }
+            : person;
+        }),
       groups: db.groups,
       courses: db.courses,
       leaveReasons: db.leaveReasons,

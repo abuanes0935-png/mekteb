@@ -170,3 +170,12 @@ Do not delete old JSON records as part of cutover. Do not deploy or run producti
 - No payment, proof, receipt, or ledger data was edited.
 - No gateway integration or foreign-currency collection was enabled.
 - ETB remains the current base currency.
+
+## Update — transactional foundation and normalized schema draft
+
+- Exported the shared PostgreSQL pool and added `src/db/transaction.ts`, which checks out one client, begins a transaction, commits on success, rolls back on failure, and always releases the client.
+- Added `drizzle/0004_normalized_tuition_payments.sql` as an additive schema draft for charges, payments, allocations, proof review, adjustments, receipt counters, and idempotency records.
+- The migration deliberately keeps student IDs as text pending canonical identity mapping and restricts currency to ETB. It does not connect a gateway or enable foreign-currency settlement.
+- The new tables are not yet referenced by the live tuition routes. Existing routes still use the JSON snapshot; no cutover has occurred.
+- The migration has not been executed in staging or production. Receipt scope, student identity reconciliation, proof-file storage, allocation locking, and Finance approval remain prerequisites.
+- The shared transaction helper passed the repository's CI TypeScript check and production build on commit `ebf516e3e8712b249ea2d67265e2415de521359a`. The schema migration itself has not been executed against PostgreSQL.

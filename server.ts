@@ -5143,9 +5143,10 @@ async function startServer() {
     const now = new Date();
     const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const startValue = student.start_date || student.created_at;
-    const startMonth = typeof startValue === 'string' && /^\d{4}-\d{2}/.test(startValue)
-      ? startValue.slice(0, 7)
-      : currentMonth;
+    const startMonthMatch = typeof startValue === 'string'
+      ? /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-|$)/.exec(startValue)
+      : null;
+    const startMonth = startMonthMatch?.[1] ?? currentMonth;
     const paidMonths = new Set(payments.map((item) => item.covered_month));
     const unpaidMonths: string[] = [];
     if (student.enrollment_type !== 'trial' && student.status === 'approved' && startMonth <= currentMonth) {

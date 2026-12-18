@@ -7116,18 +7116,38 @@ async function startServer() {
     const db = loadDb();
     const user = req.authUser!;
     const role = req.activeRole!;
-    const { full_name, phone, feedback, is_full, responses } = req.body as {
-      full_name?: string;
-      phone?: string;
-      feedback?: string;
-      is_full?: boolean;
-      responses?: Array<{ qId: string; selected?: string; correct?: boolean }>;
-    };
-    if (!full_name?.trim() || !phone?.trim() || !feedback?.trim() || !Array.isArray(responses) || responses.length === 0) {
-      res.status(400).json({ error: 'Name, phone, feedback, and exam responses are required' });
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body as Record<string, unknown>
+      : {};
+    const fullName = typeof body.full_name === 'string' ? body.full_name.trim() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const feedback = typeof body.feedback === 'string' ? body.feedback.trim() : '';
+    const isFull = body.is_full === undefined ? false : body.is_full;
+    const responses = body.responses;
+
+    if (
+      !fullName || fullName.length > 120 ||
+      !phone || phone.length > 40 ||
+      !feedback || feedback.length > 1000 ||
+      typeof isFull !== 'boolean' ||
+      !Array.isArray(responses) || responses.length === 0 || responses.length > 500
+    ) {
+      res.status(400).json({ error: 'Valid name, phone, feedback, exam type, and responses are required' });
       return;
     }
-    const wantFull = Boolean(is_full);
+    if (responses.some((item) =>
+      !item ||
+      typeof item !== 'object' ||
+      Array.isArray(item) ||
+      typeof (item as Record<string, unknown>).qId !== 'string' ||
+      ((item as Record<string, unknown>).selected !== undefined &&
+        typeof (item as Record<string, unknown>).selected !== 'string')
+    )) {
+      res.status(400).json({ error: 'Each response must contain a valid question ID and text answer' });
+      return;
+    }
+
+    const wantFull = isFull;
     if (wantFull && !hasStudyFullAccess(db, user.id, role)) {
       res.status(403).json({ error: 'Exam payment approval required for full exam & certificate' });
       return;
@@ -7137,11 +7157,10 @@ async function startServer() {
     const questionMap = new Map(approvedQuestions.map((q) => [q.id, q]));
     const seenQIds = new Set<string>();
     const uniqueResponses: Array<{ qId: string; selected?: string; correct?: boolean }> = [];
-    for (const r of responses) {
-      if (!r || typeof r.qId !== 'string') continue;
-      if (!questionMap.has(r.qId) || seenQIds.has(r.qId)) continue;
-      seenQIds.add(r.qId);
-      uniqueResponses.push(r);
+    for (const item of responses as Array<{ qId: string; selected?: string }>) {
+      if (!questionMap.has(item.qId) || seenQIds.has(item.qId)) continue;
+      seenQIds.add(item.qId);
+      uniqueResponses.push(item);
     }
     if (uniqueResponses.length === 0) {
       res.status(400).json({ error: 'Valid unique exam responses are required' });
@@ -7157,30 +7176,27 @@ async function startServer() {
       return;
     }
 
-    const gradedResponses = uniqueResponses.map((r) => {
-      const q = questionMap.get(r.qId);
-      const override = db.studyContentReviews[`q:${r.qId}`]?.edited_data as { answer?: string } | null | undefined;
-      const expectedAnswer = override?.answer || q?.answer;
-      // Never trust the learner's self-reported correctness. Only MCQ answers
-      // can currently be graded deterministically by the server.
+    const gradedResponses = uniqueResponses.map((answer) => {
+      const question = questionMap.get(answer.qId);
+      const override = db.studyContentReviews[`q:${answer.qId}`]?.edited_data as { answer?: string } | null | undefined;
+      const expectedAnswer = override?.answer || question?.answer;
       const isCorrect =
-        q?.type === 'mcq' &&
-        typeof r.selected === 'string' &&
+        question?.type === 'mcq' &&
+        typeof answer.selected === 'string' &&
         typeof expectedAnswer === 'string' &&
         expectedAnswer.trim().length > 0 &&
-        r.selected.trim() === expectedAnswer.trim();
-      return { qId: r.qId, selected: r.selected, correct: isCorrect };
+        answer.selected.trim() === expectedAnswer.trim();
+      return { qId: answer.qId, selected: answer.selected, correct: isCorrect };
     });
 
     const total = gradedResponses.length;
-    const correctCount = gradedResponses.filter((r) => r.correct).length;
+    const correctCount = gradedResponses.filter((answer) => answer.correct).length;
     const scorePct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
     const now = new Date().toISOString();
-    // Certificates are restricted to complete, server-verifiable MCQ exams.
-    // Self-marked flashcards and mixed question sets are not certificate eligible.
     const completeExam = total === questionMap.size && seenQIds.size === questionMap.size;
-    const certificateQuestionsVerifiable = approvedQuestions.length > 0 && approvedQuestions.every((q) => q.type === 'mcq');
-    const coveredChapterIds = new Set(approvedQuestions.map((q) => q.chapter));
+    const certificateQuestionsVerifiable =
+      approvedQuestions.length > 0 && approvedQuestions.every((question) => question.type === 'mcq');
+    const coveredChapterIds = new Set(approvedQuestions.map((question) => question.chapter));
     const allChaptersCovered = SAFINAT_CHAPTERS.every((chapter) => coveredChapterIds.has(chapter.id));
     const qualifiesCert =
       wantFull && completeExam && certificateQuestionsVerifiable && allChaptersCovered && scorePct >= 80;
@@ -7188,9 +7204,9 @@ async function startServer() {
     const attempt: StudyExamAttempt = {
       id: makeId('satt'),
       user_id: user.id,
-      full_name: full_name.trim(),
-      phone: phone.trim(),
-      feedback: feedback.trim(),
+      full_name: fullName,
+      phone,
+      feedback,
       total_questions: total,
       correct_count: correctCount,
       score_pct: scorePct,

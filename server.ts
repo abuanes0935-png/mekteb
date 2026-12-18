@@ -5702,7 +5702,7 @@ async function startServer() {
     }
     const db = loadDb();
     const { month } = req.body as { month?: string };
-    if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
       res.status(400).json({ error: 'Valid YYYY-MM month required' });
       return;
     }

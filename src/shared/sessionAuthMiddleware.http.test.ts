@@ -4,7 +4,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import type { AccountRecord } from './types.ts';
-import { createSessionAuthMiddleware } from './sessionAuthMiddleware.ts';
+import { createSessionAuthMiddleware, type SessionAuthedRequest } from './sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './tuitionProofImageHandler.ts';
 
 const imageBytes = Buffer.concat([
@@ -32,7 +32,7 @@ function makeApp() {
   });
   app.get('/api/finance/tuition-proofs/:id/image', auth, (req, res) => {
     handleTuitionProofImageRequest(
-      { proofId: req.params.id, role: req.activeRole },
+      { proofId: req.params.id, role: (req as SessionAuthedRequest).activeRole },
       (id) => id === 'proof-1'
         ? { id, status: 'pending', image_data_url: dataUrl }
         : undefined,

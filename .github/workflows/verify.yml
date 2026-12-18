@@ -121,6 +121,8 @@ jobs:
         run: npm run test:finance-receipt-sequence
       - name: Transaction-scoped tuition proof review tests
         run: npm run test:tuition-proof-review
+      - name: Atomic tuition proof review service tests
+        run: npm run test:tuition-proof-review-service
       - name: Tuition schema migration consistency tests
         run: npm run test:tuition-schema-consistency
       - name: Tuition proof image validation tests

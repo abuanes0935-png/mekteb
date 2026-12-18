@@ -3,18 +3,34 @@ export interface DecodedTuitionProofImage {
   bytes: Buffer;
 }
 
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_DATA_URL_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 64;
+
+/**
+ * Only Finance, Admin and Owner may retrieve images while a proof is pending.
+ * Keep this policy separate from route plumbing so it can be tested directly.
+ */
+export function canReadTuitionProofImage(role: unknown, status: unknown): boolean {
+  return (
+    (role === 'finance' || role === 'admin' || role === 'owner') &&
+    status === 'pending'
+  );
+}
+
 /**
  * Decode and verify a stored tuition-proof data URL before serving it.
  * This is a protected delivery adapter for the current JSON-backed store;
  * it does not replace private object storage.
  */
 export function decodeTuitionProofImageDataUrl(value: unknown): DecodedTuitionProofImage | null {
-  if (typeof value !== 'string') return null;
+  if (typeof value !== 'string' || value.length > MAX_DATA_URL_LENGTH) return null;
   const match = value.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
   if (!match) return null;
 
+  // Bound the encoded input before allocating the decoded Buffer.
+  if (match[2].length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) return null;
   const bytes = Buffer.from(match[2], 'base64');
-  if (bytes.length < 100 || bytes.length > 2 * 1024 * 1024 || bytes.toString('base64') !== match[2]) {
+  if (bytes.length < 100 || bytes.length > MAX_IMAGE_BYTES || bytes.toString('base64') !== match[2]) {
     return null;
   }
 

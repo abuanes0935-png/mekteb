@@ -122,6 +122,8 @@ jobs:
         run: npm run test:staff-attendance-qr-flow
       - name: Staff QR management service tests
         run: npm run test:staff-attendance-qr-service
+      - name: Staff attendance QR router tests
+        run: npm run test:staff-attendance-qr-router
       - name: Staff attendance QR eligibility tests
         run: npm run test:staff-attendance-qr-access
       - name: Staff attendance QR identity tests

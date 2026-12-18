@@ -68,7 +68,7 @@ test('finds active credentials without exposing the token hash', async () => {
   });
   assert.deepEqual(calls[0].values, [hash]);
   assert.match(calls[0].sql, /revoked_at IS NULL/);
-  assert.match(calls[0].sql, /FOR UPDATE/);
+  assert.match(calls[0].sql, /FOR SHARE/);
   assert.doesNotMatch(calls[0].sql, /SELECT .*token_hash/i);
 });
 

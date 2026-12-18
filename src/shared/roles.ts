@@ -40,6 +40,7 @@ export const ROLE_TABS: Record<Role, NavTab[]> = {
     'submissions',
     'attendance',
     'payroll',
+    'financeReconciliation',
     'students',
     'meetings',
     'workspaceHub',

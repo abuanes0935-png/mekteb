@@ -11,6 +11,7 @@
   - `perms.recordOwnAttendance`: owner, admin, finance, supervisor, operator, media officer, QA, and ustaz.
 - `src/shared/staffAttendanceDate.ts` derives the attendance calendar date from the `Africa/Addis_Ababa` timezone, independent of the browser or server's default timezone. Boundary tests are included.
 - Draft migration `drizzle/0007_staff_attendance_qr.sql` provides one active credential row per staff account, revocation timestamp, and one attendance record per staff member per local date.
+- `src/db/staffAttendanceQrCredential.ts` now provides transaction-scoped SQL primitives to issue/rotate a hash-only credential, revoke an active credential idempotently, and resolve only active credentials. Its unit tests use a fake `PoolClient`; they do not prove a live database connection or execute SQL against PostgreSQL.
 - PostgreSQL disposable migration smoke tests cover the draft schema constraints.
 
 ## Current integration blocker
@@ -24,7 +25,7 @@ Do not implement QR scan check-in/out as a JSON read-modify-write operation. Con
 1. Verify the existing PostgreSQL pool configuration (`SQL_HOST`, `SQL_DB_NAME`, `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD`) in a controlled staging environment; add explicit startup validation and pool lifecycle handling if needed. Reuse `withSqlTransaction` from `src/db/transaction.ts` rather than creating a second pool.
 2. Define and rehearse the account identity bridge. The current account store has text IDs and no SQL account foreign key; verify that each staff ID maps uniquely before issuing credentials.
 3. Apply the additive QR migration only after staging backup/restore rehearsal, account-ID reconciliation, and operational approval.
-4. Implement owner/admin-only issue, reissue (rotate and invalidate prior credential), and revoke operations. Return raw QR token only at issuance; never log or persist it.
+4. Build owner/admin-only issue, reissue (rotate and invalidate prior credential), and revoke endpoints around the new SQL primitives. The caller must first verify the target account is active and staff-eligible, use the existing `withSqlTransaction` client, and enforce `manageStaffAttendance`. Return the raw QR token only at issuance; never log or persist it. The SQL primitives are present, but endpoints and account lookup are not.
 5. Implement scan handling in one SQL transaction:
    - resolve only an active, non-revoked credential;
    - resolve an active non-student account;
@@ -46,5 +47,5 @@ Do not implement QR scan check-in/out as a JSON read-modify-write operation. Con
 
 - No production migration has been run.
 - No production database or account data has been changed.
-- No QR issuance/revocation or scan endpoint is claimed to be implemented.
+- SQL credential persistence primitives and fake-client unit tests are present; no QR issuance/revocation API endpoint or scan endpoint is implemented.
 - No deployment or live-site verification is claimed.

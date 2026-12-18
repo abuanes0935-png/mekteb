@@ -114,3 +114,7 @@ These are persistence/service foundations only. No current JSON-backed account/s
 
 This design can move to implementation only when the full account mutation inventory is complete, the preflight report is available from a safe snapshot, schema ownership and rollback are agreed, and CI covers account/session concurrency and migration reconciliation.
 
+
+## SQL service integration coverage
+
+`src/db/appAccountSession.integration.test.ts` runs against disposable PostgreSQL and verifies session creation/resolution, role-removal revocation, account deactivation, reactivation without reviving old sessions, explicit session revocation, soft deletion, and refusal to create sessions for deleted accounts. It uses hashed 32-byte session identifiers only.

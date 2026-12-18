@@ -5075,7 +5075,8 @@ async function startServer() {
       staffUsers: [sanitizeAccount(user, { maskExclusiveEmail: true })],
       salaries: db.salaries.filter((s) => s.user_id === user.id),
       adjustments: db.payrollAdjustments.filter((a) => a.user_id === user.id),
-      settings: db.payrollSettings,
+      // Staff viewing their own payslip must not receive center-wide payroll rates.
+      settings: { referral_default: 0, referral_by_role: {}, supervisor_penalty: 0 },
       runs: db.payrollRuns.map((run) => ({
         ...run,
         lines: run.lines.filter((l) => l.user_id === user.id),

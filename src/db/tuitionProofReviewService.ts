@@ -175,6 +175,8 @@ export async function reviewTuitionPaymentProof(
   const approvedReceiptYear = receiptYear;
   if (approvedReceiptYear === null) throw new Error('A receipt year is required for approval.');
   const paidAt = toIso(proof.paid_at, 'proof paid_at');
+  const paidAtReceiptYear = String(new Date(paidAt).getUTCFullYear());
+  if (approvedReceiptYear !== paidAtReceiptYear) throw new Error('TUITION_RECEIPT_YEAR_MISMATCH');
   const amountCents = parseEtbCents(proof.amount);
   if (amountCents <= 0n) throw new Error('TUITION_PAYMENT_AMOUNT_MUST_BE_POSITIVE');
   if (amountCents > BigInt(Number.MAX_SAFE_INTEGER)) {

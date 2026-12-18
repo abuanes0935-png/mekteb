@@ -6028,7 +6028,13 @@ async function startServer() {
       existing.lines = lines;
       existing.prepared_by = req.authUser!.id;
       existing.prepared_at = now;
-      saveDb();
+      try {
+        saveDb();
+      } catch (error) {
+        console.error('[finance:payroll-reprepare-save]', error);
+        res.status(503).json({ error: 'የደመወዝ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት የደመወዝ ዝርዝሩን ያረጋግጡ።' });
+        return;
+      }
       void upsertSqlPayrollRun(existing).catch((err) =>
         console.error('[cloudsql:finance:run-reprepare]', err)
       );
@@ -6050,7 +6056,13 @@ async function startServer() {
       title_am: `የ${month} ደመወዝ ተዘጋጅቷል — ማጽደቅ ይጠብቃል`,
       link: '/payroll',
     });
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:payroll-prepare-save]', error);
+      res.status(503).json({ error: 'የደመወዝ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ የደመወዝ ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollRun(run).catch((err) =>
       console.error('[cloudsql:finance:run-prepare]', err)
     );
@@ -6077,7 +6089,13 @@ async function startServer() {
       title_am: `የ${run.month} ደመወዝ ጸድቋል — ክፍያ ለመፈጸም ዝግጁ ነው`,
       link: '/payroll',
     });
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:payroll-approve-save]', error);
+      res.status(503).json({ error: 'የደመወዝ ማጽደቂያው መቀመጡ አልተረጋገጠም። እባክዎ ዝርዝሩን ያድሱና ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollRun(run).catch((err) =>
       console.error('[cloudsql:finance:run-approve]', err)
     );
@@ -6126,7 +6144,13 @@ async function startServer() {
         link: '/payroll',
       });
     }
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:payroll-pay-save]', error);
+      res.status(503).json({ error: 'የደመወዝ ክፍያው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት የደመወዝ ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollRun(run).catch((err) =>
       console.error('[cloudsql:finance:run-pay]', err)
     );

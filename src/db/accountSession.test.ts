@@ -36,7 +36,7 @@ test('hashes raw bearer tokens and never returns the raw token', () => {
 test('creates an account and its roles using the caller transaction', async () => {
   const fake = new FakeClient();
   await createSqlAccount(asClient(fake), {
-    id: 'account-1', email: 'one@example.test', passwordHash: 'scrypt:salt:hash',
+    id: 'account-1', email: 'one@example.test', passwordHash: 'scrypt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
     fullName: 'One User', createdAt: now, roles: ['ustaz', 'finance'],
   });
   assert.equal(fake.calls.length, 3);
@@ -93,7 +93,7 @@ test('resolves only non-revoked, unexpired sessions for active current roles', a
   const fake = new FakeClient();
   fake.responses.push({
     rows: [{
-      id: 'account-1', email: 'one@example.test', password_hash: 'scrypt:salt:hash',
+      id: 'account-1', email: 'one@example.test', password_hash: 'scrypt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
       full_name: 'One', phone: '', is_active: true, student_id: null,
       student_pin_hash: null, sessions_revoked_before: null,
       created_at: now, updated_at: now, active_role: 'ustaz',
@@ -137,11 +137,20 @@ test('password rotation locks the account and revokes every session', async () =
   const fake = new FakeClient();
   fake.responses.push({ rows: [{ id: 'account-1' }], rowCount: 1 });
   const ok = await updateSqlAccountPassword(asClient(fake), {
-    accountId: 'account-1', passwordHash: 'scrypt:new-salt:new-hash', now,
+    accountId: 'account-1', passwordHash: 'scrypt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', now,
   });
   assert.equal(ok, true);
   assert.match(fake.calls[0].sql, /FOR UPDATE/);
   assert.match(fake.calls[1].sql, /password_hash =/);
   assert.match(fake.calls[1].sql, /sessions_revoked_before/);
   assert.match(fake.calls[2].sql, /UPDATE app_sessions/);
+});
+
+test('refuses plaintext password material at the SQL boundary', async () => {
+  const fake = new FakeClient();
+  await assert.rejects(() => createSqlAccount(asClient(fake), {
+    id: 'account-2', email: 'two@example.test', passwordHash: 'plain-text-password',
+    fullName: 'Two', createdAt: now, roles: ['student'],
+  }));
+  assert.equal(fake.calls.length, 0);
 });

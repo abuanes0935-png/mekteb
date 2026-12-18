@@ -1,6 +1,6 @@
 # Finance Timezone and Reporting Review
 
-Status: review and implementation proposal only. No runtime behavior, database, or production configuration is changed by this document.
+Status: partial application on the review branch. General report date defaults and timestamp grouping now use `Africa/Addis_Ababa`; finance transaction filtering and production configuration remain unchanged. No database migration or production deployment was performed.
 
 ## 1. Findings from current branch
 
@@ -54,4 +54,4 @@ This prevents records near midnight from being assigned to the wrong organizatio
 
 ## 6. Release boundaries
 
-This is a static code review and proposal. No live-site test, database migration, historical timestamp rewrite, production deployment, or merge was performed. Any implementation must be separately validated and reviewed.
+This includes a partial code change on the review branch. No live-site test, database migration, historical timestamp rewrite, production deployment, or merge was performed. Automated validation for the latest commit has not yet been reported.

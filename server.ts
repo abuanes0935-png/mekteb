@@ -5733,12 +5733,12 @@ async function startServer() {
       };
     });
 
-    const tuitionApprovedEtb = students
-      .filter((s) => s.status === 'approved')
-      .reduce((sum, s) => sum + s.resolved_fee_etb, 0);
-    const tuitionPendingEtb = students
-      .filter((s) => s.status === 'pending')
-      .reduce((sum, s) => sum + s.resolved_fee_etb, 0);
+    // Financial totals must come from payment records, not expected fees on student profiles.
+    const tuitionApprovedEtb = db.studentTuitionPayments
+      .reduce((sum, payment) => sum + payment.amount_etb, 0);
+    const tuitionPendingEtb = db.studentTuitionProofs
+      .filter((proof) => proof.status === 'pending')
+      .reduce((sum, proof) => sum + proof.amount_etb, 0);
 
     const examPaymentsApproved = examPaymentsList.filter((p) => p.status === 'approved');
     const examPaymentsPending = examPaymentsList.filter((p) => p.status === 'pending');

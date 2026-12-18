@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { FinanceTransaction } from '../shared/types.ts';
+import { perms } from '../shared/roles.ts';
+import { lockSqlAppAccount } from './appAccount.ts';
 import { validateTuitionPaymentAllocations, type TuitionAllocationInput } from '../shared/tuitionPaymentValidation.ts';
 import { appendTuitionPaymentAuditEvent } from './tuitionPaymentAudit.ts';
 import { claimFinanceIdempotency, completeFinanceIdempotency } from './financeIdempotency.ts';

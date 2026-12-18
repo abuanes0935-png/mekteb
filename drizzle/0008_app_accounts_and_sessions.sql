@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS app_accounts (
   student_id TEXT NULL,
   student_pin_hash TEXT NULL,
   sessions_revoked_before TIMESTAMPTZ NULL,
+  deleted_at TIMESTAMPTZ NULL,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT app_accounts_id_valid CHECK (length(btrim(id)) BETWEEN 1 AND 256),

@@ -16,9 +16,8 @@ CREATE TABLE IF NOT EXISTS finance_transactions (
   created_at TEXT NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS finance_transactions_reference_lower_uidx
-  ON finance_transactions (LOWER(reference))
-  WHERE reference IS NOT NULL;
+-- Do not enforce global uniqueness on reference: references may repeat across
+-- payment channels or transaction categories. external_id is the stable unique key.
 
 CREATE INDEX IF NOT EXISTS finance_transactions_occurred_at_idx
   ON finance_transactions (occurred_at DESC);

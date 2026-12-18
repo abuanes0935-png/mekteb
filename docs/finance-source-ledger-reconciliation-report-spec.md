@@ -92,3 +92,13 @@ The payroll write path only creates a ledger expense when the aggregate net amou
 - Added unit tests in `src/shared/financeReconciliation.test.ts` and the `test:finance-reconciliation` package script.
 - GitHub Actions verification for commit `62c351a7e3a56224297d074aaca3f7d83d7dab8b` completed successfully: reconciliation tests, TypeScript check, and production build passed.
 - This is an initial implementation against the JSON snapshot only. It does not reconcile PostgreSQL mirror-only rows, has not been tested against live production data, and is not deployed. The branch/PR remains unmerged.
+
+## PostgreSQL snapshot extension — 2026-12-18
+
+- Added `GET /api/finance/reconciliation/database`, restricted to Finance, Admin, and Owner.
+- Added a read-only PostgreSQL snapshot reader. It opens one transaction, sets `REPEATABLE READ READ ONLY`, and reads `finance_exam_payments`, `finance_payroll_runs`, and `finance_transactions` using the same checked-out connection.
+- This endpoint does not run JSON-to-SQL synchronization before reading. It therefore exposes the SQL mirror exactly as it exists at the snapshot, including source rows whose matching ledger row is not present yet and ledger rows with no eligible source.
+- The UI now lets authorized staff switch between the JSON snapshot and PostgreSQL snapshot.
+- Tuition payments remain unavailable in the PostgreSQL view: `finance_tuition_records` contains student fee/profile information, not individual tuition payment records. The report explicitly labels this source as unsupported rather than displaying a misleading zero.
+- The PostgreSQL snapshot can reveal the database's current mirror state, but because source and ledger writes are not yet committed atomically together, a discrepancy may reflect an asynchronous mirror delay as well as a true accounting inconsistency.
+- No live database connection, production data, or deployed runtime was available for verification. CI validates code, not actual PostgreSQL schema availability or runtime data.

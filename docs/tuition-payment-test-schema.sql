@@ -9,7 +9,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS tuition_charges_test (
   id TEXT PRIMARY KEY,
   student_id TEXT NOT NULL,
-  billing_period CHAR(7) NOT NULL CHECK (billing_period ~ '^\\d{4}-(0[1-9]|1[0-2])$'),
+  billing_period CHAR(7) NOT NULL CHECK (billing_period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   currency CHAR(3) NOT NULL DEFAULT 'ETB' CHECK (currency = 'ETB'),
   amount_due NUMERIC(18,2) NOT NULL CHECK (amount_due >= 0),
   status TEXT NOT NULL DEFAULT 'open'

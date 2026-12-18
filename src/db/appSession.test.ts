@@ -71,15 +71,23 @@ test('rejects invalid token hashes and session times before SQL', async () => {
 
 test('resolves and locks a session only while account, role, and expiry remain valid', async () => {
   const { client, calls } = fakeClient((sql) => {
-    assert.match(sql, /a.deleted_at IS NULL/);
-    assert.match(sql, /a.sessions_revoked_before/);
-    assert.match(sql, /FOR SHARE OF s, a/);
+    if (sql.includes('SELECT user_id FROM app_sessions')) return { rows: [{ user_id: 'staff-1' }] };
+    if (sql.includes('SELECT id, is_active')) {
+      assert.match(sql, /FOR SHARE/);
+      return { rows: [{ id: 'staff-1', is_active: true, deleted_at: null, sessions_revoked_before: null }] };
+    }
+    assert.match(sql, /s\\.revoked_at IS NULL/);
+    assert.match(sql, /s\\.expires_at > NOW\\(\\)/);
+    assert.match(sql, /FOR SHARE OF s/);
     return { rows: [{ user_id: 'staff-1', active_role: 'ustaz', issued_at: now, expires_at: later }] };
   });
   assert.deepEqual(await findSqlAppSession(client, tokenIdHash), {
     user_id: 'staff-1', active_role: 'ustaz', issued_at: now, expires_at: later,
   });
+  assert.equal(calls.length, 3);
   assert.deepEqual(calls[0].values, [tokenIdHash]);
+  assert.deepEqual(calls[1].values, ['staff-1']);
+  assert.deepEqual(calls[2].values, [tokenIdHash, 'staff-1', null]);
 });
 
 test('returns null for a revoked, expired, inactive, or removed-role session', async () => {

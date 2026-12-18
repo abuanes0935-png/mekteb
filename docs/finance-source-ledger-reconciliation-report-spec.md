@@ -17,7 +17,7 @@ The current write paths use the following descriptive `financeTransactions.refer
 | Exam | `studyExamPayments[].id`, status approved | `EXAM:<payment.id>` | income |
 | Payroll | `payrollRuns[].id`, status paid | `PAYROLL:<run.id>` | expense |
 
-Tuition direct payment and approved proof review both create the tuition ledger entry using the payment ID. Exam approval creates an entry if no entry with that reference already exists. Payroll marking-paid creates one aggregate expense for the run (sum of line net amounts) if no entry with that reference exists and the aggregate is positive.
+Tuition direct payment and approved proof review both create the tuition ledger entry using the payment ID. Exam approval creates an entry if no entry with that reference already exists. Payroll marking-paid creates one aggregate expense for the run (sum of line net amounts) if no entry with that reference exists and the aggregate is positive. A paid run with an aggregate of zero does not have an expected ledger row under the current write path.
 
 ## Matching rules
 
@@ -26,7 +26,7 @@ Tuition direct payment and approved proof review both create the tuition ledger 
 3. Compare expected type, amount (rounded to two decimal places), and occurrence date. Date comparison should use the application's Addis Ababa business-date convention where the report filters by date; preserve original timestamps in detail.
 4. Report all matching ledger rows, not just the first. More than one exact-reference row is a duplicate.
 5. Any ledger row with a recognized source prefix but no corresponding eligible source record is an orphan. A row for a pending/rejected exam payment is not eligible and should be flagged as an unexpected source-linked ledger row, not silently ignored.
-6. Do not count payroll line items as separate expected ledger entries: the current implementation posts one aggregate expense per paid payroll run.
+6. Do not count payroll line items as separate expected ledger entries: the current implementation posts one aggregate expense per paid payroll run. If the sum of line net amounts is zero, expect no ledger row; if one exists, flag it for review rather than calling it missing or matched. If the aggregate is negative or cannot be calculated safely, classify the run as review required.
 7. Tuition source records are expected to have one income ledger entry each. Proof submissions that remain pending or rejected are not paid source records and must not be included.
 
 ## Report classifications
@@ -61,7 +61,7 @@ The future endpoint and page must allow only `finance`, `admin`, and `owner` rol
 - Tuition, exam, and payroll ledger rows are first written to the JSON snapshot; SQL synchronization is asynchronous or performed later by ledger reads. A report must not mix an unsynchronized SQL ledger with a fresher JSON source snapshot.
 - Exam and payroll source records are mirrored to SQL separately from the finance transaction write. The report should initially use the same JSON snapshot for both sides, or introduce an explicit consistent-read/snapshot mechanism before switching to SQL.
 - The descriptive `reference` column is not a relational foreign key and is not globally unique. Exact-reference duplicate detection is required; do not assume uniqueness.
-- Payroll ledger is aggregate per run, not per employee.
+- Payroll ledger is aggregate per run, not per employee. A zero-value aggregate is deliberately not posted by the current route, so the report must not classify that case as a missing ledger entry.
 - The current code does not provide a verified live database connection or test data in this review environment. No live reconciliation result can be claimed.
 
 ## Acceptance criteria
@@ -72,5 +72,11 @@ The future endpoint and page must allow only `finance`, `admin`, and `owner` rol
 4. Exact-reference duplicates and orphan rows are visible.
 5. Amount, type, and date differences are independently identified.
 6. Totals distinguish expected source amounts, matched ledger amounts, and unresolved differences; do not combine them into a single cash balance.
-7. Opening, filtering, or exporting the report does not mutate financial data.
-8. Automated tests pass before the report is enabled in a deployed environment.
+7. A paid payroll run with a zero aggregate is not reported as missing a ledger entry; any unexpected linked row is flagged for review.
+8. Opening, filtering, or exporting the report does not mutate financial data.
+9. Automated tests pass before the report is enabled in a deployed environment.
+
+
+## Follow-up review — zero-value payroll handling
+
+The payroll write path only creates a ledger expense when the aggregate net amount is greater than zero. Therefore, zero-value paid runs are excluded from the expected-ledger population. This is a rule of the current implementation, not a general accounting principle. The report must display the excluded count transparently and flag any linked ledger row for manual review. Negative or invalid aggregate values must be classified as review required; the report must not silently normalize them.

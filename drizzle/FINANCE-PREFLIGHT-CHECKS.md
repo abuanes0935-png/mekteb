@@ -28,9 +28,9 @@ ORDER BY table_name;
 
 Confirm the database name with the hosting operator. Stop if it is not the intended production or staging target.
 
-## 2. Check reference duplicates before creating the unique index
+## 2. Review reference duplicates for reconciliation
 
-Migration `0001_finance_transactions.sql` creates a case-insensitive unique index for every non-null `reference`. Existing duplicate references will make index creation fail. Inspect them first:
+The review branch no longer enforces global uniqueness on `reference`; `external_id` remains the unique stable transaction key. References may repeat across channels or transaction categories. Inspect collisions to identify data-quality issues and design a scoped constraint only after the source/provider fields are defined:
 
 ```sql
 SELECT lower(reference) AS normalized_reference,
@@ -42,7 +42,7 @@ HAVING count(*) > 1
 ORDER BY duplicate_count DESC, normalized_reference;
 ```
 
-If this query returns any rows, stop. Review each collision against source receipts and ledger records. Do not delete, merge, or rewrite transactions automatically. Decide whether the reference is genuinely required to be globally unique or whether the data model needs a scoped uniqueness rule (for example, provider plus reference or transaction type plus reference) before applying the index.
+If this query returns rows, review them against source receipts and ledger records. Do not delete, merge, or rewrite transactions automatically. Do not add a global unique constraint. If business rules require uniqueness, define the scope (such as provider/account plus reference) first and test it against reconciled historical data.
 
 ## 3. Check required transaction fields and amount validity
 
@@ -90,10 +90,10 @@ Compare by currency and accounting period. The current production ledger is ETB-
 
 ## Stop conditions
 
-Do not apply either migration if:
+Do not apply migrations if:
 - the target database identity is uncertain;
 - a restorable backup has not been verified;
-- reference collisions are unexplained;
+- ledger/reference collisions that affect reconciliation are unexplained;
 - existing table structures differ unexpectedly from the reviewed schema;
 - ledger totals cannot be reconciled;
 - a maintenance and rollback plan has not been approved.

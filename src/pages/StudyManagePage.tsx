@@ -91,7 +91,7 @@ export function StudyManagePage() {
       title: resolved.title,
       phonetic: resolved.phonetic,
       translation: resolved.translation,
-      explanation: resolved.explanation,
+      explanation: resolved.explanation ?? '',
     });
     setNoteInput('');
   }

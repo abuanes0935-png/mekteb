@@ -16,13 +16,13 @@ export interface ResolvedSession {
 
 export interface SessionAuthDependencies<Db> {
   getDb: () => Db;
-  resolveSession: (db: Db, token: string) => ResolvedSession | null;
+  resolveSession: (db: Db, token: string) => ResolvedSession | null | Promise<ResolvedSession | null>;
 }
 
 export function createSessionAuthMiddleware<Db>(
   dependencies: SessionAuthDependencies<Db>
 ) {
-  return (req: SessionAuthedRequest, res: Response, next: NextFunction): void => {
+  return async (req: SessionAuthedRequest, res: Response, next: NextFunction): Promise<void> => {
     const auth = req.headers.authorization;
     const token = auth?.startsWith('Bearer ') ? auth.slice(7).trim() : '';
     if (!token) {
@@ -30,7 +30,13 @@ export function createSessionAuthMiddleware<Db>(
       return;
     }
 
-    const resolved = dependencies.resolveSession(dependencies.getDb(), token);
+    let resolved: ResolvedSession | null;
+    try {
+      resolved = await dependencies.resolveSession(dependencies.getDb(), token);
+    } catch {
+      res.status(503).json({ error: 'AUTH_UNAVAILABLE' });
+      return;
+    }
     if (!resolved) {
       res.status(401).json({ error: 'Session expired' });
       return;

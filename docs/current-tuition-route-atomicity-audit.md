@@ -184,3 +184,10 @@ The smoke script now also attempts deliberately mismatched student relationships
 Each operation must fail with a foreign-key violation. The script wraps all fixtures in a transaction and rolls back at the end. This job is isolated from any production database and uses a test-only password.
 
 The workflow change has been committed, but its run result is not yet visible at the time of this note. Do not treat the PostgreSQL migration smoke test as passed until the CI job reports success.
+
+
+### First disposable PostgreSQL run: fixture correction
+
+The first real PostgreSQL 16 smoke run confirmed the migration applies successfully and all earlier constraints passed, but the proof/student mismatch fixture failed for the wrong reason: it reused a payment already linked to an approved proof, so the single-proof-per-payment unique constraint fired before the composite student-ownership foreign key could be exercised.
+
+The fixture now uses a second payment belonging to the other student and deliberately pairs it with the first student's proof record. This isolates the intended composite foreign-key violation. The fixture correction is committed; the next PostgreSQL CI run must pass before this smoke test is considered green.

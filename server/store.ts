@@ -1742,6 +1742,42 @@ function ensureStudyCollections(db: DatabaseState): void {
 
 export function loadDb(): DatabaseState {
   if (stateCache) return stateCache;
+
+  // An explicitly configured DATA_DIR is an operator promise that durable storage
+  // is mounted there. Never silently fall back to ephemeral /tmp storage.
+  if (CONFIGURED_DATA_DIR) {
+    try {
+      const dirStat = fs.statSync(DATA_DIR);
+      if (!dirStat.isDirectory()) {
+        throw new Error('Configured DATA_DIR is not a directory.');
+      }
+    } catch (err) {
+      throw new Error(
+        `Configured DATA_DIR is unavailable at ${DATA_DIR}; refusing to start with temporary storage.`,
+        { cause: err }
+      );
+    }
+
+    if (fs.existsSync(DB_FILE)) {
+      try {
+        stateCache = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')) as DatabaseState;
+        ensureStudyCollections(stateCache);
+        activeDbFile = DB_FILE;
+        return stateCache;
+      } catch (err) {
+        throw new Error(
+          `Could not read the database in configured DATA_DIR at ${DB_FILE}; refusing to load a temporary or empty database.`,
+          { cause: err }
+        );
+      }
+    }
+
+    stateCache = createSeedState();
+    activeDbFile = DB_FILE;
+    saveDb(stateCache);
+    return stateCache;
+  }
+
   for (const candidate of [activeDbFile, DB_FILE, FALLBACK_DB_FILE]) {
     try {
       if (fs.existsSync(candidate)) {
@@ -1765,6 +1801,24 @@ export function saveDb(next?: DatabaseState): void {
   if (!target) return;
   stateCache = target;
   const serialized = JSON.stringify(target, null, 2);
+
+  if (CONFIGURED_DATA_DIR) {
+    try {
+      const dirStat = fs.statSync(DATA_DIR);
+      if (!dirStat.isDirectory()) {
+        throw new Error('Configured DATA_DIR is not a directory.');
+      }
+      fs.writeFileSync(DB_FILE, serialized, 'utf-8');
+      activeDbFile = DB_FILE;
+      return;
+    } catch (err) {
+      console.error(`Unable to persist database in configured DATA_DIR at ${DB_FILE}:`, err);
+      throw new Error('Database persistence failed. The configured durable storage is unavailable.', {
+        cause: err,
+      });
+    }
+  }
+
   for (const [dir, file] of [
     [path.dirname(activeDbFile), activeDbFile],
     [FALLBACK_DATA_DIR, FALLBACK_DB_FILE],

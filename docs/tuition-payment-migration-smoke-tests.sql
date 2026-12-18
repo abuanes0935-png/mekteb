@@ -31,16 +31,16 @@ VALUES
   ('smoke-allocation-001', 'smoke-payment-001', 'smoke-charge-001', 'smoke-student-001', 500.00, 'smoke-test');
 
 INSERT INTO tuition_payment_proofs
-  (id, student_id, amount, payment_method, paid_at, private_file_key)
+  (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key)
 VALUES
-  ('smoke-proof-pending', 'smoke-student-001', 500.00, 'bank', now(),
+  ('smoke-proof-pending', 'smoke-student-001', '2026-12', 500.00, 'bank', now(),
    'smoke/private/proof-001');
 
 INSERT INTO tuition_payment_proofs
-  (id, student_id, amount, payment_method, paid_at, private_file_key,
+  (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key,
    status, reviewed_by, reviewed_at, payment_id)
 VALUES
-  ('smoke-proof-approved', 'smoke-student-001', 500.00, 'bank', now(),
+  ('smoke-proof-approved', 'smoke-student-001', '2026-12', 500.00, 'bank', now(),
    'smoke/private/proof-002', 'approved', 'smoke-finance-user', now(),
    'smoke-payment-001');
 
@@ -100,9 +100,9 @@ BEGIN
 
   BEGIN
     INSERT INTO tuition_payment_proofs
-      (id, student_id, amount, payment_method, paid_at, private_file_key,
+      (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key,
        status, reviewed_by, reviewed_at, payment_id)
-    VALUES ('smoke-cross-student-proof', 'smoke-student-001', 10, 'bank', now(),
+    VALUES ('smoke-cross-student-proof', 'smoke-student-001', '2026-12', 10, 'bank', now(),
        'smoke/private/cross-student', 'approved', 'smoke-finance-user', now(),
        'smoke-payment-002');
     RAISE EXCEPTION 'FAIL: cross-student proof/payment link was accepted';
@@ -120,8 +120,17 @@ BEGIN
 
   BEGIN
     INSERT INTO tuition_payment_proofs
-      (id, student_id, amount, payment_method, paid_at, private_file_key, status)
-    VALUES ('smoke-invalid-proof', 'smoke-student-001', 10, 'bank', now(),
+      (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key)
+    VALUES ('smoke-duplicate-pending-proof', 'smoke-student-001', '2026-12', 10, 'bank', now(),
+      'smoke/private/duplicate-pending');
+    RAISE EXCEPTION 'FAIL: duplicate pending proof for a student/month was accepted';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+
+  BEGIN
+    INSERT INTO tuition_payment_proofs
+      (id, student_id, billing_period, amount, payment_method, paid_at, private_file_key, status)
+    VALUES ('smoke-invalid-proof', 'smoke-student-001', '2026-12', 10, 'bank', now(),
        'smoke/private/invalid', 'approved');
     RAISE EXCEPTION 'FAIL: approved proof without reviewer/payment was accepted';
   EXCEPTION WHEN check_violation THEN NULL;

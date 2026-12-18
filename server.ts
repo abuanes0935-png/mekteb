@@ -3996,6 +3996,7 @@ async function startServer() {
     const role = req.activeRole!;
     const user = req.authUser!;
     const db = loadDb();
+    const financeAdjustmentsToSync: PayrollAdjustment[] = [];
     const st = db.students.find((s) => s.id === req.params.id);
     if (!st) {
       res.status(404).json({ error: 'Student not found' });
@@ -4112,9 +4113,7 @@ async function startServer() {
               created_at: new Date().toISOString(),
             };
             db.payrollAdjustments.unshift(adj);
-            void upsertSqlAdjustment(adj).catch((err) =>
-              console.error('[cloudsql:finance:referral-adj]', err)
-            );
+            financeAdjustmentsToSync.push(adj);
             pushNotification(db, {
               user_id: st.referrer_id,
               title_en: `Referral bonus (${amount} ETB) added for ${st.full_name}`,
@@ -4147,9 +4146,7 @@ async function startServer() {
             created_at: new Date().toISOString(),
           };
           db.payrollAdjustments.unshift(penaltyAdj);
-          void upsertSqlAdjustment(penaltyAdj).catch((err) =>
-            console.error('[cloudsql:finance:penalty-adj]', err)
-          );
+          financeAdjustmentsToSync.push(penaltyAdj);
           pushNotification(db, {
             user_id: group.supervisor_id,
             title_en: `Supervisor penalty (${penaltyAmount} ETB) recorded for ${st.full_name}`,
@@ -4247,6 +4244,11 @@ async function startServer() {
       revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
     }
     saveDb();
+    for (const adjustment of financeAdjustmentsToSync) {
+      void upsertSqlAdjustment(adjustment).catch((err) =>
+        console.error('[cloudsql:finance:student-status-adjustment]', err)
+      );
+    }
     void upsertSqlTuitionRecord(st, db.courses, user.id).catch((err) =>
       console.error('[cloudsql:finance:student-patch]', err)
     );

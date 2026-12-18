@@ -146,12 +146,15 @@ A further source inspection compared the current Express proof-review handler wi
 Do **not** wire a partial SQL approval service into the current JSON route or pass a legacy JSON proof ID and assume a corresponding SQL proof row exists. Do not dual-write JSON and SQL and call that atomic.
 
 A separate transaction-scoped service now exists at `src/db/tuitionProofReviewService.ts`. It:
-- requires an existing normalized SQL proof row and an active SQL Finance/Admin/Owner reviewer;
+- requires an existing normalized SQL proof row and an active SQL Finance/Admin/Owner reviewer, verified from the SQL account-role tables;
+- serializes and checks normalized provider references against SQL payments, proofs, and ledger rows;
 - locks the proof and the single monthly charge row on the caller's transaction;
 - preserves the current one-payment-per-student/month policy by requiring one full open monthly charge per proof;
 - rejects charges with any adjustment rows until adjustment accounting semantics are defined;
 - creates the payment, allocation, receipt sequence, finance ledger row, proof transition, immutable audit events, and idempotency response using the same PoolClient;
 - leaves commit/rollback to the caller.
+
+The service uses a transaction-scoped advisory lock for duplicate-reference checks. Every future SQL proof-submission and direct-payment path must acquire the same lock before checking/inserting a provider reference; the existing JSON routes do not participate in that lock and remain a separate authority until cutover.
 
 The service has automated fake-client unit tests, but it is **not wired to an HTTP route**, does not import or reconcile legacy JSON proofs/payments, does not update the legacy JSON student prepaid balance fields, and does not validate student status against a canonical SQL student table. It is a normalized-SQL service foundation, not a production cutover. The current JSON route remains authoritative.
 

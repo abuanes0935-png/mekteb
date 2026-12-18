@@ -24,6 +24,27 @@ The server-side `DatabaseState` in `server/store.ts` contains operational record
 
 The store writes JSON to a configured data directory and uses an atomic temporary-file rename. The host's persistence guarantee cannot be inferred from repository code alone. If the configured path is ephemeral, data can be lost when the hosting instance is replaced.
 
+### Concurrent writes and JSON-store safety
+
+Static inspection of `server/store.ts` confirms that:
+
+- A database snapshot is cached in process memory. Route handlers commonly mutate that shared object and then call synchronous `saveDb()`.
+- Each JSON write uses a unique temporary file in the same directory and renames it over `db.json`. This prevents readers from seeing a half-written JSON file when the filesystem provides atomic same-filesystem rename.
+- This file-level atomicity is not a transaction or a concurrency lock. There is no cross-process lock, compare-and-swap version check, or database transaction around read-modify-write operations.
+- If two server instances each hold different in-memory snapshots, their writes can replace one another; the later rename can erase changes committed by the other instance. A process restart also loses any writes that were only in memory and not successfully persisted.
+- The fallback `/tmp/alfewz-data/db.json` path is not durable storage and must not be treated as a backup.
+
+Risk classification: acceptable only as a single-writer, single-instance transitional store with verified durable storage and external backups; not safe as a multi-instance authoritative store for concurrent finance, attendance, student, or exam activity.
+
+Required direction:
+1. Keep the service at one writer instance until the application data store is moved to a transactional shared database, or enforce a genuine cross-instance serialization mechanism supported by the host and filesystem.
+2. Move concurrent business records to transactional database tables with unique constraints for stable IDs and idempotency/reference keys.
+3. Do not attempt to fix this solely with an in-process mutex; it cannot coordinate multiple server instances.
+4. Add concurrency tests that run overlapping updates from separate workers and verify no record or finance ledger entry is lost or duplicated.
+5. Verify the actual production instance count, storage mount, and backup policy before increasing traffic or enabling horizontal scaling.
+
+No production runtime, data, or hosting configuration was changed as part of this review.
+
 ### Firestore
 
 The repository configures a Firestore database and contains client-side operations/rules for these collections:

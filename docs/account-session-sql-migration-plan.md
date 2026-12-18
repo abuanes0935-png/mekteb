@@ -110,3 +110,12 @@ These are persistence/service foundations only. No current JSON-backed account/s
 ## Exit criteria
 
 This design can move to implementation only when the full account mutation inventory is complete, the preflight report is available from a safe snapshot, schema ownership and rollback are agreed, and CI covers account/session concurrency and migration reconciliation.
+
+
+## Draft SQL foundation now present on the review branch
+
+- `drizzle/0008_account_sessions.sql` creates `app_accounts`, `app_account_roles`, and `app_sessions`. It uses normalized-email uniqueness, canonical role checks, role membership as a separate table, a deferred rule requiring at least one role per account, and session-to-assigned-role foreign keys.
+- Password and student PIN columns accept only the application's scrypt storage format. Legacy plaintext seed passwords must be re-hashed in the migration/backfill process before insertion; never copy them into the SQL password column.
+- `src/db/accountSession.ts` provides transaction-scoped primitives for account creation, role/active-state changes, password rotation, session issue/resolution, and session revocation. It stores only SHA-256 hashes of bearer tokens.
+- Session issue locks the active account row and requires the selected role to be assigned. Account access updates lock the account row; removed roles cascade-delete sessions for those roles. Deactivation and password rotation revoke all sessions and advance the account-wide cutoff.
+- These are lower-level SQL primitives, not a complete authentication service. Existing HTTP routes still use the JSON store. The migration is draft and CI-only against disposable PostgreSQL; it has not been applied to any live database.

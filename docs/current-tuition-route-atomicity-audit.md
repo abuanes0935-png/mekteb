@@ -113,3 +113,10 @@ The interim protected image route was hardened further:
 These are unit-level policy/decoder tests plus static route inspection. They are **not** end-to-end HTTP tests proving Firebase/session authentication, role switching, or route behavior against a real data store. Those route-level tests remain required. The current JSON snapshot still stores the image bytes; private object storage and its authenticated retrieval remain the final target. No production environment or live database has been touched.
 
 The same bounded decoder is now also used during student proof submission, so an oversized or malformed data URL is rejected before decoding allocates a large buffer. The API's existing JSON body parser limit remains an outer request-size guard; it is not a substitute for this image-specific limit.
+
+
+## Proof-image handler-level access tests (2026-12-18)
+
+The image response logic has been extracted into a small handler with an injected proof lookup. The Express route still mounts the application's existing `requireAuth` middleware before calling it. Automated tests now exercise the handler's response behavior for Finance/Admin/Owner, non-finance roles, unknown IDs, non-pending statuses, malformed stored images, and security response headers.
+
+**Test boundary:** these are handler-level tests with a fake proof lookup and response object. They do not start an HTTP server, execute the real session-token middleware, or test persistent storage. Anonymous/invalid-token behavior therefore remains dependent on the existing `requireAuth` middleware and still needs an HTTP integration test. No live data or deployment was touched.

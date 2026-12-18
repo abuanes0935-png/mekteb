@@ -43,6 +43,9 @@ test('rejects invalid identity or hash before SQL', async () => {
     staffUserId: ' ', issuedBy: 'admin', tokenHash: hash,
   }), /Staff user ID/);
   await assert.rejects(issueStaffAttendanceQrCredential(client, {
+    staffUserId: ' staff ', issuedBy: 'admin', tokenHash: hash,
+  }), /Staff user ID/);
+  await assert.rejects(issueStaffAttendanceQrCredential(client, {
     staffUserId: 'staff', issuedBy: 'admin', tokenHash: 'bad',
   }), /SHA-256/);
   await assert.rejects(findStaffAttendanceQrCredential(client, 'bad'), /SHA-256/);

@@ -130,7 +130,8 @@ export async function reviewTuitionPaymentProof(
     throw new Error('INVALID_TUITION_BILLING_PERIOD');
   }
 
-  const normalizedReference = proof.provider_reference?.trim().toLowerCase() || null;
+  const providerReference = proof.provider_reference?.trim() || null;
+  const normalizedReference = providerReference?.toLowerCase() || null;
   if (input.decision === 'approved' && normalizedReference) {
     await client.query(
       'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
@@ -226,7 +227,7 @@ export async function reviewTuitionPaymentProof(
       'VALUES ($1,$2,$3,\'ETB\',$4,$5,$6,$7,$8,\'posted\',$9,$10)',
     [
       paymentId, proof.student_id, amount, paymentMethod, proof.provider,
-      proof.provider_reference, receiptNumber, paidAt, operationKey, reviewerId,
+      providerReference, receiptNumber, paidAt, operationKey, reviewerId,
     ]
   );
 
@@ -248,7 +249,7 @@ export async function reviewTuitionPaymentProof(
     amount_etb: Number(amount),
     description: 'Tuition payment ' + receiptNumber,
     payment_method: paymentMethod,
-    reference: proof.provider_reference ?? receiptNumber,
+    reference: providerReference ?? receiptNumber,
     occurred_at: paidAt,
     created_by: reviewerId,
     created_at: new Date().toISOString(),

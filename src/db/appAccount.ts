@@ -1,0 +1,166 @@
+import type { PoolClient } from 'pg';
+import { ROLES, isValidRole } from '../shared/roles.ts';
+import type { Role } from '../shared/types.ts';
+
+const ROLE_SET = new Set<string>(ROLES);
+
+function requireId(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 256) {
+    throw new Error(`${field} must be a non-empty string of at most 256 characters.`);
+  }
+  return value;
+}
+
+function validateRoles(value: unknown): Role[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error('At least one account role is required.');
+  }
+  if (!value.every((role) => typeof role === 'string' && ROLE_SET.has(role))) {
+    throw new Error('Account roles contain an unsupported role.');
+  }
+  if (new Set(value).size !== value.length) {
+    throw new Error('Account roles must not contain duplicates.');
+  }
+  return [...value] as Role[];
+}
+
+export interface SqlAppAccountEligibility {
+  id: string;
+  is_active: boolean;
+  roles: Role[];
+}
+
+/**
+ * Lock the account row and read its canonical role rows.
+ * Caller owns the transaction; do not use outside a transaction when making
+ * a decision that must serialize with account activation or role changes.
+ */
+export async function lockSqlAppAccount(
+  client: PoolClient,
+  userIdInput: string
+): Promise<SqlAppAccountEligibility | null> {
+  const userId = requireId(userIdInput, 'User ID');
+  const result = await client.query<{ id: string; is_active: boolean; role: string | null }>(
+    `SELECT a.id, a.is_active, r.role
+       FROM app_accounts a
+       LEFT JOIN app_account_roles r ON r.user_id = a.id
+      WHERE a.id = $1
+      ORDER BY r.role
+      FOR UPDATE OF a`,
+    [userId]
+  );
+  if (result.rows.length === 0) return null;
+
+  const first = result.rows[0];
+  if (first.id !== userId || typeof first.is_active !== 'boolean') {
+    throw new Error('SQL account row is malformed.');
+  }
+  const roles: Role[] = [];
+  for (const row of result.rows) {
+    if (row.id !== userId || row.is_active !== first.is_active) {
+      throw new Error('SQL account eligibility rows are inconsistent.');
+    }
+    if (row.role === null) continue;
+    if (!isValidRole(row.role)) throw new Error('SQL account contains an unsupported role.');
+    roles.push(row.role);
+  }
+  if (new Set(roles).size !== roles.length) {
+    throw new Error('SQL account contains duplicate roles.');
+  }
+  return { id: userId, is_active: first.is_active, roles };
+}
+
+/** Lock and return only active accounts with at least one non-student role. */
+export async function lockEligibleSqlStaffAccount(
+  client: PoolClient,
+  userId: string
+): Promise<SqlAppAccountEligibility | null> {
+  const account = await lockSqlAppAccount(client, userId);
+  if (!account || !account.is_active || !account.roles.some((role) => role !== 'student')) {
+    return null;
+  }
+  return account;
+}
+
+/**
+ * Replace roles under the caller's transaction. Sessions for removed roles are
+ * revoked; a staff QR credential is revoked if the account becomes student-only.
+ */
+export async function replaceSqlAppAccountRoles(
+  client: PoolClient,
+  userIdInput: string,
+  rolesInput: unknown
+): Promise<boolean> {
+  const userId = requireId(userIdInput, 'User ID');
+  const roles = validateRoles(rolesInput);
+  const account = await lockSqlAppAccount(client, userId);
+  if (!account) return false;
+
+  await client.query('DELETE FROM app_account_roles WHERE user_id = $1', [userId]);
+  for (const role of roles) {
+    await client.query(
+      'INSERT INTO app_account_roles (user_id, role) VALUES ($1, $2)',
+      [userId, role]
+    );
+  }
+  await client.query(
+    `UPDATE app_sessions
+        SET revoked_at = COALESCE(revoked_at, NOW())
+      WHERE user_id = $1
+        AND revoked_at IS NULL
+        AND NOT (active_role = ANY($2::text[]))`,
+    [userId, roles]
+  );
+  if (!roles.some((role) => role !== 'student')) {
+    await client.query(
+      `UPDATE staff_attendance_qr_credentials
+          SET revoked_at = COALESCE(revoked_at, NOW())
+        WHERE staff_user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+  }
+  await client.query(
+    'UPDATE app_accounts SET updated_at = NOW() WHERE id = $1',
+    [userId]
+  );
+  return true;
+}
+
+/**
+ * Activate/deactivate an account under the caller's transaction. Deactivation
+ * revokes every SQL session and any active staff QR credential atomically.
+ */
+export async function setSqlAppAccountActive(
+  client: PoolClient,
+  userIdInput: string,
+  isActive: boolean
+): Promise<boolean> {
+  const userId = requireId(userIdInput, 'User ID');
+  if (typeof isActive !== 'boolean') throw new Error('Account active status must be boolean.');
+  const account = await lockSqlAppAccount(client, userId);
+  if (!account) return false;
+
+  await client.query(
+    `UPDATE app_accounts
+        SET is_active = $2,
+            sessions_revoked_before = CASE WHEN $2 THEN sessions_revoked_before ELSE NOW() END,
+            updated_at = NOW()
+      WHERE id = $1`,
+    [userId, isActive]
+  );
+  if (!isActive) {
+    await client.query(
+      `UPDATE app_sessions
+          SET revoked_at = COALESCE(revoked_at, NOW())
+        WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+    await client.query(
+      `UPDATE staff_attendance_qr_credentials
+          SET revoked_at = COALESCE(revoked_at, NOW())
+        WHERE staff_user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+  }
+  return true;
+}

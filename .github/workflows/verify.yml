@@ -109,6 +109,8 @@ jobs:
         run: npm run test:staff-attendance-qr-roster
       - name: Staff attendance account migration preflight tests
         run: npm run test:staff-attendance-account-preflight
+      - name: SQL account and session repository tests
+        run: npm run test:account-session-db
       - name: SQL app account eligibility tests
         run: npm run test:app-account-db
       - name: SQL app session tests

@@ -93,6 +93,27 @@ INSERT INTO app_sessions (
   NOW() + INTERVAL '1 hour'
 );
 
+DO $
+DECLARE
+  locked_session_user_id TEXT;
+BEGIN
+  SELECT s.user_id INTO locked_session_user_id
+    FROM app_sessions s
+    JOIN app_accounts a ON a.id = s.user_id
+    JOIN app_account_roles r ON r.user_id = a.id AND r.role = s.active_role
+   WHERE s.token_id_hash = decode(repeat('ab', 32), 'hex')
+     AND s.revoked_at IS NULL
+     AND s.expires_at > NOW()
+     AND a.is_active = TRUE
+     AND a.deleted_at IS NULL
+     AND (a.sessions_revoked_before IS NULL OR s.issued_at >= a.sessions_revoked_before)
+   FOR SHARE OF s, a;
+
+  IF locked_session_user_id IS DISTINCT FROM 'qr-account-smoke-1' THEN
+    RAISE EXCEPTION 'valid SQL session did not resolve under shared locks';
+  END IF;
+END $;
+
 UPDATE app_sessions
    SET revoked_at = COALESCE(revoked_at, NOW())
  WHERE user_id = 'qr-account-smoke-1'
@@ -111,6 +132,21 @@ END $$;
 
 INSERT INTO staff_attendance_qr_credentials (staff_user_id, token_hash, issued_by)
 VALUES ('qr-account-smoke-1', repeat('a', 64), 'qr-account-smoke-1');
+
+DO $
+DECLARE
+  locked_staff_user_id TEXT;
+BEGIN
+  SELECT staff_user_id INTO locked_staff_user_id
+    FROM staff_attendance_qr_credentials
+   WHERE token_hash = repeat('a', 64) AND revoked_at IS NULL
+   LIMIT 1
+   FOR SHARE;
+
+  IF locked_staff_user_id IS DISTINCT FROM 'qr-account-smoke-1' THEN
+    RAISE EXCEPTION 'active QR credential did not resolve under shared lock';
+  END IF;
+END $;
 
 UPDATE staff_attendance_qr_credentials
    SET revoked_at = COALESCE(revoked_at, NOW())

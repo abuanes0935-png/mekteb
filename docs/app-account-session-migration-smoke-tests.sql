@@ -8,7 +8,7 @@ INSERT INTO app_accounts (
 ) VALUES (
   'qr-account-smoke-1',
   'qr-account-smoke-1@example.test',
-  'test-hash-only',
+  'scrypt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   'QR Smoke Account',
   '',
   TRUE,
@@ -45,6 +45,21 @@ BEGIN
   END;
 
   BEGIN
+    INSERT INTO app_accounts (
+      id, email_normalized, password_hash, full_name, created_at
+    ) VALUES (
+      'qr-account-smoke-invalid-hash',
+      'invalid-hash@example.test',
+      'not-a-hash',
+      'Invalid Hash',
+      NOW()
+    );
+    RAISE EXCEPTION 'non-scrypt password unexpectedly accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
     INSERT INTO app_account_roles (user_id, role)
     VALUES ('qr-account-smoke-1', 'superuser');
     RAISE EXCEPTION 'unknown account role unexpectedly accepted';
@@ -58,7 +73,7 @@ BEGIN
     ) VALUES (
       'qr-account-smoke-2',
       'qr-account-smoke-1@example.test',
-      'test-hash-only',
+      'scrypt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
       'Duplicate Email',
       NOW()
     );

@@ -6246,7 +6246,7 @@ async function startServer() {
       }
     }
     saveDb();
-    res.json({ results: db.examResults.filter((r) => r.exam_id === exam.id) });
+    res.json({ results: db.examResults.filter((r) => r.exam_id === exam.id && validatedEntries.some((entry) => entry.student_id === r.student_id)) });
   });
 
   app.post('/api/exams/:id/import-results', requireAuth, (req: AuthedRequest, res) => {
@@ -6313,7 +6313,7 @@ async function startServer() {
       imported += 1;
     }
     saveDb();
-    res.json({ imported, unmatched, results: db.examResults.filter((r) => r.exam_id === exam.id) });
+    res.json({ imported, unmatched, results: db.examResults.filter((r) => r.exam_id === exam.id && db.students.some((st) => st.id === r.student_id && st.status === 'approved' && ((Boolean(st.group_id) && exam.assigned_group_ids.includes(st.group_id!)) || (Boolean(st.course_id) && exam.assigned_course_ids.includes(st.course_id!))))) });
   });
 
   app.get('/api/my-exams', requireAuth, (req: AuthedRequest, res) => {

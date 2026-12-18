@@ -38,6 +38,7 @@ test('locks proof row on the caller transaction connection', async () => {
   const { client, calls } = fakeClient([proof]);
   assert.deepEqual(await lockTuitionPaymentProof(client, ' proof-1 '), proof);
   assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /billing_period/);
   assert.deepEqual(calls[0].values, ['proof-1']);
   assert.match(calls[0].sql, /WHERE id = \$1\s+FOR UPDATE/);
 });

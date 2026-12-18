@@ -87,8 +87,8 @@ export function StudyCertificatePage() {
           </p>
           <p className="mx-auto max-w-xl text-sm leading-relaxed text-foreground">
             {lang === 'am'
-              ? `የሰፊነቱ አነ-ነጃ (ስፊነቱ ነጃህ) የሻፊዒይ ፊቅህ መጽሐፍ 10 ምዕራፎችን እና የSRS የክለሳ ፈተናን በከፍተኛ ብቃት በማጠናቀቅ ${attempt.score_pct}% (${attempt.correct_count}/${attempt.total_questions}) ውጤት ስላስመዘገቡ ይህ ሰርተፍኬት ተሰጥቷቸዋል።`
-              : `has successfully mastered the 10-chapter Safinat al-Naja curriculum and passed the comprehensive SRS assessment with a verified score of ${attempt.score_pct}% (${attempt.correct_count}/${attempt.total_questions}).`}
+              ? `የሰፊነቱ ነጃህ የፊቅህ ትምህርት ሙሉ ፈተናን በማጠናቀቅ ${attempt.score_pct}% (${attempt.correct_count}/${attempt.total_questions}) ውጤት ስላስመዘገቡ ይህ ሰርተፍኬት ተሰጥቷቸዋል።`
+              : `has successfully completed the full Safinat al-Naja assessment with a verified score of ${attempt.score_pct}% (${attempt.correct_count}/${attempt.total_questions}).`}
           </p>
         </div>
 

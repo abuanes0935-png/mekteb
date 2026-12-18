@@ -14,13 +14,13 @@
 
 ## Current integration blocker
 
-The application's authoritative account/session and attendance state is still loaded from and saved to the JSON file through `server/store.ts` (`loadDb` / `saveDb`). The draft QR tables are in PostgreSQL, but there is no verified transaction-scoped adapter joining those tables to the authoritative account records.
+The repository already has a PostgreSQL pool in `src/db/index.ts` and a transaction wrapper in `src/db/transaction.ts`. However, the application's authoritative account/session and current attendance state are still loaded from and saved to the JSON file through `server/store.ts` (`loadDb` / `saveDb`). The draft QR tables are in PostgreSQL, but there is no verified transaction-scoped adapter joining those tables to the authoritative account records, and no live SQL connection/configuration has been verified in this review.
 
 Do not implement QR scan check-in/out as a JSON read-modify-write operation. Concurrent scans, duplicate submissions, or two server instances could race and create inconsistent attendance. Do not treat an un-applied migration as available storage.
 
 ## Required implementation sequence
 
-1. Establish a production-capable PostgreSQL connection module and transaction wrapper, with explicit configuration validation and safe pool lifecycle.
+1. Verify the existing PostgreSQL pool configuration (`SQL_HOST`, `SQL_DB_NAME`, `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD`) in a controlled staging environment; add explicit startup validation and pool lifecycle handling if needed. Reuse `withSqlTransaction` from `src/db/transaction.ts` rather than creating a second pool.
 2. Define and rehearse the account identity bridge. The current account store has text IDs and no SQL account foreign key; verify that each staff ID maps uniquely before issuing credentials.
 3. Apply the additive QR migration only after staging backup/restore rehearsal, account-ID reconciliation, and operational approval.
 4. Implement owner/admin-only issue, reissue (rotate and invalidate prior credential), and revoke operations. Return raw QR token only at issuance; never log or persist it.

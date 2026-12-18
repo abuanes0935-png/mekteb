@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import {
   findStaffAttendanceQrCredential,
   issueStaffAttendanceQrCredential,
+  lockStaffAttendanceQrCredential,
   revokeStaffAttendanceQrCredential,
 } from './staffAttendanceQrCredential.ts';
 
@@ -68,7 +69,7 @@ test('finds active credentials without exposing the token hash', async () => {
   });
   assert.deepEqual(calls[0].values, [hash]);
   assert.match(calls[0].sql, /revoked_at IS NULL/);
-  assert.match(calls[0].sql, /FOR SHARE/);
+  assert.doesNotMatch(calls[0].sql, /FOR SHARE/);
   assert.doesNotMatch(calls[0].sql, /SELECT .*token_hash/i);
 });
 
@@ -82,4 +83,16 @@ test('rejects an unexpected database return after issuance', async () => {
   await assert.rejects(issueStaffAttendanceQrCredential(client, {
     staffUserId: 'staff-1', issuedBy: 'admin-1', tokenHash: hash,
   }), /could not be verified/);
+});
+
+test('revalidates and share-locks an active credential after account locking', async () => {
+  const { client, calls } = fakeClient(() => ({
+    rows: [{ staff_user_id: 'staff-1', issued_by: 'admin-1' }],
+    rowCount: 1,
+  }));
+  assert.deepEqual(await lockStaffAttendanceQrCredential(client, hash), {
+    staff_user_id: 'staff-1', issued_by: 'admin-1',
+  });
+  assert.match(calls[0].sql, /FOR SHARE/);
+  assert.deepEqual(calls[0].values, [hash]);
 });

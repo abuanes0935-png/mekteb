@@ -13,6 +13,10 @@ test('normalized tuition migration enforces composite student ownership like Dri
   assert.equal((migration.match(/FOREIGN KEY \(payment_id, student_id\) REFERENCES tuition_payments\(id, student_id\)/g) ?? []).length, 2);
   assert.equal((migration.match(/FOREIGN KEY \(charge_id, student_id\) REFERENCES tuition_charges\(id, student_id\)/g) ?? []).length, 2);
 
+  assert.match(migration, /billing_period CHAR\(7\) NOT NULL CHECK \(billing_period ~ '\^\[0-9\]/);
+  assert.match(migration, /tuition_payment_proofs_one_pending_per_student_period/);
+  assert.match(schema, /tuition_payment_proofs_one_pending_per_student_period/);
+  assert.match(schema, /billingPeriod: char\('billing_period'/);
   assert.match(schema, /tuition_allocations_payment_student_fkey/);
   assert.match(schema, /tuition_allocations_charge_student_fkey/);
   assert.match(schema, /tuition_proofs_payment_student_fkey/);

@@ -7,7 +7,7 @@ on:
     branches: [chatgpt/al-falah-review-fixes]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -21,17 +21,7 @@ jobs:
           node-version: 24.12.0
           cache: npm
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
-      - name: Commit regenerated npm lockfile
-        if: github.event_name == 'push' && github.ref == 'refs/heads/chatgpt/al-falah-review-fixes'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package-lock.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: sync npm lockfile"
-            git push origin HEAD:refs/heads/chatgpt/al-falah-review-fixes
-          fi
+        run: npm ci --legacy-peer-deps
       - name: Security audit diagnostics
         run: |
           npm audit --json > npm-audit.json || true

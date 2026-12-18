@@ -5868,7 +5868,13 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.salaries.unshift(rec);
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:salary-save]', error);
+      res.status(503).json({ error: 'የደመወዝ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ዝርዝሩን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlSalary(rec).catch((err) => console.error('[cloudsql:finance:salary]', err));
     res.json({ salary: rec });
   });
@@ -5915,7 +5921,13 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.payrollAdjustments.unshift(adj);
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:adjustment-save]', error);
+      res.status(503).json({ error: 'የጭማሪ/ቅናሽ መረጃው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ዝርዝሩን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlAdjustment(adj).catch((err) =>
       console.error('[cloudsql:finance:adjustment]', err)
     );
@@ -5942,7 +5954,13 @@ async function startServer() {
     adj.waive_reason = waive_reason.trim();
     adj.waived_by = req.authUser!.id;
     adj.waived_at = new Date().toISOString();
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:adjustment-waive-save]', error);
+      res.status(503).json({ error: 'የቅናሽ ማጽደቂያው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlAdjustment(adj).catch((err) =>
       console.error('[cloudsql:finance:adjustment-waive]', err)
     );
@@ -5979,7 +5997,13 @@ async function startServer() {
       referral_by_role: referral_by_role ?? db.payrollSettings.referral_by_role,
       supervisor_penalty: nextSupervisorPenalty,
     };
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:settings-save]', error);
+      res.status(503).json({ error: 'የፋይናንስ ቅንብሮቹ መቀመጣቸው አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት ሁኔታውን ያረጋግጡ።' });
+      return;
+    }
     void upsertSqlPayrollSettings(db.payrollSettings).catch((err) =>
       console.error('[cloudsql:finance:settings]', err)
     );

@@ -5,7 +5,7 @@
 - QR credentials are opaque 256-bit random values with the `alf-staff-v1.` prefix.
 - Only SHA-256 token hashes are intended for persistence; raw QR values are returned once for rendering.
 - Credential comparison validates token/hash formats and uses a timing-safe comparison.
-- QR eligibility requires an active account with at least one non-student role.
+- QR eligibility requires an active account with at least one non-student role.\n- `src/shared/staffAttendanceQrIdentity.ts` resolves the current JSON account by its stable text ID only, fails closed for duplicate IDs, inactive accounts, and student-only accounts, and returns only ID/roles. Its tests cover the identity contract. This is a read-only resolver, not an atomic cross-store identity bridge.
 - Existing permission policy already separates administration from self-attendance:
   - `perms.manageStaffAttendance`: owner and admin only.
   - `perms.recordOwnAttendance`: owner, admin, finance, supervisor, operator, media officer, QA, and ustaz.
@@ -22,14 +22,14 @@
 
 ## Current integration blocker
 
-The repository already has a PostgreSQL pool in `src/db/index.ts` and a transaction wrapper in `src/db/transaction.ts`. However, the application's authoritative account/session and current attendance state are still loaded from and saved to the JSON file through `server/store.ts` (`loadDb` / `saveDb`). The draft QR tables are in PostgreSQL, but there is no verified transaction-scoped adapter joining those tables to the authoritative account records, and no live SQL connection/configuration has been verified in this review.
+The repository already has a PostgreSQL pool in `src/db/index.ts` and a transaction wrapper in `src/db/transaction.ts`. However, the application's authoritative account/session and current attendance state are still loaded from and saved to the JSON file through `server/store.ts` (`loadDb` / `saveDb`). The new identity resolver proves only that a supplied text ID maps to exactly one currently eligible JSON account at lookup time. Because account activation/role changes remain in JSON and are not locked by the PostgreSQL transaction, it cannot guarantee atomicity against a concurrent account change. The draft QR tables are in PostgreSQL, but there is no verified transaction-scoped adapter joining those stores, and no live SQL connection/configuration has been verified in this review.
 
 Do not implement QR scan check-in/out as a JSON read-modify-write operation. Concurrent scans, duplicate submissions, or two server instances could race and create inconsistent attendance. Do not treat an un-applied migration as available storage.
 
 ## Required implementation sequence
 
 1. Verify the existing PostgreSQL pool configuration (`SQL_HOST`, `SQL_DB_NAME`, `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD`) in a controlled staging environment; add explicit startup validation and pool lifecycle handling if needed. Reuse `withSqlTransaction` from `src/db/transaction.ts` rather than creating a second pool.
-2. Define and rehearse the account identity bridge. The current account store has text IDs and no SQL account foreign key; verify that each staff ID maps uniquely before issuing credentials.
+2. Complete and rehearse the account identity bridge. A read-only resolver now maps by stable text account ID and rejects duplicate IDs; however, account activation/role changes are not transactionally synchronized with PostgreSQL. Before enabling issuance/scans, either move authoritative account eligibility into the same SQL transaction boundary or implement and verify a durable, synchronized identity/eligibility projection with a fail-closed revocation strategy.
 3. Apply the additive QR migration only after staging backup/restore rehearsal, account-ID reconciliation, and operational approval.
 4. Build owner/admin-only issue, reissue (rotate and invalidate prior credential), and revoke endpoints around the new SQL primitives. The caller must first verify the target account is active and staff-eligible, use the existing `withSqlTransaction` client, and enforce `manageStaffAttendance`. Return the raw QR token only at issuance; never log or persist it. The SQL primitives are present, but endpoints and account lookup are not.
 5. Implement scan handling in one SQL transaction:

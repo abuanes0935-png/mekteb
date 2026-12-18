@@ -7216,6 +7216,12 @@ async function startServer() {
       created_at: now,
     };
 
+    // Preserve the in-memory state if durable persistence fails. A failed
+    // write must never be reported as a successful exam submission.
+    const previousAttempts = [...db.studyExamAttempts];
+    const previousEvents = [...db.studyEvents];
+    const previousNotifications = [...db.notifications];
+
     db.studyExamAttempts.unshift(attempt);
     db.studyEvents.unshift({
       id: makeId('sev'),
@@ -7236,7 +7242,16 @@ async function startServer() {
       });
     }
 
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      db.studyExamAttempts = previousAttempts;
+      db.studyEvents = previousEvents;
+      db.notifications = previousNotifications;
+      console.error('Unable to persist study exam attempt:', error);
+      res.status(503).json({ error: 'Your exam could not be saved. Please retry without changing your answers.' });
+      return;
+    }
     res.json({ attempt });
   });
 

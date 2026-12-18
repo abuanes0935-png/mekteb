@@ -18,7 +18,7 @@ INSERT INTO app_accounts (
 INSERT INTO app_account_roles (user_id, role)
 VALUES ('qr-account-smoke-1', 'ustaz');
 
-DO $
+DO $$
 DECLARE
   locked_account_id TEXT;
 BEGIN
@@ -32,7 +32,7 @@ BEGIN
   IF locked_account_id IS DISTINCT FROM 'qr-account-smoke-1' THEN
     RAISE EXCEPTION 'transactional account row lock did not resolve the expected account';
   END IF;
-END $;
+END $$;
 
 DO $$
 BEGIN
@@ -99,7 +99,7 @@ UPDATE app_sessions
    AND revoked_at IS NULL
    AND NOT (active_role = ANY(ARRAY['finance']::text[]));
 
-DO $
+DO $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM app_sessions
@@ -107,7 +107,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'removed-role session was not revoked';
   END IF;
-END $;
+END $$;
 
 INSERT INTO staff_attendance_qr_credentials (staff_user_id, token_hash, issued_by)
 VALUES ('qr-account-smoke-1', repeat('a', 64), 'qr-account-smoke-1');
@@ -127,7 +127,7 @@ INSERT INTO staff_attendance_records (
   'qr-account-smoke-1'
 );
 
-DO $
+DO $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM staff_attendance_qr_credentials
@@ -135,7 +135,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'staff QR credential was not revoked';
   END IF;
-END $;
+END $$;
 
 UPDATE app_accounts
    SET is_active = FALSE,
@@ -144,7 +144,7 @@ UPDATE app_accounts
        updated_at = NOW()
  WHERE id = 'qr-account-smoke-1' AND deleted_at IS NULL;
 
-DO $
+DO $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM app_accounts
@@ -152,7 +152,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'soft-deleted account state was not persisted';
   END IF;
-END $;
+END $$;
 
 DO $$
 BEGIN
@@ -187,7 +187,7 @@ BEGIN
   END;
 END $$;
 
-DO $
+DO $$
 BEGIN
   BEGIN
     DELETE FROM app_accounts WHERE id = 'qr-account-smoke-1';
@@ -195,12 +195,12 @@ BEGIN
   EXCEPTION WHEN foreign_key_violation THEN
     NULL;
   END;
-END $;
+END $$;
 
 DELETE FROM staff_attendance_records WHERE id = 'qr-attendance-smoke-1';
 DELETE FROM app_accounts WHERE id = 'qr-account-smoke-1';
 
-DO $
+DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM app_account_roles WHERE user_id = 'qr-account-smoke-1') THEN
     RAISE EXCEPTION 'account role rows were not cascade-deleted';
@@ -211,6 +211,6 @@ BEGIN
   IF EXISTS (SELECT 1 FROM staff_attendance_qr_credentials WHERE staff_user_id = 'qr-account-smoke-1') THEN
     RAISE EXCEPTION 'QR credential rows were not cascade-deleted';
   END IF;
-END $;
+END $$;
 
 ROLLBACK;

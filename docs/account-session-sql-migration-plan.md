@@ -2,7 +2,7 @@
 
 Date: 2026-12-18
 Target branch: `chatgpt/al-falah-review-fixes`
-Status: design only; no production migration or route cutover.
+Status: draft implementation on the review branch; no production migration or route cutover.
 
 ## Goal
 
@@ -35,7 +35,7 @@ The additive draft schema is in `drizzle/0008_app_accounts_and_sessions.sql`. It
 The current draft schema in `drizzle/0008_app_accounts_and_sessions.sql` contains:
 - `id TEXT PRIMARY KEY` (preserve stable account IDs)
 - `email_normalized TEXT NOT NULL UNIQUE`
-- `password_hash TEXT NOT NULL` constrained to the application's `scrypt:<salt-hex>:<derived-hex>` storage format; legacy plaintext seed values must be re-hashed before SQL insertion
+- `password_hash TEXT NOT NULL` constrained to the application's exact scrypt storage format (`scrypt:` + 32 lowercase hex salt + 128 lowercase hex derived key); legacy plaintext seed values must be re-hashed before SQL insertion
 - `full_name TEXT NOT NULL`
 - `phone TEXT NOT NULL DEFAULT ''`
 - `is_active BOOLEAN NOT NULL DEFAULT TRUE`

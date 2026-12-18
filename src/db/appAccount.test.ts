@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { PoolClient } from 'pg';
+import {
+  lockEligibleSqlStaffAccount,
+  lockSqlAppAccount,
+  replaceSqlAppAccountRoles,
+  setSqlAppAccountActive,
+} from './appAccount.ts';
+
+function fakeClient(handler: (sql: string, values?: unknown[]) => { rows?: unknown[]; rowCount?: number }) {
+  const calls: Array<{ sql: string; values?: unknown[] }> = [];
+  const client = {
+    query: async (sql: string, values?: unknown[]) => {
+      calls.push({ sql, values });
+      return handler(sql, values);
+    },
+  } as unknown as PoolClient;
+  return { client, calls };
+}
+
+test('locks account row and returns only validated current roles', async () => {
+  const { client, calls } = fakeClient((sql) => {
+    assert.match(sql, /FOR UPDATE OF a/);
+    return {
+      rows: [
+        { id: 'staff-1', is_active: true, role: 'finance' },
+        { id: 'staff-1', is_active: true, role: 'ustaz' },
+      ],
+    };
+  });
+  assert.deepEqual(await lockSqlAppAccount(client, 'staff-1'), {
+    id: 'staff-1',
+    is_active: true,
+    roles: ['finance', 'ustaz'],
+  });
+  assert.equal(calls.length, 1);
+});
+
+test('returns null for unknown accounts and rejects malformed database roles', async () => {
+  const missing = fakeClient(() => ({ rows: [] }));
+  assert.equal(await lockSqlAppAccount(missing.client, 'missing'), null);
+
+  const malformed = fakeClient(() => ({
+    rows: [{ id: 'staff-1', is_active: true, role: 'superuser' }],
+  }));
+  await assert.rejects(() => lockSqlAppAccount(malformed.client, 'staff-1'), /unsupported role/);
+});
+
+test('staff eligibility rejects inactive and student-only accounts', async () => {
+  const inactive = fakeClient(() => ({
+    rows: [{ id: 'staff-1', is_active: false, role: 'ustaz' }],
+  }));
+  assert.equal(await lockEligibleSqlStaffAccount(inactive.client, 'staff-1'), null);
+
+  const student = fakeClient(() => ({
+    rows: [{ id: 'student-1', is_active: true, role: 'student' }],
+  }));
+  assert.equal(await lockEligibleSqlStaffAccount(student.client, 'student-1'), null);
+});
+
+test('replacing roles revokes sessions for removed roles', async () => {
+  const { client, calls } = fakeClient((sql) => {
+    if (sql.includes('SELECT a.id')) {
+      return { rows: [{ id: 'staff-1', is_active: true, role: 'ustaz' }] };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+  assert.equal(await replaceSqlAppAccountRoles(client, 'staff-1', ['finance']), true);
+  assert.equal(calls.some((call) => call.sql.includes('DELETE FROM app_account_roles')), true);
+  assert.equal(calls.some((call) => call.sql.includes('UPDATE app_sessions')), true);
+  assert.equal(calls.some((call) => call.sql.includes('UPDATE staff_attendance_qr_credentials')), false);
+});
+
+test('changing an account to student-only also revokes its staff QR credential', async () => {
+  const { client, calls } = fakeClient((sql) => {
+    if (sql.includes('SELECT a.id')) {
+      return { rows: [{ id: 'staff-1', is_active: true, role: 'ustaz' }] };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+  assert.equal(await replaceSqlAppAccountRoles(client, 'staff-1', ['student']), true);
+  assert.equal(calls.some((call) => call.sql.includes('UPDATE staff_attendance_qr_credentials')), true);
+});
+
+test('deactivating an account revokes sessions and QR credentials', async () => {
+  const { client, calls } = fakeClient((sql) => {
+    if (sql.includes('SELECT a.id')) {
+      return { rows: [{ id: 'staff-1', is_active: true, role: 'operator' }] };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+  assert.equal(await setSqlAppAccountActive(client, 'staff-1', false), true);
+  assert.equal(calls.some((call) => call.sql.includes('sessions_revoked_before')), true);
+  assert.equal(calls.some((call) => call.sql.includes('UPDATE app_sessions')), true);
+  assert.equal(calls.some((call) => call.sql.includes('UPDATE staff_attendance_qr_credentials')), true);
+});
+
+test('validates roles and identifiers before any database call', async () => {
+  const { client, calls } = fakeClient(() => ({ rows: [] }));
+  await assert.rejects(() => replaceSqlAppAccountRoles(client, 'staff-1', []), /At least one/);
+  await assert.rejects(() => replaceSqlAppAccountRoles(client, 'staff-1', ['superuser']), /unsupported/);
+  await assert.rejects(() => replaceSqlAppAccountRoles(client, 'staff-1', ['ustaz', 'ustaz']), /duplicates/);
+  await assert.rejects(() => setSqlAppAccountActive(client, '', false), /User ID/);
+  assert.equal(calls.length, 0);
+});

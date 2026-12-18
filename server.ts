@@ -5301,12 +5301,18 @@ async function startServer() {
       created_at: new Date().toISOString(),
     };
     db.financeTransactions.unshift(transaction);
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      console.error('[finance:transaction-local-save]', error);
+      res.status(503).json({ error: 'The transaction could not be confirmed as saved. Keep this form unchanged and retry the same submission after storage is available.' });
+      return;
+    }
     try {
       await upsertSqlFinanceTransaction(transaction);
     } catch (error) {
       console.error('[cloudsql:finance:transaction-write]', error);
-      res.status(503).json({ error: 'Transaction was saved locally, but database synchronization failed. Please contact an administrator before retrying.' });
+      res.status(503).json({ error: 'Transaction was saved locally, but database synchronization failed. Please retry this same submission without changing its details.' });
       return;
     }
     res.status(201).json({ transaction });

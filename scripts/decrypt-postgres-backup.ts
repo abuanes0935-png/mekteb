@@ -49,7 +49,11 @@ async function main(): Promise<void> {
 
   const dump = Buffer.from(payload.dumpBase64, 'base64');
   const actualHash = createHash('sha256').update(dump).digest('hex');
-  if (dump.length !== payload.byteLength || actualHash !== payload.sha256) {
+  if (
+    dump.length !== payload.byteLength ||
+    dump.toString('base64') !== payload.dumpBase64 ||
+    actualHash !== payload.sha256
+  ) {
     throw new Error('PostgreSQL backup length or SHA-256 verification failed.');
   }
 

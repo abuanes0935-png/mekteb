@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp, GeoPoint, type DocumentData, type DocumentReference, type CollectionReference } from 'firebase-admin/firestore';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { decryptBackup, encryptBackup } from './firestore-backup-format.ts';
 import { mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
@@ -90,16 +90,10 @@ async function main(): Promise<void> {
   };
 
   const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  const fileBytes = Buffer.concat([Buffer.from('ALFALAH-FS-BACKUP-V1\0', 'utf8'), iv, authTag, ciphertext]);
+  const fileBytes = encryptBackup(plaintext, key);
 
-  // Verify the encrypted payload before writing any backup file.
-  const verifier = createDecipheriv('aes-256-gcm', key, iv);
-  verifier.setAuthTag(authTag);
-  const verified = Buffer.concat([verifier.update(ciphertext), verifier.final()]);
+  // Verify the authenticated encrypted payload before writing any backup file.
+  const verified = decryptBackup(fileBytes, key);
   const parsed = JSON.parse(verified.toString('utf8')) as typeof payload;
   if (parsed.totalDocumentsIncludingSubcollections !== documentCount || parsed.projectId !== PROJECT_ID || parsed.databaseId !== DATABASE_ID) {
     throw new Error('Backup verification failed; no file was written.');

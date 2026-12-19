@@ -49,3 +49,20 @@ The application also stores operational records in `data/db.json` (or the config
 - The app JSON may contain student/staff information and embedded media data. Treat the encrypted backup as highly confidential and keep its key separate.
 
 This does not back up PostgreSQL or Firebase Storage objects stored outside the JSON database.
+
+
+## Encrypted PostgreSQL backup
+
+The Finance ledger and related SQL-backed records use PostgreSQL. This is a separate data store from Firestore and `data/db.json`.
+
+- Install the PostgreSQL client tools locally; the `pg_dump` executable must be available on `PATH`.
+- Configure `SQL_HOST`, `SQL_DB_NAME`, and `SQL_ADMIN_USER` / `SQL_ADMIN_PASSWORD` (or the supported legacy `SQL_USER` / `SQL_PASSWORD`) in the trusted local environment. Use a database account with the minimum read privileges needed by `pg_dump`.
+- Set the same locally-held 32-byte `BACKUP_ENCRYPTION_KEY` used by the other backup scripts. Never paste the key or database password into chat or commit either value.
+- Run: `BACKUP_ENCRYPTION_KEY="$BACKUP_ENCRYPTION_KEY" npm run backup:postgres`.
+- The script runs `pg_dump` in custom format, encrypts the result with AES-256-GCM, decrypts and verifies its SHA-256 and byte-for-byte contents in memory, then writes a new `.postgres-backup.enc` file with restrictive permissions.
+- `POSTGRES_BACKUP_MAX_BYTES` optionally sets a maximum uncompressed dump size in bytes (default 1 GiB). The current implementation buffers the dump in memory, so use a conservative limit appropriate to available RAM.
+- The encrypted file is written under `private-backups/` by default. Keep the encryption key in a separate secure location.
+
+**Restore is not automated or verified by this utility.** Do not treat a successful encrypted file write as proof that a database can be restored. A restore procedure must first decrypt the backup securely and use `pg_restore` against an isolated, disposable PostgreSQL database. Validate schema, row counts, and application-level records there before relying on the backup. Never test a restore against production.
+
+The PostgreSQL backup does not include Firestore, the app JSON store, or Firebase Storage/external media. All four scopes need independent backup and restore validation.

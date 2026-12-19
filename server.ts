@@ -1763,6 +1763,13 @@ function deliverDueMeetingLinkIfTime(
   forceNow = false
 ): boolean {
   if (!isValidMeetingUrl(assignment.meeting_link)) return false;
+  const studentAccount = db.accounts.find(
+    (account) => account.id === assignment.student_user_id && account.is_active && account.roles.includes('student')
+  );
+  const ustazAccount = db.accounts.find(
+    (account) => account.id === assignment.ustaz_id && account.is_active && account.roles.includes('ustaz')
+  );
+  if (!studentAccount || !ustazAccount) return false;
   const dueNow = isSlotDueWindow(assignment.scheduled_time, assignment.end_time, timeInfo.minutes);
   const alreadySentToday = assignment.last_link_sent_date === timeInfo.date;
   if (!forceNow && (!dueNow || alreadySentToday)) {

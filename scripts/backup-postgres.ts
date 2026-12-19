@@ -43,7 +43,12 @@ async function runPgDump(): Promise<Buffer> {
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
-    const maxBytes = Number(process.env.POSTGRES_BACKUP_MAX_BYTES || 1024 * 1024 * 1024);
+    const maxBytes = Number(process.env.POSTGRES_BACKUP_MAX_BYTES || 256 * 1024 * 1024);
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      child.kill('SIGTERM');
+      reject(new Error('POSTGRES_BACKUP_MAX_BYTES must be a positive safe integer.'));
+      return;
+    }
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > maxBytes) {

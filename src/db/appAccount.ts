@@ -180,8 +180,8 @@ export async function findSqlAccountByEmailForAuth(
   ) {
     throw new Error('SQL account auth record is malformed.');
   }
-  const roles = result.rows.map((row) => row.role).filter((role): role is string => role !== null);
-  if (!roles.length || roles.some((role) => !isValidRole(role)) || new Set(roles).size !== roles.length) {
+  const rawRoles = result.rows.map((row) => row.role).filter((role): role is string => role !== null);
+  if (!rawRoles.length || rawRoles.some((role) => !isValidRole(role)) || new Set(rawRoles).size !== rawRoles.length) {
     throw new Error('SQL account auth roles are malformed.');
   }
   const revokedBefore = first.sessions_revoked_before ?? null;
@@ -195,7 +195,7 @@ export async function findSqlAccountByEmailForAuth(
     full_name: first.full_name,
     phone: first.phone,
     is_active: true,
-    roles,
+    roles: rawRoles as Role[],
     student_id: first.student_id,
     student_pin_hash: first.student_pin_hash,
     sessions_revoked_before: revokedBefore?.getTime(),

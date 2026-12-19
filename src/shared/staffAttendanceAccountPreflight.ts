@@ -100,6 +100,7 @@ export function inspectStaffAttendanceAccountSnapshot(
 
     const createdAt = typeof raw.created_at === 'string' ? new Date(raw.created_at) : new Date(Number.NaN);
     if (
+      typeof raw.is_active !== 'boolean' ||
       typeof raw.full_name !== 'string' || !raw.full_name.trim() || raw.full_name.length > 256 ||
       (raw.phone != null && (typeof raw.phone !== 'string' || raw.phone.length > 128)) ||
       (raw.student_id != null && (

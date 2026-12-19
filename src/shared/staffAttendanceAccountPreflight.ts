@@ -16,6 +16,7 @@ export interface StaffAttendanceAccountPreflight {
     invalidRoleSets: number;
     inactiveAccounts: number;
     studentOnlyAccounts: number;
+    invalidAccountFields: number;
   };
   safeToIssueQr: boolean;
   safeToMigrateAccounts: boolean;
@@ -44,6 +45,7 @@ export function inspectStaffAttendanceAccountSnapshot(
     invalidRoleSets: 0,
     inactiveAccounts: 0,
     studentOnlyAccounts: 0,
+    invalidAccountFields: 0,
   };
 
   const validIdCounts = new Map<string, number>();
@@ -68,6 +70,7 @@ export function inspectStaffAttendanceAccountSnapshot(
       issues.invalidRoleSets++;
       issues.invalidEmails++;
       issues.missingPasswordHashes++;
+      issues.invalidAccountFields++;
       continue;
     }
 
@@ -93,6 +96,19 @@ export function inspectStaffAttendanceAccountSnapshot(
         (typeof raw.student_pin_hash !== 'string' ||
          !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(raw.student_pin_hash))) {
       issues.invalidStudentPinHashes++;
+    }
+
+    const createdAt = typeof raw.created_at === 'string' ? new Date(raw.created_at) : new Date(Number.NaN);
+    if (
+      typeof raw.full_name !== 'string' || !raw.full_name.trim() || raw.full_name.length > 256 ||
+      (raw.phone != null && (typeof raw.phone !== 'string' || raw.phone.length > 128)) ||
+      (raw.student_id != null && (
+        typeof raw.student_id !== 'string' || !raw.student_id.trim() ||
+        raw.student_id.trim() !== raw.student_id || raw.student_id.length > 256
+      )) ||
+      !Number.isFinite(createdAt.getTime())
+    ) {
+      issues.invalidAccountFields++;
     }
 
     const rawRoles = raw.roles;
@@ -127,7 +143,18 @@ export function inspectStaffAttendanceAccountSnapshot(
     totalAccounts: input.length,
     eligibleStaff,
     issues,
-    safeToIssueQr: issues.invalidIds === 0 && issues.duplicateIds === 0,
+    safeToIssueQr: (
+      issues.invalidIds === 0 &&
+      issues.duplicateIds === 0 &&
+      issues.invalidEmails === 0 &&
+      issues.duplicateEmails === 0 &&
+      issues.missingPasswordHashes === 0 &&
+      issues.legacyPasswordValues === 0 &&
+      issues.invalidPasswordHashes === 0 &&
+      issues.invalidStudentPinHashes === 0 &&
+      issues.invalidRoleSets === 0 &&
+      issues.invalidAccountFields === 0
+    ),
     safeToMigrateAccounts:
       issues.invalidIds === 0 &&
       issues.duplicateIds === 0 &&
@@ -137,6 +164,7 @@ export function inspectStaffAttendanceAccountSnapshot(
       issues.legacyPasswordValues === 0 &&
       issues.invalidPasswordHashes === 0 &&
       issues.invalidStudentPinHashes === 0 &&
-      issues.invalidRoleSets === 0,
+      issues.invalidRoleSets === 0 &&
+      issues.invalidAccountFields === 0,
   };
 }

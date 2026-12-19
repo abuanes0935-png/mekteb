@@ -7696,7 +7696,7 @@ async function startServer() {
       // Students see only their assigned meeting link. Operators may choose an
       // available slot for scheduling, but do not need the underlying meeting URL.
       openSlots:
-        role === 'student'
+        !perms.assignStudentSchedules(role) && !perms.manageUstazSlots(role)
           ? []
           : role === 'operator'
           ? openSlots.map((slot) => ({ ...slot, meeting_link: '' }))

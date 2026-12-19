@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
-import { getFirestore, Timestamp, GeoPoint, Bytes, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
+import { getFirestore, Timestamp, GeoPoint, Bytes, type DocumentData, type DocumentReference, type CollectionReference } from 'firebase-admin/firestore';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
@@ -36,7 +36,7 @@ function encodeValue(value: unknown): unknown {
   return value;
 }
 
-async function readCollectionTree(collectionRef: FirebaseFirestore.CollectionReference, counts: Record<string, number>): Promise<unknown[]> {
+async function readCollectionTree(collectionRef: CollectionReference, counts: Record<string, number>): Promise<unknown[]> {
   const snapshot = await collectionRef.get();
   counts[collectionRef.path] = snapshot.size;
   const records = [];

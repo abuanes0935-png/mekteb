@@ -22,7 +22,7 @@ This utility creates a local, encrypted, read-only snapshot of the configured Al
 1. Authenticate using Google Cloud ADC in a trusted local terminal: `gcloud auth application-default login`.
 2. Generate a 32-byte encryption key locally: `openssl rand -hex 32`.
 3. Set the key in the terminal environment as `BACKUP_ENCRYPTION_KEY`. Never paste it into chat, commit it, or save it in the repository.
-4. Run: `BACKUP_ENCRYPTION_KEY="$BACKUP_ENCRYPTION_KEY" npx tsx scripts/backup-firestore.ts`.
+4. Run: `BACKUP_ENCRYPTION_KEY="$BACKUP_ENCRYPTION_KEY" npm run backup:firestore`.
 5. Keep both the encrypted backup file and its key in separate, secure locations. Copy the encrypted file to approved private storage after verifying its presence and size.
 
 Optional environment variables:

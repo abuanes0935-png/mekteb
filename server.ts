@@ -1785,11 +1785,8 @@ function assignStudentToSlot(
   timeInfo: { time: string; date: string; minutes: number }
 ): { assignment: StudentMeetingAssignment; linkDispatched: boolean } {
   const st = ensureStudentRecordForAccount(db, account, slot.ustaz_id);
-  const matchingGroup = db.groups.find((g) => g.ustaz_id === slot.ustaz_id);
-  if (matchingGroup) {
-    st.group_id = matchingGroup.id;
-  }
-
+  // A meeting-slot assignment must not silently move a student into another
+  // group: group membership controls supervisor visibility and ownership.
   const nowIso = new Date().toISOString();
   let assignment = db.studentMeetingAssignments.find((a) => a.student_user_id === account.id);
   if (!assignment) {

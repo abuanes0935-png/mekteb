@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
-import { getFirestore, Timestamp, GeoPoint, Bytes, type DocumentData, type DocumentReference, type CollectionReference } from 'firebase-admin/firestore';
+import { getFirestore, Timestamp, GeoPoint, type DocumentData, type DocumentReference, type CollectionReference } from 'firebase-admin/firestore';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
@@ -24,9 +24,14 @@ function encodeValue(value: unknown): unknown {
   }
   if (value instanceof Date) return { $type: 'Date', value: value.toISOString() };
   if (value instanceof GeoPoint) return { $type: 'firestore.GeoPoint', latitude: value.latitude, longitude: value.longitude };
-  if (value instanceof Bytes) return { $type: 'firestore.Bytes', base64: value.toBase64() };
-  if (value && typeof value === 'object' && 'path' in value && 'firestore' in value) {
-    return { $type: 'firestore.DocumentReference', path: (value as DocumentReference).path };
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return { $type: 'firestore.Bytes', base64: Buffer.from(value).toString('base64') };
+  }
+  if (value && typeof value === 'object') {
+    const candidate = value as Record<string, unknown>;
+    if (typeof candidate.path === 'string' && candidate.firestore && typeof candidate.firestore === 'object') {
+      return { $type: 'firestore.DocumentReference', path: (value as DocumentReference).path };
+    }
   }
   if (Array.isArray(value)) return value.map(encodeValue);
   if (value && typeof value === 'object') {

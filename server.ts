@@ -1647,8 +1647,16 @@ function isSlotDueWindow(startTime: string, endTime: string, nowMinutes: number)
 }
 
 function countSlotOccupancy(db: ReturnType<typeof loadDb>, slotId: string, excludeUserId?: string): number {
+  const activeStudentIds = new Set(
+    db.accounts
+      .filter((account) => account.is_active && account.roles.includes('student'))
+      .map((account) => account.id)
+  );
   return db.studentMeetingAssignments.filter(
-    (a) => a.slot_id === slotId && (!excludeUserId || a.student_user_id !== excludeUserId)
+    (assignment) =>
+      assignment.slot_id === slotId &&
+      activeStudentIds.has(assignment.student_user_id) &&
+      (!excludeUserId || assignment.student_user_id !== excludeUserId)
   ).length;
 }
 

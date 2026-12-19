@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp, GeoPoint, type DocumentData, type DocumentReference, type CollectionReference } from 'firebase-admin/firestore';
 import { decryptBackup, encryptBackup } from './firestore-backup-format.ts';
-import { mkdir, open } from 'node:fs/promises';
+import { chmod, mkdir, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 
@@ -101,15 +101,20 @@ async function main(): Promise<void> {
 
   const outputDir = path.resolve(process.env.BACKUP_OUTPUT_DIR || './private-backups');
   await mkdir(outputDir, { recursive: true, mode: 0o700 });
+  await chmod(outputDir, 0o700);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const outputPath = path.join(outputDir, `firestore-${DATABASE_ID}-${stamp}.firestore-backup.enc`);
   const handle = await open(outputPath, 'wx', 0o600);
   try {
     await handle.writeFile(fileBytes);
     await handle.sync();
-  } finally {
-    await handle.close();
+  } catch (error) {
+    // Never leave a truncated file that could be mistaken for a completed backup.
+    await handle.close().catch(() => undefined);
+    await rm(outputPath, { force: true }).catch(() => undefined);
+    throw error;
   }
+  await handle.close();
 
   console.log(JSON.stringify({
     status: 'success',

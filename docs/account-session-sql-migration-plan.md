@@ -76,7 +76,7 @@ QR issuance must lock the account row (`SELECT ... FOR UPDATE`) and verify `is_a
 - `src/db/staffAttendanceQrFlow.ts` provides a transaction-scoped check-in/check-out flow that resolves the presented token hash, locks account before credential revalidation, and writes attendance.
 - `scripts/preflight-account-snapshot.ts` runs a local, read-only, counts-only preflight against a copied JSON snapshot.
 
-These are persistence/service foundations only. No current JSON-backed account/session route or the approximately 70 account read dependencies have been cut over. The QR router is implemented but is not mounted in `server.ts`.
+These are persistence/service foundations only. No current JSON-backed account/session route or the approximately 70 account read dependencies have been cut over. The QR router is mounted in `server.ts` behind `STAFF_ATTENDANCE_QR_SQL_ENABLED=true`; it remains disabled by default and startup also requires an explicit stable `SESSION_SECRET` and `SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE=true`. These flags are safety gates, not evidence that a real environment has completed cutover. A current source scan of `server.ts` finds 72 direct `db.accounts` references; those remain JSON-backed and must be migrated before the SQL account/session cutover can be truthfully declared complete.
 
 ## Migration and cutover stages
 

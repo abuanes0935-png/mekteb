@@ -7693,8 +7693,14 @@ async function startServer() {
       studentProfile,
       newlyAssigned: studentResult.newlyAssigned,
       linkJustDispatched: studentResult.linkJustDispatched,
-      // Students see only their assigned meeting link; never expose every Ustaz slot/link.
-      openSlots: role === 'student' ? [] : openSlots,
+      // Students see only their assigned meeting link. Operators may choose an
+      // available slot for scheduling, but do not need the underlying meeting URL.
+      openSlots:
+        role === 'student'
+          ? []
+          : role === 'operator'
+          ? openSlots.map((slot) => ({ ...slot, meeting_link: '' }))
+          : openSlots,
       manageSlots,
       assignments: enrichedAssignments,
       studentsForScheduling: schedulableStudents,

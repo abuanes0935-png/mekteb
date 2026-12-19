@@ -37,3 +37,15 @@ Optional environment variables:
 - A backup is not considered complete until the operator confirms the expected database, checks collection/document counts, retains the encryption key safely, and performs a restore test in an isolated database/project.
 - Large databases may require more memory because the script builds the snapshot before encryption.
 - IAM permission errors must be resolved by the project administrator; do not weaken Firestore security rules to make backup work.
+
+## Encrypted application JSON backup
+
+The application also stores operational records in `data/db.json` (or the configured `DATA_DIR/db.json`). This is separate from Firestore and must be backed up separately.
+
+- Run: `BACKUP_ENCRYPTION_KEY="$BACKUP_ENCRYPTION_KEY" npm run backup:app-json`.
+- The script reads the existing database file only; it will not create a seed database or silently back up an empty file.
+- If `DATA_DIR` is explicitly configured, that directory must exist and contain `db.json`. Otherwise the script follows the project's local data-directory selection and then checks the existing `/tmp/alfewz-data/db.json` fallback.
+- It validates the JSON, encrypts the original bytes with AES-256-GCM, decrypts and verifies the SHA-256 and byte-for-byte content in memory, then writes a new private `.app-backup.enc` file.
+- The app JSON may contain student/staff information and embedded media data. Treat the encrypted backup as highly confidential and keep its key separate.
+
+This does not back up PostgreSQL or Firebase Storage objects stored outside the JSON database.

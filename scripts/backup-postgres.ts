@@ -26,7 +26,18 @@ async function runPgDump(): Promise<Buffer> {
   const password = process.env.SQL_ADMIN_PASSWORD || process.env.SQL_PASSWORD || '';
   if (!user || !password) throw new Error('SQL_ADMIN_USER and SQL_ADMIN_PASSWORD (or legacy SQL_USER and SQL_PASSWORD) are required.');
 
+  const maxBytes = Number(process.env.POSTGRES_BACKUP_MAX_BYTES || 256 * 1024 * 1024);
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new Error('POSTGRES_BACKUP_MAX_BYTES must be a positive safe integer.');
+  }
+
   return await new Promise<Buffer>((resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
     const child = spawn('pg_dump', [
       '--no-password',
       '--format=custom',
@@ -43,17 +54,11 @@ async function runPgDump(): Promise<Buffer> {
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
-    const maxBytes = Number(process.env.POSTGRES_BACKUP_MAX_BYTES || 256 * 1024 * 1024);
-    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-      child.kill('SIGTERM');
-      reject(new Error('POSTGRES_BACKUP_MAX_BYTES must be a positive safe integer.'));
-      return;
-    }
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > maxBytes) {
         child.kill('SIGTERM');
-        reject(new Error(`PostgreSQL dump exceeded POSTGRES_BACKUP_MAX_BYTES (${maxBytes}).`));
+        fail(new Error(`PostgreSQL dump exceeded POSTGRES_BACKUP_MAX_BYTES (${maxBytes}).`));
         return;
       }
       stdout.push(Buffer.from(chunk));
@@ -65,19 +70,22 @@ async function runPgDump(): Promise<Buffer> {
         stderrBytes += kept.length;
       }
     });
-    child.once('error', (error) => reject(new Error(`Could not start pg_dump: ${error.message}`)));
+    child.once('error', (error) => fail(new Error(`Could not start pg_dump: ${error.message}`)));
     child.once('close', (code, signal) => {
       if (code !== 0) {
         const detail = Buffer.concat(stderr).toString('utf8').trim();
-        reject(new Error(`pg_dump failed (code=${code ?? 'null'}, signal=${signal ?? 'none'}): ${detail || 'no diagnostic output'}`));
+        fail(new Error(`pg_dump failed (code=${code ?? 'null'}, signal=${signal ?? 'none'}): ${detail || 'no diagnostic output'}`));
         return;
       }
       const dump = Buffer.concat(stdout);
       if (dump.length === 0) {
-        reject(new Error('pg_dump returned an empty backup; no file was written.'));
+        fail(new Error('pg_dump returned an empty backup; no file was written.'));
         return;
       }
-      resolve(dump);
+      if (!settled) {
+        settled = true;
+        resolve(dump);
+      }
     });
   });
 }

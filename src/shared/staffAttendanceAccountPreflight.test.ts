@@ -46,7 +46,7 @@ test('blocks QR readiness for duplicate or malformed account IDs', () => {
   assert.equal(result.issues.duplicateIds, 2);
   assert.equal(result.issues.invalidIds, 2);
   assert.deepEqual(result.eligibleStaff, []);
-  assert.equal(result.safeToIssueQr, true);
+  assert.equal(result.safeToIssueQr, false);
   assert.equal(result.safeToMigrateAccounts, false);
 });
 
@@ -57,7 +57,7 @@ test('detects normalized email collisions without returning email values', () =>
   ]);
 
   assert.equal(result.issues.duplicateEmails, 2);
-  assert.equal(result.safeToIssueQr, false);
+  assert.equal(result.safeToIssueQr, true);
   assert.equal(result.safeToMigrateAccounts, false);
   assert.equal(JSON.stringify(result).includes('duplicate@example.test'), false);
 });

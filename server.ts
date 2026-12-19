@@ -8062,6 +8062,24 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
+    if (role === 'supervisor') {
+      const studentRecord =
+        (assignment.student_id
+          ? db.students.find((student) => student.id === assignment.student_id)
+          : undefined) ??
+        db.students.find((student) => student.user_id === assignment.student_user_id);
+      const supervisorGroupIds = new Set(
+        db.groups.filter((group) => group.supervisor_id === user.id).map((group) => group.id)
+      );
+      const canManageAssignment =
+        !!studentRecord &&
+        ((!!studentRecord.group_id && supervisorGroupIds.has(studentRecord.group_id)) ||
+          studentRecord.registered_by === user.id);
+      if (!canManageAssignment) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+    }
     const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
     const timeInfo = getLocalTimeInfo(localTime, localDate);
     deliverDueMeetingLinkIfTime(db, assignment, timeInfo, true);

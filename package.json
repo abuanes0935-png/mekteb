@@ -50,7 +50,8 @@
     "test:sql-session-auth": "tsx --test src/db/sqlSessionAuth.test.ts",
     "test:staff-attendance-qr-router": "tsx --test src/shared/staffAttendanceQrRouter.test.ts",
     "audit:account-references": "tsx scripts/audit-account-references.ts",
-    "backup:firestore": "tsx scripts/backup-firestore.ts"
+    "backup:firestore": "tsx scripts/backup-firestore.ts",
+    "test:firestore-backup-format": "tsx --test scripts/firestore-backup-format.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

@@ -7978,6 +7978,11 @@ async function startServer() {
     const { label, start_time, end_time, meeting_link, max_students, is_active } = req.body as Partial<UstazSlot>;
     const nextStartTime = start_time ?? slot.start_time;
     const nextEndTime = end_time ?? slot.end_time;
+    const nextMeetingLink = meeting_link === undefined ? slot.meeting_link : meeting_link.trim();
+    const meetingDetailsChanged =
+      nextStartTime !== slot.start_time ||
+      nextEndTime !== slot.end_time ||
+      nextMeetingLink !== slot.meeting_link;
     if (!isValidSlotTimeRange(nextStartTime, nextEndTime)) {
       res.status(400).json({ error: 'Valid, different HH:mm start/end times required' });
       return;
@@ -8019,6 +8024,11 @@ async function startServer() {
         a.end_time = slot.end_time;
         a.slot_label = slot.label;
         a.meeting_link = slot.meeting_link;
+        if (meetingDetailsChanged) {
+          // Allow the updated meeting details to be delivered at the next due window.
+          a.last_link_sent_date = null;
+          a.last_link_sent_at = null;
+        }
         a.updated_at = nowIso;
       }
     }

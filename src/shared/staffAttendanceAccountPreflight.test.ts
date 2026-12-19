@@ -101,9 +101,10 @@ test('blocks QR and migration readiness for malformed account fields', () => {
     account({ id: 'bad-phone', phone: 42 }),
     account({ id: 'bad-student-link', student_id: ' padded ' }),
     account({ id: 'bad-created-at', created_at: 'not-a-date' }),
+    account({ id: 'bad-active-flag', is_active: 'true' }),
   ]);
 
-  assert.equal(result.issues.invalidAccountFields, 4);
+  assert.equal(result.issues.invalidAccountFields, 5);
   assert.equal(result.safeToIssueQr, false);
   assert.equal(result.safeToMigrateAccounts, false);
   assert.equal(JSON.stringify(result).includes('not-a-date'), false);

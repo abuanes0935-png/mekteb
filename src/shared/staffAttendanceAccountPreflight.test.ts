@@ -57,7 +57,7 @@ test('detects normalized email collisions without returning email values', () =>
   ]);
 
   assert.equal(result.issues.duplicateEmails, 2);
-  assert.equal(result.safeToIssueQr, true);
+  assert.equal(result.safeToIssueQr, false);
   assert.equal(result.safeToMigrateAccounts, false);
   assert.equal(JSON.stringify(result).includes('duplicate@example.test'), false);
 });
@@ -93,4 +93,18 @@ test('handles non-object snapshot entries without throwing or leaking data', () 
   assert.equal(result.issues.invalidIds, 3);
   assert.equal(result.safeToIssueQr, false);
   assert.deepEqual(result.eligibleStaff, []);
+});
+
+test('blocks QR and migration readiness for malformed account fields', () => {
+  const result = inspectStaffAttendanceAccountSnapshot([
+    account({ id: 'bad-name', full_name: '   ' }),
+    account({ id: 'bad-phone', phone: 42 }),
+    account({ id: 'bad-student-link', student_id: ' padded ' }),
+    account({ id: 'bad-created-at', created_at: 'not-a-date' }),
+  ]);
+
+  assert.equal(result.issues.invalidAccountFields, 4);
+  assert.equal(result.safeToIssueQr, false);
+  assert.equal(result.safeToMigrateAccounts, false);
+  assert.equal(JSON.stringify(result).includes('not-a-date'), false);
 });

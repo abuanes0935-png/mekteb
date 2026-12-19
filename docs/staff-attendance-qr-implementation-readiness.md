@@ -52,7 +52,7 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 4. Rehearse backfill and reconciliation using a disposable database and a safe account snapshot. Preserve stable IDs and prove rollback without resurrecting revoked accounts or sessions.
 5. Cut account writes, session resolution, portal-link flows, and session revocation over together. Do not dual-write independent stores and assume atomicity.
 6. Apply migrations `0008` and `0009` only after staging backup/restore rehearsal, orphan reconciliation, and operational approval.
-7. Mount the existing QR router only after SQL account/session cutover and production feature-gate configuration are verified. Keep QR disabled until then.
+7. Keep the already-mounted QR router disabled until SQL account/session cutover and production feature-gate configuration are verified.
 8. Connect the employee QR administration and scan UI only after the route, permissions, rate limits, and transaction services pass end-to-end tests.
 9. Add shared/distributed rate limiting for multi-instance deployments; the current router limiter is process-local.
 10. Test concurrent deactivation versus scan, role removal versus issuance, reissue/revoke versus scan, duplicate scans, and rollback against disposable PostgreSQL.
@@ -61,7 +61,7 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 
 - No production migration has been run.
 - No production database or account data has been changed.
-- The QR HTTP router and SQL services exist in the review branch, but the router is not mounted in `server.ts` and remains feature-gated; no production QR endpoint is enabled.
+- The QR HTTP router and SQL services exist in the review branch. The router is mounted in `server.ts` behind a disabled-by-default feature gate; no production QR endpoint is enabled.
 - No deployment or live-site verification is claimed.
 
 
@@ -80,6 +80,6 @@ Account/session migration design: `docs/account-session-sql-migration-plan.md`. 
 
 - `server/staffAttendanceQrRouter.ts` implements `POST /issue`, `POST /revoke`, `POST /check-in`, and `POST /check-out`, with owner/admin checks for management, generic invalid-token responses, Addis Ababa date derivation, and a process-local scan attempt limiter.
 - `server/staffAttendanceQrRouter.test.ts` exercises the HTTP router, including the disabled feature gate, authorization, token hashing, date handling, and rate limiting. The in-process limiter is bounded to prevent unbounded memory growth from rotating source addresses, but a shared limiter is still required for multi-instance deployments.
-- Source inspection of `server.ts` found no import or mount of this router. The routes are therefore not exposed by the main server at this stage.
+- Source inspection confirms the router is imported and mounted by `server.ts` only when `STAFF_ATTENDANCE_QR_SQL_ENABLED=true`. The gate also requires explicit stable session-secret and SQL account/session cutover flags; the routes remain disabled by default.
 - The QR router's dependencies are designed to call the SQL transaction services. Do not mount or enable it until the JSON account/session cutover, database configuration, distributed rate limiter, and end-to-end route tests are ready.
 

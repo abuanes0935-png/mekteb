@@ -183,6 +183,7 @@ export function ReportsPage() {
           </div>
           <p className="text-xs text-muted-foreground">{t('clickForDetails')}</p>
         </div>
+        <p className="mt-3 text-xs text-muted-foreground">{t('reportsScopeNote')}</p>
       </Card>
 
       {loading || !report ? (

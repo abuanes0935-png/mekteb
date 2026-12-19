@@ -48,7 +48,8 @@
     "test:account-backfill-cli": "tsx --test src/db/accountBackfillCli.test.ts",
     "test:signed-session-token": "tsx --test src/shared/signedSessionToken.test.ts",
     "test:sql-session-auth": "tsx --test src/db/sqlSessionAuth.test.ts",
-    "test:staff-attendance-qr-router": "tsx --test src/shared/staffAttendanceQrRouter.test.ts"
+    "test:staff-attendance-qr-router": "tsx --test src/shared/staffAttendanceQrRouter.test.ts",
+    "audit:account-references": "tsx scripts/audit-account-references.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

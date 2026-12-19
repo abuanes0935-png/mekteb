@@ -107,6 +107,7 @@ export async function findSqlAccountForAuth(
     first.id !== userId ||
     typeof first.email_normalized !== 'string' ||
     typeof first.password_hash !== 'string' ||
+    !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(first.password_hash) ||
     typeof first.full_name !== 'string' ||
     typeof first.phone !== 'string' ||
     first.is_active !== true ||

@@ -60,7 +60,7 @@ The Finance ledger and related SQL-backed records use PostgreSQL. This is a sepa
 - Set the same locally-held 32-byte `BACKUP_ENCRYPTION_KEY` used by the other backup scripts. Never paste the key or database password into chat or commit either value.
 - Run: `BACKUP_ENCRYPTION_KEY="$BACKUP_ENCRYPTION_KEY" npm run backup:postgres`.
 - The script runs `pg_dump` in custom format, encrypts the result with AES-256-GCM, decrypts and verifies its SHA-256 and byte-for-byte contents in memory, then writes a new `.postgres-backup.enc` file with restrictive permissions.
-- `POSTGRES_BACKUP_MAX_BYTES` optionally sets a maximum uncompressed dump size in bytes (default 1 GiB). The current implementation buffers the dump in memory, so use a conservative limit appropriate to available RAM.
+- `POSTGRES_BACKUP_MAX_BYTES` optionally sets a maximum uncompressed dump size in bytes (default 256 MiB). The current implementation buffers the dump in memory, so use a conservative limit appropriate to available RAM.
 - The encrypted file is written under `private-backups/` by default. Keep the encryption key in a separate secure location.
 
 **Restore is not automated or verified by this utility.** Do not treat a successful encrypted file write as proof that a database can be restored. A restore procedure must first decrypt the backup securely and use `pg_restore` against an isolated, disposable PostgreSQL database. Validate schema, row counts, and application-level records there before relying on the backup. Never test a restore against production.

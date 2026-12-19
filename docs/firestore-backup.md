@@ -63,6 +63,14 @@ The Finance ledger and related SQL-backed records use PostgreSQL. This is a sepa
 - `POSTGRES_BACKUP_MAX_BYTES` optionally sets a maximum uncompressed dump size in bytes (default 256 MiB). The current implementation buffers the dump in memory, so use a conservative limit appropriate to available RAM.
 - The encrypted file is written under `private-backups/` by default. Keep the encryption key in a separate secure location.
 
-**Restore is not automated or verified by this utility.** Do not treat a successful encrypted file write as proof that a database can be restored. A restore procedure must first decrypt the backup securely and use `pg_restore` against an isolated, disposable PostgreSQL database. Validate schema, row counts, and application-level records there before relying on the backup. Never test a restore against production.
+**Database restore is not automated or verified.** The separate decryption utility validates the encrypted container, payload format, byte length, and SHA-256 before writing a local custom-format dump file with restrictive permissions. It never runs `pg_restore` and refuses to overwrite an existing output file.
+
+To prepare a dump for an isolated restore, set `POSTGRES_BACKUP_FILE` to the encrypted backup path, `POSTGRES_RESTORE_FILE` to a new local output path, and `BACKUP_ENCRYPTION_KEY` in the trusted terminal, then run:
+
+```sh
+npm run decrypt:postgres-backup
+```
+
+After verifying the generated dump, use `pg_restore` manually against an isolated, disposable PostgreSQL database (never production). Validate schema, row counts, and application-level records there before relying on the backup. This decryption step is not itself a restore test.
 
 The PostgreSQL backup does not include Firestore, the app JSON store, or Firebase Storage/external media. All four scopes need independent backup and restore validation.

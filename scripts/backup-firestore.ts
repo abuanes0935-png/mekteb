@@ -94,7 +94,7 @@ async function main(): Promise<void> {
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const authTag = cipher.getAuthTag();
-  const fileBytes = Buffer.concat([Buffer.from('ALFALAH-FS-BACKUP-V1\\0', 'utf8'), iv, authTag, ciphertext]);
+  const fileBytes = Buffer.concat([Buffer.from('ALFALAH-FS-BACKUP-V1\0', 'utf8'), iv, authTag, ciphertext]);
 
   // Verify the encrypted payload before writing any backup file.
   const verifier = createDecipheriv('aes-256-gcm', key, iv);

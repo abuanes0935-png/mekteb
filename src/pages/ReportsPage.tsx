@@ -93,6 +93,8 @@ export function ReportsPage() {
       );
       setReport(res);
     } catch (err) {
+      // Never leave a previous range's report visible after the requested range fails.
+      setReport(null);
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(msg === 'MAX_RANGE' ? t('maxRange') : msg);
     } finally {

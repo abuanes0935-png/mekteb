@@ -137,6 +137,72 @@ export async function findSqlAccountForAuth(
   };
 }
 
+/** Resolve an active account for email/password sign-in using normalized email. */
+export async function findSqlAccountByEmailForAuth(
+  client: PoolClient,
+  emailInput: unknown
+): Promise<AccountRecord | null> {
+  if (typeof emailInput !== 'string' || !emailInput.trim() || emailInput.length > 320) {
+    throw new Error('Email must be a non-empty string of at most 320 characters.');
+  }
+  const email = emailInput.trim().toLowerCase();
+  const result = await client.query<{
+    id: string;
+    email_normalized: string;
+    password_hash: string;
+    full_name: string;
+    phone: string;
+    is_active: boolean;
+    student_id: string | null;
+    student_pin_hash: string | null;
+    created_at: Date;
+    sessions_revoked_before: Date | null;
+    role: string | null;
+  }>(
+    'SELECT a.id, a.email_normalized, a.password_hash, a.full_name, a.phone, a.is_active, ' +
+      'a.student_id, a.student_pin_hash, a.created_at, a.sessions_revoked_before, r.role ' +
+      'FROM app_accounts a LEFT JOIN app_account_roles r ON r.user_id = a.id ' +
+      'WHERE a.email_normalized = $1 AND a.deleted_at IS NULL AND a.is_active = TRUE ' +
+      'ORDER BY r.role FOR SHARE OF a',
+    [email]
+  );
+  if (!result.rows.length) return null;
+  const first = result.rows[0];
+  if (
+    typeof first.id !== 'string' || !first.id.trim() || first.id.trim() !== first.id ||
+    first.email_normalized !== email ||
+    typeof first.password_hash !== 'string' ||
+    typeof first.full_name !== 'string' ||
+    typeof first.phone !== 'string' ||
+    first.is_active !== true ||
+    !(first.created_at instanceof Date) ||
+    !Number.isFinite(first.created_at.getTime())
+  ) {
+    throw new Error('SQL account auth record is malformed.');
+  }
+  const roles = result.rows.map((row) => row.role).filter((role): role is string => role !== null);
+  if (!roles.length || roles.some((role) => !isValidRole(role)) || new Set(roles).size !== roles.length) {
+    throw new Error('SQL account auth roles are malformed.');
+  }
+  const revokedBefore = first.sessions_revoked_before ?? null;
+  if (revokedBefore !== null && (!(revokedBefore instanceof Date) || !Number.isFinite(revokedBefore.getTime()))) {
+    throw new Error('SQL account session revocation cutoff is malformed.');
+  }
+  return {
+    id: first.id,
+    email: first.email_normalized,
+    password: first.password_hash,
+    full_name: first.full_name,
+    phone: first.phone,
+    is_active: true,
+    roles,
+    student_id: first.student_id,
+    student_pin_hash: first.student_pin_hash,
+    sessions_revoked_before: revokedBefore?.getTime(),
+    created_at: first.created_at.toISOString(),
+  };
+}
+
 export async function lockEligibleSqlStaffAccount(
   client: PoolClient,
   userId: string

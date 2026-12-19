@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
-const MAGIC = Buffer.from('ALFALAH-FS-BACKUP-V1\\0', 'utf8');
+const MAGIC = Buffer.from('ALFALAH-FS-BACKUP-V1\0', 'utf8');
 const IV_LENGTH = 12;
 const TAG_LENGTH = 16;
 

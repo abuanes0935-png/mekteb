@@ -8045,10 +8045,11 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
-    const [removed] = db.ustazSlots.splice(idx, 1);
-    db.studentMeetingAssignments = db.studentMeetingAssignments.filter((a) => a.slot_id !== removed.id);
+    // Keep the slot and its assignment history; deactivate instead of hard-deleting.
+    // Existing student assignments may still need their original meeting details for audit/history.
+    db.ustazSlots[idx].is_active = false;
     saveDb();
-    res.json({ ok: true });
+    res.json({ ok: true, deactivated: true });
   });
 
   app.post('/api/meetings/dispatch-link/:assignmentId', requireAuth, (req: AuthedRequest, res) => {

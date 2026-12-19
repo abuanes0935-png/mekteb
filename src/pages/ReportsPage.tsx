@@ -93,6 +93,8 @@ export function ReportsPage() {
       );
       setReport(res);
     } catch (err) {
+      // Never leave a previous range's report visible after the requested range fails.
+      setReport(null);
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(msg === 'MAX_RANGE' ? t('maxRange') : msg);
     } finally {
@@ -181,6 +183,7 @@ export function ReportsPage() {
           </div>
           <p className="text-xs text-muted-foreground">{t('clickForDetails')}</p>
         </div>
+        <p className="mt-3 text-xs text-muted-foreground">{t('reportsScopeNote')}</p>
       </Card>
 
       {loading || !report ? (

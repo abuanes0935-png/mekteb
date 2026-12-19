@@ -102,3 +102,12 @@ The payroll write path only creates a ledger expense when the aggregate net amou
 - Tuition payments remain unavailable in the PostgreSQL view: `finance_tuition_records` contains student fee/profile information, not individual tuition payment records. The report explicitly labels this source as unsupported rather than displaying a misleading zero.
 - The PostgreSQL snapshot can reveal the database's current mirror state, but because source and ledger writes are not yet committed atomically together, a discrepancy may reflect an asynchronous mirror delay as well as a true accounting inconsistency.
 - No live database connection, production data, or deployed runtime was available for verification. CI validates code, not actual PostgreSQL schema availability or runtime data.
+
+
+## Normalized tuition schema alignment — 2026-12-18
+
+- Added Drizzle table declarations in `src/db/schema.ts` for the additive tuition migration: charges, payments, allocations, proof metadata, adjustments, receipt sequences, and idempotency keys.
+- The declarations describe the migration's PostgreSQL columns and relationships; database CHECK constraints and indexes remain defined by `drizzle/0004_normalized_tuition_payments.sql`.
+- This is schema/code alignment only. The migration has not been executed, no legacy JSON tuition payments have been imported, and no existing tuition-payment route has been switched to SQL.
+- The PostgreSQL reconciliation endpoint continues to mark tuition unavailable until the normalized table exists and a safe transactional read path is implemented.
+- Do not apply the migration to staging or production until the documented backup, staging rehearsal, student-ID reconciliation, receipt policy, and Finance sign-off requirements are met.

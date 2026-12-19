@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
+import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -84,6 +85,7 @@ import {
   upsertSqlTuitionRecord,
 } from './src/db/financeStore.ts';
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
+import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -99,6 +101,12 @@ import {
   submissionTarget,
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
+import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
+import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
+import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
+import { createStaffAttendanceQrRouter } from './src/shared/staffAttendanceQrRouter.ts';
+import { resolveSqlSessionFromToken } from './src/db/sqlSessionAuth.ts';
+import { withSqlTransaction } from './src/db/transaction.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -180,43 +188,44 @@ const SESSION_SIGNING_SECRET =
   (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-function passwordVersionTag(storedPassword: string): string {
-  return crypto.createHash('sha256').update(storedPassword || '', 'utf8').digest('hex').slice(0, 12);
-}
-
-function issueSessionToken(user: AccountRecord, role: Role): string {
+function registerSession(
+  db: ReturnType<typeof loadDb>,
+  account: AccountRecord,
+  role: Role
+): string {
   const now = Date.now();
-  const payload = {
-    uid: user.id,
-    role,
-    pv: passwordVersionTag(user.password),
-    iat: now,
-    exp: now + SESSION_TTL_MS,
-    jti: crypto.randomBytes(8).toString('hex'),
-  };
-  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(b64).digest('base64url');
-  return `v2.${b64}.${sig}`;
-}
-
-function registerSession(db: ReturnType<typeof loadDb>, account: AccountRecord, role: Role): string {
-  const now = Date.now();
-  for (const [k, s] of Object.entries(db.sessions)) {
-    const createdMs = Date.parse(s.createdAt);
+  for (const [key, session] of Object.entries(db.sessions)) {
+    const createdMs = Date.parse(session.createdAt);
     if (!Number.isFinite(createdMs) || now - createdMs > SESSION_TTL_MS) {
-      delete db.sessions[k];
+      delete db.sessions[key];
     }
   }
   const sameRoleEntries = Object.entries(db.sessions)
-    .filter(([, s]) => s.userId === account.id && s.role === role)
+    .filter(([, session]) => session.userId === account.id && session.role === role)
     .sort((a, b) => (a[1].createdAt < b[1].createdAt ? -1 : 1));
   while (sameRoleEntries.length >= 8) {
     const oldest = sameRoleEntries.shift();
     if (oldest) delete db.sessions[oldest[0]];
   }
   const token = issueSessionToken(account, role);
-  db.sessions[token] = { userId: account.id, role, createdAt: new Date(now).toISOString() };
+  db.sessions[token] = {
+    userId: account.id,
+    role,
+    createdAt: new Date(now).toISOString(),
+  };
   return token;
+}
+
+function issueSessionToken(user: AccountRecord, role: Role): string {
+  const now = Date.now();
+  return signSignedSessionToken({
+    uid: user.id,
+    role,
+    pv: passwordVersionTag(user.password),
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+    jti: crypto.randomBytes(8).toString('hex'),
+  }, SESSION_SIGNING_SECRET);
 }
 
 function resolveSessionFromToken(
@@ -239,45 +248,18 @@ function resolveSessionFromToken(
     }
     return { user, role: sess.role, issuedAtMs: createdMs };
   }
-  if (!token.startsWith('v2.')) return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [, b64, sig] = parts;
-  if (!b64 || !sig) return null;
-  try {
-    const expectedSig = crypto
-      .createHmac('sha256', SESSION_SIGNING_SECRET)
-      .update(b64)
-      .digest('base64url');
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    const actualBuf = Buffer.from(sig, 'utf8');
-    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-      return null;
-    }
-    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8')) as {
-      uid?: string;
-      role?: Role;
-      pv?: string;
-      iat?: number;
-      exp?: number;
-    };
-    if (!payload.uid || typeof payload.exp !== 'number' || typeof payload.iat !== 'number') {
-      return null;
-    }
-    if (Date.now() > payload.exp) return null;
-    const user = db.accounts.find((a) => a.id === payload.uid && a.is_active);
-    if (!user) return null;
-    if (payload.pv !== passwordVersionTag(user.password)) return null;
-    if (user.sessions_revoked_before && payload.iat < user.sessions_revoked_before) return null;
-    db.sessions[token] = {
-      userId: user.id,
-      role: payload.role,
-      createdAt: new Date(payload.iat).toISOString(),
-    };
-    return { user, role: payload.role, issuedAtMs: payload.iat };
-  } catch {
-    return null;
-  }
+  const payload = verifySignedSessionToken(token, SESSION_SIGNING_SECRET);
+  if (!payload) return null;
+  const user = db.accounts.find((a) => a.id === payload.uid && a.is_active);
+  if (!user) return null;
+  if (payload.pv !== passwordVersionTag(user.password)) return null;
+  if (user.sessions_revoked_before && payload.iat < user.sessions_revoked_before) return null;
+  db.sessions[token] = {
+    userId: user.id,
+    role: payload.role,
+    createdAt: new Date(payload.iat).toISOString(),
+  };
+  return { user, role: payload.role, issuedAtMs: payload.iat };
 }
 
 function hashStudentLinkToken(rawToken: string): string {
@@ -858,44 +840,23 @@ function getToken(req: Request): string | null {
   return null;
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const token = getToken(req);
-  if (!token) {
-    res.status(401).json({ error: 'Not signed in' });
-    return;
+const requireAuth = createSessionAuthMiddleware({ getDb: loadDb, resolveSession: resolveSessionFromToken });
+
+const requireSqlAuth = createSessionAuthMiddleware({
+  getDb: () => null,
+  resolveSession: (_db, token) =>
+    withSqlTransaction((client) => resolveSqlSessionFromToken(client, token, SESSION_SIGNING_SECRET)),
+});
+
+if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.trim().length < 32) {
+    throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires an explicitly configured SESSION_SECRET of at least 32 characters.');
   }
-  const db = loadDb();
-  const resolved = resolveSessionFromToken(db, token);
-  if (!resolved) {
-    res.status(401).json({ error: 'Session expired' });
-    return;
+  if (process.env.SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE !== 'true') {
+    throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires verified SQL account/session cutover.');
   }
-  const user = resolved.user;
-  const requestedRole = (req.headers['x-active-role'] as string | undefined) || (req.query.role as string | undefined);
-  if (isValidRole(requestedRole)) {
-    if (!user.roles.includes(requestedRole)) {
-      res.status(403).json({ error: 'Role access denied' });
-      return;
-    }
-    if (isAdminOrOwnerRole(requestedRole) && !isExclusiveAdminEmail(user.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    req.activeRole = requestedRole;
-  } else {
-    const fallbackRole =
-      (resolved.role && user.roles.includes(resolved.role) ? resolved.role : undefined) ??
-      user.roles.find((r) => !isAdminOrOwnerRole(r) || isExclusiveAdminEmail(user.email)) ??
-      user.roles[0];
-    if (isAdminOrOwnerRole(fallbackRole) && !isExclusiveAdminEmail(user.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    req.activeRole = fallbackRole;
-  }
-  req.authUser = user;
-  next();
 }
+
 
 const PAYROLL_STAFF_ROLES: Role[] = [
   'admin',
@@ -934,6 +895,13 @@ function parseMinutesHHMM(hhmm: string): number | null {
   const [h, m] = hhmm.split(':').map(Number);
   if (h < 0 || h > 23 || m < 0 || m > 59) return null;
   return h * 60 + m;
+}
+
+function isValidSlotTimeRange(startTime: string, endTime: string): boolean {
+  const start = parseMinutesHHMM(startTime);
+  const end = parseMinutesHHMM(endTime);
+  // Overnight classes are supported; identical times are ambiguous and rejected.
+  return start !== null && end !== null && start !== end;
 }
 
 function isValidMeetingUrl(raw: string): boolean {
@@ -1679,8 +1647,16 @@ function isSlotDueWindow(startTime: string, endTime: string, nowMinutes: number)
 }
 
 function countSlotOccupancy(db: ReturnType<typeof loadDb>, slotId: string, excludeUserId?: string): number {
+  const activeStudentIds = new Set(
+    db.accounts
+      .filter((account) => account.is_active && account.roles.includes('student'))
+      .map((account) => account.id)
+  );
   return db.studentMeetingAssignments.filter(
-    (a) => a.slot_id === slotId && (!excludeUserId || a.student_user_id !== excludeUserId)
+    (assignment) =>
+      assignment.slot_id === slotId &&
+      activeStudentIds.has(assignment.student_user_id) &&
+      (!excludeUserId || assignment.student_user_id !== excludeUserId)
   ).length;
 }
 
@@ -1795,6 +1771,13 @@ function deliverDueMeetingLinkIfTime(
   forceNow = false
 ): boolean {
   if (!isValidMeetingUrl(assignment.meeting_link)) return false;
+  const studentAccount = db.accounts.find(
+    (account) => account.id === assignment.student_user_id && account.is_active && account.roles.includes('student')
+  );
+  const ustazAccount = db.accounts.find(
+    (account) => account.id === assignment.ustaz_id && account.is_active && account.roles.includes('ustaz')
+  );
+  if (!studentAccount || !ustazAccount) return false;
   const dueNow = isSlotDueWindow(assignment.scheduled_time, assignment.end_time, timeInfo.minutes);
   const alreadySentToday = assignment.last_link_sent_date === timeInfo.date;
   if (!forceNow && (!dueNow || alreadySentToday)) {
@@ -1824,11 +1807,8 @@ function assignStudentToSlot(
   timeInfo: { time: string; date: string; minutes: number }
 ): { assignment: StudentMeetingAssignment; linkDispatched: boolean } {
   const st = ensureStudentRecordForAccount(db, account, slot.ustaz_id);
-  const matchingGroup = db.groups.find((g) => g.ustaz_id === slot.ustaz_id);
-  if (matchingGroup) {
-    st.group_id = matchingGroup.id;
-  }
-
+  // A meeting-slot assignment must not silently move a student into another
+  // group: group membership controls supervisor visibility and ownership.
   const nowIso = new Date().toISOString();
   let assignment = db.studentMeetingAssignments.find((a) => a.student_user_id === account.id);
   if (!assignment) {
@@ -2073,6 +2053,14 @@ async function startServer() {
   app.use('/api/live/public', applyPublicWebsiteCors);
   // Exact-origin CORS for explicitly configured portal domains (e.g. Altcloud + VITE_API_BASE_URL)
   app.use('/api', applyConfiguredPortalCors);
+
+  // SQL-backed staff QR endpoints remain disabled until account/session cutover is prepared.
+  if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {
+    app.use('/api', createStaffAttendanceQrRouter({
+      requireAuth: requireSqlAuth,
+      withTransaction: withSqlTransaction,
+    }));
+  }
 
   // Auth & setup endpoints
   app.get('/api/auth/setup-status', (_req, res) => {
@@ -5651,18 +5639,13 @@ async function startServer() {
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
       && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt
       && paidAt <= getTrustedEthiopiaTimeInfo().date;
-    const imageMatch = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
-    const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
-    const imageFormatValid = !!(imageMatch && imageBytes && (
-      (imageMatch[1] === 'jpeg' && imageBytes.length >= 3 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8 && imageBytes[2] === 0xff)
-      || (imageMatch[1] === 'png' && imageBytes.length >= 8 && imageBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
-      || (imageMatch[1] === 'webp' && imageBytes.length >= 12 && imageBytes.toString('ascii', 0, 4) === 'RIFF' && imageBytes.toString('ascii', 8, 12) === 'WEBP')
-    ));
+    // Reuse the bounded decoder so oversized base64 is rejected before Buffer allocation.
+    const decodedImage = decodeTuitionProofImageDataUrl(image);
     if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000
       || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
       || !['telebirr', 'bank'].includes(String(method))
       || reference.length > 120 || !validDate
-      || !imageMatch || !imageBytes || !imageFormatValid || imageBytes.length < 100 || imageBytes.length > 2 * 1024 * 1024) {
+      || !decodedImage) {
       res.status(400).json({ error: 'Enter valid payment details and upload a JPG, PNG or WebP image up to 2 MB' });
       return;
     }
@@ -5706,6 +5689,14 @@ async function startServer() {
     res.status(201).json({ proof: { ...proof, image_data_url: undefined } });
   });
 
+  app.get('/api/finance/tuition-proofs/:id/image', requireAuth, (req: AuthedRequest, res) => {
+    handleTuitionProofImageRequest(
+      { proofId: req.params.id, role: req.activeRole },
+      (proofId) => loadDb().studentTuitionProofs.find((item) => item.id === proofId),
+      res
+    );
+  });
+
   app.get('/api/finance/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {
     if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
       res.status(403).json({ error: 'Forbidden' });
@@ -5716,7 +5707,11 @@ async function startServer() {
     // approved/rejected receipt images on every page load.
     const proofs = db.studentTuitionProofs
       .filter((item) => item.status === 'pending')
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((item) => {
+        const { image_data_url: _imageDataUrl, ...safeProof } = item;
+        return safeProof;
+      });
     res.json({ proofs });
   });
 
@@ -7698,8 +7693,14 @@ async function startServer() {
       studentProfile,
       newlyAssigned: studentResult.newlyAssigned,
       linkJustDispatched: studentResult.linkJustDispatched,
-      // Students see only their assigned meeting link; never expose every Ustaz slot/link.
-      openSlots: role === 'student' ? [] : openSlots,
+      // Students see only their assigned meeting link. Operators may choose an
+      // available slot for scheduling, but do not need the underlying meeting URL.
+      openSlots:
+        !perms.assignStudentSchedules(role) && !perms.manageUstazSlots(role)
+          ? []
+          : role === 'operator'
+          ? openSlots.map((slot) => ({ ...slot, meeting_link: '' }))
+          : openSlots,
       manageSlots,
       assignments: enrichedAssignments,
       studentsForScheduling: schedulableStudents,
@@ -7787,6 +7788,14 @@ async function startServer() {
       const candidate = db.ustazSlots.find((s) => s.id === slot_id && s.is_active);
       if (!candidate) {
         res.status(404).json({ error: 'Open slot not found' });
+        return;
+      }
+      const slotUstaz = db.accounts.find(
+        (a) => a.id === candidate.ustaz_id && a.is_active && a.roles.includes('ustaz')
+      );
+      if (!slotUstaz || !isValidSlotTimeRange(candidate.start_time, candidate.end_time) ||
+          !isValidMeetingUrl(candidate.meeting_link)) {
+        res.status(400).json({ error: 'Selected slot is not valid or its Ustaz is inactive' });
         return;
       }
       chosenSlot = candidate;
@@ -7921,8 +7930,8 @@ async function startServer() {
       res.status(400).json({ error: 'Valid active Ustaz account required' });
       return;
     }
-    if (!start_time || parseMinutesHHMM(start_time) === null || !end_time || parseMinutesHHMM(end_time) === null) {
-      res.status(400).json({ error: 'Valid HH:mm start/end times required' });
+    if (!start_time || !end_time || !isValidSlotTimeRange(start_time, end_time)) {
+      res.status(400).json({ error: 'Valid, different HH:mm start/end times required' });
       return;
     }
     const resolvedLink = (meeting_link?.trim() || 'https://meet.google.com/').slice(0, 300);
@@ -7967,6 +7976,17 @@ async function startServer() {
       return;
     }
     const { label, start_time, end_time, meeting_link, max_students, is_active } = req.body as Partial<UstazSlot>;
+    const nextStartTime = start_time ?? slot.start_time;
+    const nextEndTime = end_time ?? slot.end_time;
+    const nextMeetingLink = meeting_link === undefined ? slot.meeting_link : meeting_link.trim();
+    const meetingDetailsChanged =
+      nextStartTime !== slot.start_time ||
+      nextEndTime !== slot.end_time ||
+      nextMeetingLink !== slot.meeting_link;
+    if (!isValidSlotTimeRange(nextStartTime, nextEndTime)) {
+      res.status(400).json({ error: 'Valid, different HH:mm start/end times required' });
+      return;
+    }
     if (label !== undefined && label.trim()) slot.label = label.trim().slice(0, 160);
     if (start_time !== undefined) {
       if (parseMinutesHHMM(start_time) === null) {
@@ -8004,6 +8024,11 @@ async function startServer() {
         a.end_time = slot.end_time;
         a.slot_label = slot.label;
         a.meeting_link = slot.meeting_link;
+        if (meetingDetailsChanged) {
+          // Allow the updated meeting details to be delivered at the next due window.
+          a.last_link_sent_date = null;
+          a.last_link_sent_at = null;
+        }
         a.updated_at = nowIso;
       }
     }
@@ -8030,10 +8055,11 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
-    const [removed] = db.ustazSlots.splice(idx, 1);
-    db.studentMeetingAssignments = db.studentMeetingAssignments.filter((a) => a.slot_id !== removed.id);
+    // Keep the slot and its assignment history; deactivate instead of hard-deleting.
+    // Existing student assignments may still need their original meeting details for audit/history.
+    db.ustazSlots[idx].is_active = false;
     saveDb();
-    res.json({ ok: true });
+    res.json({ ok: true, deactivated: true });
   });
 
   app.post('/api/meetings/dispatch-link/:assignmentId', requireAuth, (req: AuthedRequest, res) => {
@@ -8052,6 +8078,24 @@ async function startServer() {
     if (role === 'ustaz' && assignment.ustaz_id !== user.id) {
       res.status(403).json({ error: 'Forbidden' });
       return;
+    }
+    if (role === 'supervisor') {
+      const studentRecord =
+        (assignment.student_id
+          ? db.students.find((student) => student.id === assignment.student_id)
+          : undefined) ??
+        db.students.find((student) => student.user_id === assignment.student_user_id);
+      const supervisorGroupIds = new Set(
+        db.groups.filter((group) => group.supervisor_id === user.id).map((group) => group.id)
+      );
+      const canManageAssignment =
+        !!studentRecord &&
+        ((!!studentRecord.group_id && supervisorGroupIds.has(studentRecord.group_id)) ||
+          studentRecord.registered_by === user.id);
+      if (!canManageAssignment) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
     }
     const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
     const timeInfo = getLocalTimeInfo(localTime, localDate);
@@ -11377,28 +11421,15 @@ async function startServer() {
     const nowIso = new Date().toISOString();
     const cleanNote = note?.trim().slice(0, 400);
 
-    let record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
-    if (!record) {
-      record = {
-        id: makeId('att'),
-        user_id: user.id,
-        user_name: user.full_name || user.email,
-        role,
-        date: timeInfo.date,
-        status: 'present',
-        check_in_time: timeInfo.time,
-        check_out_time: timeInfo.time,
-        note: cleanNote ?? '',
-        marked_by: user.id,
-        created_at: nowIso,
-        updated_at: nowIso,
-      };
-      db.staffAttendance.unshift(record);
-    } else {
-      record.check_out_time = timeInfo.time;
-      if (cleanNote) record.note = cleanNote;
-      record.updated_at = nowIso;
+    const record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
+    if (!canCheckOutStaffAttendance(record)) {
+      res.status(409).json({ error: 'A valid check-in is required before checking out, and only one check-out is allowed per day' });
+      return;
     }
+
+    record.check_out_time = timeInfo.time;
+    if (cleanNote) record.note = cleanNote;
+    record.updated_at = nowIso;
 
     saveDb();
     res.json({ record });

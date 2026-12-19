@@ -169,6 +169,26 @@ test('finds an active SQL account by normalized email for password sign-in', asy
   });
 });
 
+test('email sign-in lookup rejects malformed password hash records', async () => {
+  const malformed = fakeClient(() => ({ rows: [{
+    id: 'staff-1',
+    email_normalized: 'staff@example.test',
+    password_hash: 'not-a-scrypt-hash',
+    full_name: 'Staff One',
+    phone: '',
+    is_active: true,
+    student_id: null,
+    student_pin_hash: null,
+    created_at: new Date('2026-01-01T00:00:00.000Z'),
+    sessions_revoked_before: null,
+    role: 'finance',
+  }] }));
+  await assert.rejects(
+    () => findSqlAccountByEmailForAuth(malformed.client, 'staff@example.test'),
+    /auth record is malformed/
+  );
+});
+
 test('email sign-in lookup rejects malformed input, missing accounts and invalid role rows', async () => {
   const missing = fakeClient(() => ({ rows: [] }));
   await assert.rejects(() => findSqlAccountByEmailForAuth(missing.client, '  '), /Email/);

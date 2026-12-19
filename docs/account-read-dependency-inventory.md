@@ -1,13 +1,13 @@
 # Account read-dependency inventory
 
-Date: 2026-12-18
+Date: 2026-12-19
 Inspected file: `server.ts`
-Observed source revision: `8d9eb0424abd7a96742c192c31bd2c03ba209b29`
-Method: reproducible source scan using `npm run audit:account-references`; matches `db.accounts` and `loadDb().accounts` syntactically, including repeated references on a line.
+Observed source revision: `50302da43162a5c0a45f0ad84a78e61f995d3503`
+Method: reproducible source scan using `npm run audit:account-references`; matches `db.accounts` and `loadDb().accounts` syntactically, including repeated references on a line. The scan reports 72 direct references across 70 matching lines in this revision. The audit script now uses working line/identifier matching and supports `--fail-on-account-reads` as a future cutover gate. CI runs the non-blocking inventory command so remaining debt stays visible.
 
 ## Finding
 
-The account/session migration is not only an authentication-route change. The current server has 70 direct account collection references (70 matching lines in the current branch snapshot) across authentication, setup, users, teaching assignments, student/group management, payroll, finance reports, attendance, study operations, and dashboard/report data.
+The account/session migration is not only an authentication-route change. The inspected server revision has 72 direct account collection references (70 matching lines in that snapshot) across authentication, setup, users, teaching assignments, student/group management, payroll, finance reports, attendance, study operations, and dashboard/report data.
 
 A partial cutover of login/session resolution while other routes continue reading `db.accounts` would create two competing views of account identity, activation, and role membership. A cache or generic `saveDb()` bridge would not provide transactionally consistent account state.
 

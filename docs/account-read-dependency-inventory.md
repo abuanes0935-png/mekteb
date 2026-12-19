@@ -2,12 +2,12 @@
 
 Date: 2026-12-18
 Inspected file: `server.ts`
-Observed source revision: `480861a41890fa6cb5eba3efbb86b59d796a9d86`
-Method: source scan for direct `db.accounts` and `loadDb().accounts` references.
+Observed source revision: `8d9eb0424abd7a96742c192c31bd2c03ba209b29`
+Method: reproducible source scan using `npm run audit:account-references`; matches `db.accounts` and `loadDb().accounts` syntactically, including repeated references on a line.
 
 ## Finding
 
-The account/session migration is not only an authentication-route change. The current server has approximately 70 direct account collection references across authentication, setup, users, teaching assignments, student/group management, payroll, finance reports, attendance, study operations, and dashboard/report data.
+The account/session migration is not only an authentication-route change. The current server has 70 direct account collection references (70 matching lines in the current branch snapshot) across authentication, setup, users, teaching assignments, student/group management, payroll, finance reports, attendance, study operations, and dashboard/report data.
 
 A partial cutover of login/session resolution while other routes continue reading `db.accounts` would create two competing views of account identity, activation, and role membership. A cache or generic `saveDb()` bridge would not provide transactionally consistent account state.
 

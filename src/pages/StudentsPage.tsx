@@ -165,6 +165,8 @@ export function StudentsPage() {
       const res = await apiFetch<{ students: Student[] }>('/api/students', { role: activeRole });
       setStudents(res.students);
     } catch (err) {
+      // Avoid retaining another role's or earlier request's student list on failure.
+      setStudents([]);
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);

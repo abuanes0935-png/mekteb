@@ -897,6 +897,13 @@ function parseMinutesHHMM(hhmm: string): number | null {
   return h * 60 + m;
 }
 
+function isValidSlotTimeRange(startTime: string, endTime: string): boolean {
+  const start = parseMinutesHHMM(startTime);
+  const end = parseMinutesHHMM(endTime);
+  // Overnight classes are supported; identical times are ambiguous and rejected.
+  return start !== null && end !== null && start !== end;
+}
+
 function isValidMeetingUrl(raw: string): boolean {
   try {
     const u = new URL(raw.trim());
@@ -7762,6 +7769,14 @@ async function startServer() {
         res.status(404).json({ error: 'Open slot not found' });
         return;
       }
+      const slotUstaz = db.accounts.find(
+        (a) => a.id === candidate.ustaz_id && a.is_active && a.roles.includes('ustaz')
+      );
+      if (!slotUstaz || !isValidSlotTimeRange(candidate.start_time, candidate.end_time) ||
+          !isValidMeetingUrl(candidate.meeting_link)) {
+        res.status(400).json({ error: 'Selected slot is not valid or its Ustaz is inactive' });
+        return;
+      }
       chosenSlot = candidate;
     }
 
@@ -7894,8 +7909,8 @@ async function startServer() {
       res.status(400).json({ error: 'Valid active Ustaz account required' });
       return;
     }
-    if (!start_time || parseMinutesHHMM(start_time) === null || !end_time || parseMinutesHHMM(end_time) === null) {
-      res.status(400).json({ error: 'Valid HH:mm start/end times required' });
+    if (!start_time || !end_time || !isValidSlotTimeRange(start_time, end_time)) {
+      res.status(400).json({ error: 'Valid, different HH:mm start/end times required' });
       return;
     }
     const resolvedLink = (meeting_link?.trim() || 'https://meet.google.com/').slice(0, 300);
@@ -7940,6 +7955,12 @@ async function startServer() {
       return;
     }
     const { label, start_time, end_time, meeting_link, max_students, is_active } = req.body as Partial<UstazSlot>;
+    const nextStartTime = start_time ?? slot.start_time;
+    const nextEndTime = end_time ?? slot.end_time;
+    if (!isValidSlotTimeRange(nextStartTime, nextEndTime)) {
+      res.status(400).json({ error: 'Valid, different HH:mm start/end times required' });
+      return;
+    }
     if (label !== undefined && label.trim()) slot.label = label.trim().slice(0, 160);
     if (start_time !== undefined) {
       if (parseMinutesHHMM(start_time) === null) {

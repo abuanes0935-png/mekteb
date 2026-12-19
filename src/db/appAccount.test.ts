@@ -177,7 +177,7 @@ test('email sign-in lookup rejects malformed input, missing accounts and invalid
   const malformed = fakeClient(() => ({ rows: [{
     id: 'staff-1',
     email_normalized: 'staff@example.test',
-    password_hash: 'hash',
+    password_hash: 'scrypt:' + 'a'.repeat(32) + ':' + 'b'.repeat(128),
     full_name: 'Staff One',
     phone: '',
     is_active: true,

@@ -17,6 +17,7 @@ export interface StaffAttendanceAccountPreflight {
     inactiveAccounts: number;
     studentOnlyAccounts: number;
     invalidAccountFields: number;
+    invalidQrEligibilityFields: number;
   };
   safeToIssueQr: boolean;
   safeToMigrateAccounts: boolean;
@@ -46,6 +47,7 @@ export function inspectStaffAttendanceAccountSnapshot(
     inactiveAccounts: 0,
     studentOnlyAccounts: 0,
     invalidAccountFields: 0,
+    invalidQrEligibilityFields: 0,
   };
 
   const validIdCounts = new Map<string, number>();
@@ -71,6 +73,7 @@ export function inspectStaffAttendanceAccountSnapshot(
       issues.invalidEmails++;
       issues.missingPasswordHashes++;
       issues.invalidAccountFields++;
+      issues.invalidQrEligibilityFields++;
       continue;
     }
 
@@ -98,9 +101,9 @@ export function inspectStaffAttendanceAccountSnapshot(
       issues.invalidStudentPinHashes++;
     }
 
+    if (typeof raw.is_active !== 'boolean') issues.invalidQrEligibilityFields++;
     const createdAt = typeof raw.created_at === 'string' ? new Date(raw.created_at) : new Date(Number.NaN);
     if (
-      typeof raw.is_active !== 'boolean' ||
       typeof raw.full_name !== 'string' || !raw.full_name.trim() || raw.full_name.length > 256 ||
       (raw.phone != null && (typeof raw.phone !== 'string' || raw.phone.length > 128)) ||
       (raw.student_id != null && (
@@ -144,18 +147,11 @@ export function inspectStaffAttendanceAccountSnapshot(
     totalAccounts: input.length,
     eligibleStaff,
     issues,
-    safeToIssueQr: (
+    safeToIssueQr:
       issues.invalidIds === 0 &&
       issues.duplicateIds === 0 &&
-      issues.invalidEmails === 0 &&
-      issues.duplicateEmails === 0 &&
-      issues.missingPasswordHashes === 0 &&
-      issues.legacyPasswordValues === 0 &&
-      issues.invalidPasswordHashes === 0 &&
-      issues.invalidStudentPinHashes === 0 &&
       issues.invalidRoleSets === 0 &&
-      issues.invalidAccountFields === 0
-    ),
+      issues.invalidQrEligibilityFields === 0,
     safeToMigrateAccounts:
       issues.invalidIds === 0 &&
       issues.duplicateIds === 0 &&

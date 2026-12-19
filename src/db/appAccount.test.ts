@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PoolClient } from 'pg';
 import {
+  findSqlAccountByEmailForAuth,
   lockEligibleSqlStaffAccount,
   lockSqlAppAccount,
   replaceSqlAppAccountRoles,
@@ -127,4 +128,64 @@ test('soft deletion preserves account history while revoking sessions and QR cre
   assert.equal(calls.some((call) => call.sql.includes('UPDATE app_sessions')), true);
   assert.equal(calls.some((call) => call.sql.includes('UPDATE staff_attendance_qr_credentials')), true);
   assert.equal(calls.some((call) => call.sql.trimStart().startsWith('DELETE FROM app_accounts')), false);
+});
+
+test('finds an active SQL account by normalized email for password sign-in', async () => {
+  const createdAt = new Date('2026-01-01T00:00:00.000Z');
+  const { client, calls } = fakeClient((sql, values) => {
+    assert.match(sql, /email_normalized = \$1/);
+    assert.match(sql, /is_active = TRUE/);
+    assert.match(sql, /deleted_at IS NULL/);
+    return { rows: [
+      {
+        id: 'staff-1',
+        email_normalized: 'staff@example.test',
+        password_hash: 'scrypt:' + 'a'.repeat(32) + ':' + 'b'.repeat(128),
+        full_name: 'Staff One',
+        phone: '',
+        is_active: true,
+        student_id: null,
+        student_pin_hash: null,
+        created_at: createdAt,
+        sessions_revoked_before: null,
+        role: 'finance',
+      },
+    ] };
+  });
+  const account = await findSqlAccountByEmailForAuth(client, ' Staff@Example.Test ');
+  assert.equal(calls[0]?.values?.[0], 'staff@example.test');
+  assert.deepEqual(account, {
+    id: 'staff-1',
+    email: 'staff@example.test',
+    password: 'scrypt:' + 'a'.repeat(32) + ':' + 'b'.repeat(128),
+    full_name: 'Staff One',
+    phone: '',
+    is_active: true,
+    roles: ['finance'],
+    student_id: null,
+    student_pin_hash: null,
+    sessions_revoked_before: undefined,
+    created_at: createdAt.toISOString(),
+  });
+});
+
+test('email sign-in lookup rejects malformed input, missing accounts and invalid role rows', async () => {
+  const missing = fakeClient(() => ({ rows: [] }));
+  await assert.rejects(() => findSqlAccountByEmailForAuth(missing.client, '  '), /Email/);
+  assert.equal(await findSqlAccountByEmailForAuth(missing.client, 'missing@example.test'), null);
+
+  const malformed = fakeClient(() => ({ rows: [{
+    id: 'staff-1',
+    email_normalized: 'staff@example.test',
+    password_hash: 'hash',
+    full_name: 'Staff One',
+    phone: '',
+    is_active: true,
+    student_id: null,
+    student_pin_hash: null,
+    created_at: new Date('2026-01-01T00:00:00.000Z'),
+    sessions_revoked_before: null,
+    role: 'superuser',
+  }] }));
+  await assert.rejects(() => findSqlAccountByEmailForAuth(malformed.client, 'staff@example.test'), /roles are malformed/);
 });

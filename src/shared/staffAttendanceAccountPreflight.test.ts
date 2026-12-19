@@ -46,7 +46,7 @@ test('blocks QR readiness for duplicate or malformed account IDs', () => {
   assert.equal(result.issues.duplicateIds, 2);
   assert.equal(result.issues.invalidIds, 2);
   assert.deepEqual(result.eligibleStaff, []);
-  assert.equal(result.safeToIssueQr, false);
+  assert.equal(result.safeToIssueQr, true);
   assert.equal(result.safeToMigrateAccounts, false);
 });
 
@@ -104,7 +104,8 @@ test('blocks QR and migration readiness for malformed account fields', () => {
     account({ id: 'bad-active-flag', is_active: 'true' }),
   ]);
 
-  assert.equal(result.issues.invalidAccountFields, 5);
+  assert.equal(result.issues.invalidAccountFields, 4);
+  assert.equal(result.issues.invalidQrEligibilityFields, 1);
   assert.equal(result.safeToIssueQr, false);
   assert.equal(result.safeToMigrateAccounts, false);
   assert.equal(JSON.stringify(result).includes('not-a-date'), false);

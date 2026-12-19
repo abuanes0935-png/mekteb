@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   await mkdir(outputDir, { recursive: true, mode: 0o700 });
   await chmod(outputDir, 0o700);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const outputPath = path.join(outputDir, `app-db-${stamp}.firestore-backup.enc`);
+  const outputPath = path.join(outputDir, `app-db-${stamp}.app-backup.enc`);
   const handle = await open(outputPath, 'wx', 0o600);
   try {
     await handle.writeFile(encrypted);

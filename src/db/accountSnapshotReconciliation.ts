@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import type { Role } from '../shared/types.ts';
 
-type SourceAccount = {
+export type SourceAccount = {
   id: string;
   email: string;
   is_active: boolean;

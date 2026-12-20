@@ -59,6 +59,10 @@ export function reconcileAccountSnapshots(
   options: { fingerprintKey: string; sqlActiveSessionsObserved?: number },
 ): AccountReconciliationReport {
   if (options.fingerprintKey.length < 32) throw new Error('A fingerprint key of at least 32 characters is required.');
+  if (options.sqlActiveSessionsObserved !== undefined &&
+      (!Number.isSafeInteger(options.sqlActiveSessionsObserved) || options.sqlActiveSessionsObserved < 0)) {
+    throw new Error('The observed SQL active-session count must be a non-negative safe integer.');
+  }
   const sourceIds = counts(source.map((row) => row.id));
   const sqlIds = counts(sql.map((row) => row.id));
   const sourceEmails = counts(source.map((row) => normalizedEmail(row.email)));
@@ -83,8 +87,10 @@ export function reconcileAccountSnapshots(
       continue;
     }
     let matched = true;
-    if (normalizedEmail(row.email) !== normalizedEmail(target.emailNormalized)) {
-      add('email', row.id + ':' + normalizedEmail(row.email) + ':' + normalizedEmail(target.emailNormalized));
+    const sourceEmail = normalizedEmail(row.email);
+    const targetEmail = normalizedEmail(target.emailNormalized);
+    if (!sourceEmail || !targetEmail || sourceEmail !== targetEmail) {
+      add('email', row.id + ':' + (sourceEmail || '<empty-source>') + ':' + (targetEmail || '<empty-sql>'));
       matched = false;
     }
     if (row.is_active !== target.isActive) {
@@ -93,7 +99,7 @@ export function reconcileAccountSnapshots(
     }
     const sourceRoles = [...row.roles].sort().join('|');
     const sqlRoles = [...target.roles].sort().join('|');
-    if (sourceRoles !== sqlRoles) {
+    if (new Set(row.roles).size !== row.roles.length || new Set(target.roles).size !== target.roles.length || sourceRoles !== sqlRoles) {
       add('roles', row.id + ':' + sourceRoles + ':' + sqlRoles);
       matched = false;
     }
@@ -113,6 +119,12 @@ export function reconcileAccountSnapshots(
   for (const row of sql) {
     if ((sqlIds.get(row.id) ?? 0) > 1) add('account', row.id + ':duplicate-sql');
     else if (!sourceIds.has(row.id)) add('account', row.id + ':unexpected-sql');
+    if (!normalizedEmail(row.emailNormalized)) add('email', row.id + ':empty-sql-email');
+  }
+  for (const row of source) {
+    if (!row.id.trim()) add('account', ':empty-source-id');
+    if (!normalizedEmail(row.email)) add('email', row.id + ':empty-source-email');
+    if (new Set(row.roles).size !== row.roles.length) add('roles', row.id + ':duplicate-source-role');
   }
 
   const duplicateCount = (map: Map<string, number>) =>

@@ -289,3 +289,27 @@ Do not simply add a foreign key from tuition tables to `finance_tuition_records`
 2. **Transitional only:** if the team explicitly approves `finance_tuition_records` as a temporary tuition eligibility registry, first add strict checks, verified source/freshness metadata, and a transactional sync from the authoritative student workflow. Do not treat stale or manually edited finance snapshots as proof of current student approval.
 
 No migration or runtime code was changed as part of this clarification. The previous recommendation to verify identity and eligibility before route cutover still stands.
+
+## Student-to-finance mirror synchronization and identity cutover implications (2026-12-20)
+
+A deeper route/helper trace refines the prior note that no `server.ts` references existed: the live student routes do call `upsertSqlTuitionRecord` and `deleteSqlTuitionRecord` from `src/db/financeStore.ts`. These calls maintain the existing finance summary mirror, but they do not create a canonical student master and do not make SQL authoritative.
+
+Observed behavior:
+
+- Staff student creation saves the JSON student first, then starts `upsertSqlTuitionRecord` asynchronously with `void ...catch(...)`; the HTTP response does not wait for the SQL mirror write.
+- Student patch/status changes likewise save JSON first and start an asynchronous mirror upsert. The SQL mirror can therefore lag or fail after the JSON operation has already succeeded.
+- Public website registration and website reply flows also trigger asynchronous mirror upserts.
+- Student deletion removes the JSON student and then asynchronously deletes only the corresponding `finance_tuition_records` row. Historical references in other domains and normalized tuition rows are not comprehensively reconciled by this helper.
+- `syncFinanceSnapshotToSql` loops over JSON students and upserts their finance summaries, but it is a snapshot synchronization mechanism, not a transactionally consistent dual-write or verified migration. It does not itself produce a reject-on-orphan identity report.
+- `readSqlFinanceLedger` reads the finance summary rows, while core student routes and student eligibility decisions continue to read `db.students` from JSON.
+
+### Cutover consequences
+
+1. The existing mirror is useful as a source for reconciliation diagnostics, but its rows must be compared against the current JSON student set before any new FK is added. Report missing rows, extra/orphan rows, duplicate legacy IDs in source data, and field mismatches; do not silently repair or infer identities.
+2. Since the legacy student `id` is already the cross-domain key used by payments, attendance, classes, and account links, the least disruptive canonical SQL design is likely to preserve that exact ID as the primary key in the new student master. A generated surrogate UUID is unnecessary unless a separate business requirement is identified. The backfill must still fail on blank/duplicate IDs and conflicting account links.
+3. The master must preserve the actual Student lifecycle values (`pending|approved|left|cancelled`) and enrollment values (`trial|regular`), with explicit policy for legacy missing `enrollment_type` (the application currently treats it as `regular`) and missing optional fields. Do not silently coerce unknown values to regular/approved.
+4. Account linking needs a unique, nullable `user_id` FK to the SQL account identity, plus a consistency check against `app_accounts.student_id`. Until both directions are reconciled, do not assume either field is authoritative or merge by phone/name.
+5. Do not attach tuition foreign keys to the finance mirror. Attach them only to the canonical student master after a read-only reconciliation report passes and the approved-student / regular-enrollment rule is implemented in the transaction boundary.
+6. The asynchronous mirror writes are not a safe long-term dual-write. Before switching reads/writes, use a controlled transactional outbox or one authoritative SQL transaction with a retryable reconciliation queue; otherwise a successful JSON response can coexist with stale SQL eligibility/tuition data.
+
+This was a source inspection and documentation-only clarification. No SQL schema, routes, migration, production data, or runtime settings were changed.

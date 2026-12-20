@@ -104,3 +104,44 @@ export function inspectStudentRelations(
       totals.missingParents === 0,
   };
 }
+
+
+export interface LegacyStudentRelationSnapshot {
+  students: readonly unknown[];
+  leaveRequests: readonly unknown[];
+  tuitionPayments: readonly unknown[];
+  tuitionProofs: readonly unknown[];
+  examResults: readonly unknown[];
+  studentCases: readonly unknown[];
+  meetingAssignments: readonly unknown[];
+  quranStudySchedules: readonly unknown[];
+  payrollAdjustments: readonly unknown[];
+}
+
+/**
+ * Maps the currently verified legacy JSON collection names and nullability
+ * into the generic preflight. The caller must supply a complete snapshot.
+ */
+export function inspectLegacyStudentRelationSnapshot(
+  snapshot: LegacyStudentRelationSnapshot,
+): StudentRelationPreflightSummary {
+  const studentIds = new Set<string>();
+  for (const student of snapshot.students) {
+    if (!isRecord(student)) continue;
+    const id = student.id;
+    if (typeof id === 'string' && id.trim() === id && id.length > 0 && id.length <= 256) {
+      studentIds.add(id);
+    }
+  }
+
+  return inspectStudentRelations([
+    { name: 'leaveRequests', rows: snapshot.leaveRequests, parentIds: studentIds },
+    { name: 'tuitionPayments', rows: snapshot.tuitionPayments, parentIds: studentIds },
+    { name: 'tuitionProofs', rows: snapshot.tuitionProofs, parentIds: studentIds },
+    { name: 'examResults', rows: snapshot.examResults, parentIds: studentIds },
+    { name: 'studentCases', rows: snapshot.studentCases, parentIds: studentIds, nullable: true },
+    { name: 'meetingAssignments', rows: snapshot.meetingAssignments, parentIds: studentIds, nullable: true },
+    { name: 'quranStudySchedules', rows: snapshot.quranStudySchedules, parentIds: studentIds, nullable: true },
+    { name: 'payrollAdjustments', rows: snapshot.payrollAdjustments, parentIds: studentIds, nullable: true },
+  ]);
+}

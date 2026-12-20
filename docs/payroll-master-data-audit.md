@@ -140,3 +140,9 @@ The function is pure and read-only. It does not query the database, create norma
 Tests cover exact canonical matches, missing references, duplicate and malformed canonical IDs, malformed lines/runs, duplicate payees, and privacy-minimal aggregate output. The existing `test:payroll-run-preflight` script already targets this test file.
 
 This is isolated preflight code and test coverage only. It is not wired into live routes or migration execution; no production snapshot, database, schema, deployment, or merge was touched.
+
+## Preparation-actor preflight hardening (2026-12-20)
+
+The pure payroll-run snapshot preflight now treats `prepared_by` as required preparation metadata. A missing, blank, or non-string preparation actor increments `inconsistentPreparationMetadata` and makes the snapshot unsafe to apply. This complements the existing required `prepared_at` timestamp check and the approval/payment actor and timestamp checks. A focused unit test covers a blank preparation actor.
+
+This is a validation-only guard: it does not infer or repair historical actor identity, alter existing payroll records, or authorize SQL cutover. Any affected legacy run must be quarantined for review rather than assigned a guessed actor. CI for commit `3f13c26fe740f9abb8feb80c52138cf28a8fdf0b` completed successfully for both `verify` and `postgres-migration-smoke`.

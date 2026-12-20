@@ -52,3 +52,29 @@ Use disposable PostgreSQL only. Cover same-key retry and response replay; differ
 ## Scope and status
 
 This is a read-only audit and implementation plan. No live route was changed, no production records were read or changed, no migration was run, and no deployment or merge was performed. The pure command builder and SQL mirror helper are not evidence that the live payroll pay route is idempotent.
+
+## Snapshot timing and transaction-boundary confirmation
+
+A follow-up source trace confirms the race is not limited to a hypothetical generic caller:
+
+- `GET /api/payroll` loads the JSON database once, constructs the response from that in-memory snapshot, and for privileged viewers starts `syncFinanceSnapshotToSql(...)` with `void`. The HTTP response is sent without waiting for the SQL sync to finish. A snapshot captured before a concurrent approval/payment can therefore continue writing after the request that changed the JSON state.
+- `GET /api/finance/transactions` and `GET /api/finance/overview` load JSON state before awaiting `syncFinanceSnapshotToSql(...)`. They do wait for the sync before continuing their SQL-backed read, but the snapshot is still an earlier JSON snapshot and can become stale while the awaited sync is running.
+- `syncFinanceSnapshotToSql` is not one transaction for the complete finance snapshot. It awaits settings, salary and adjustment upserts, then iterates payroll runs and calls `syncSqlPayrollRunAndLedger` separately for each run. That helper opens a separate `withSqlTransaction` for each run/ledger pair. Later tuition, exam and transaction upserts happen after the payroll loop.
+- Both `upsertSqlPayrollRun` and `upsertSqlPayrollRunAndLedgerInTransaction` update the matching month row when the external run ID matches. Their conflict condition checks identity, not expected previous status, version, or transition order. The write can therefore replace status, line JSON, and approval/payment metadata with values from the supplied snapshot.
+- The live prepare, approve and pay routes also save JSON first and start a SQL upsert asynchronously. They do not serialize with the read-triggered snapshot sync or establish a shared version/lock protocol.
+
+This confirms two distinct concurrency hazards: (1) a stale read-triggered snapshot can overwrite a newer SQL mirror state; and (2) multi-run snapshot sync can leave a partially synchronized SQL mirror if a later per-run or later collection write fails. The finance overview route already avoids mixing its SQL read when the awaited sync throws, but that does not make the writes atomic or prevent stale overwrites.
+
+## Interim safety decision
+
+Do not add a status-only guard such as “never downgrade paid to approved” as a standalone fix. It would leave other stale fields and line JSON writable, and it would not resolve the JSON-first authority split or concurrent prepare/approve/pay operations. Do not simply remove read-triggered sync either: current SQL-backed finance reads rely on it to backfill the JSON snapshot.
+
+Before changing behavior, the next implementation should define one explicit owner for payroll state and a transition/version contract. At minimum, a safe SQL-authoritative design needs:
+- a monotonic persisted version or expected-state predicate on every payroll transition;
+- row locking for prepare/approve/pay commands and any mirror update;
+- projection writes that cannot overwrite a newer version;
+- a snapshot-level consistency strategy (single transaction or explicit per-record progress and recovery);
+- a cutover plan for existing JSON payroll records and SQL rows, with staging verification and rollback.
+
+Until that design is implemented and tested against disposable PostgreSQL, retain this as a documented production risk rather than making a partial route or mirror change.
+

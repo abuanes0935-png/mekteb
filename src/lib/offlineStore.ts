@@ -303,7 +303,7 @@ export async function enqueueOfflineMutation(opts: {
     try {
       if (opts.dedupeKey) {
         const existing = await listOfflineMutations();
-        const toDelete = existing.filter((e) => e.dedupeKey === opts.dedupeKey).map((e) => e.id);
+        const toDelete = existing.filter((e) => e.dedupeKey === opts.dedupeKey && e.authTokenFingerprint === opts.authTokenFingerprint).map((e) => e.id);
         await new Promise<void>((resolve) => {
           const tx = db.transaction(STORE_OUTBOX, 'readwrite');
           const store = tx.objectStore(STORE_OUTBOX);
@@ -329,7 +329,7 @@ export async function enqueueOfflineMutation(opts: {
     }
   }
 
-  const existing = readLsOutbox().filter((e) => !opts.dedupeKey || e.dedupeKey !== opts.dedupeKey);
+  const existing = readLsOutbox().filter((e) => !opts.dedupeKey || e.dedupeKey !== opts.dedupeKey || e.authTokenFingerprint !== opts.authTokenFingerprint);
   existing.push(item);
   writeLsOutbox(existing);
   emitState({ pendingCount: existing.length, isOnline: isBrowserOnline() });

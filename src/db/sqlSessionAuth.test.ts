@@ -7,7 +7,7 @@ import { signSignedSessionToken, passwordVersionTag } from '../shared/signedSess
 const secret = 'this-is-a-long-enough-integration-session-secret';
 const issuedAt = Date.parse('2026-12-18T12:00:00.000Z');
 const expiresAt = Date.parse('2026-12-18T13:00:00.000Z');
-const password = 'scrypt:0123456789abcdef:'.concat('a'.repeat(128));
+const password = 'scrypt:0123456789abcdef0123456789abcdef:'.concat('a'.repeat(128));
 const basePayload = {
   uid: 'staff-1',
   role: 'ustaz' as const,
@@ -124,7 +124,7 @@ test('rejects inactive accounts and accounts that no longer hold the signed role
 });
 
 test('rejects sessions after password change or account-wide revocation cutoff', async () => {
-  const changedPassword = 'scrypt:fedcba9876543210:'.concat('b'.repeat(128));
+  const changedPassword = 'scrypt:fedcba9876543210fedcba9876543210:'.concat('b'.repeat(128));
   const passwordChanged = fakeClient({ account: {
     id: 'staff-1', email_normalized: 'staff@example.com', password_hash: changedPassword,
     full_name: 'Staff Member', phone: '0900000000', is_active: true,

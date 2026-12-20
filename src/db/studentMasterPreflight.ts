@@ -9,6 +9,8 @@ export interface LegacyStudentMasterPreflight {
   validIds: number;
   duplicateIds: number;
   invalidIds: number;
+  invalidProfileFields: number;
+  invalidNullableIdentityReferences: number;
   invalidStatuses: number;
   missingEnrollmentTypes: number;
   invalidEnrollmentTypes: number;
@@ -77,6 +79,8 @@ export function inspectLegacyStudentMaster(
     validIds: 0,
     duplicateIds: 0,
     invalidIds: 0,
+    invalidProfileFields: 0,
+    invalidNullableIdentityReferences: 0,
     invalidStatuses: 0,
     missingEnrollmentTypes: 0,
     invalidEnrollmentTypes: 0,
@@ -104,6 +108,18 @@ export function inspectLegacyStudentMaster(
     } else {
       ids.add(id);
       result.validIds++;
+    }
+
+    if (typeof student.full_name !== 'string' || !student.full_name.trim() ||
+        typeof student.phone !== 'string' || typeof student.source !== 'string') {
+      result.invalidProfileFields++;
+    }
+    for (const field of ['referrer_id', 'registered_by', 'ustaz_id', 'user_id']) {
+      const reference = student[field];
+      if (reference != null &&
+          (typeof reference !== 'string' || !reference.trim() || reference.trim() !== reference || reference.length > 256)) {
+        result.invalidNullableIdentityReferences++;
+      }
     }
 
     if (!['pending', 'approved', 'left', 'cancelled'].includes(String(student.status))) {
@@ -144,6 +160,8 @@ export function inspectLegacyStudentMaster(
   result.safeToApply =
     result.invalidIds === 0 &&
     result.duplicateIds === 0 &&
+    result.invalidProfileFields === 0 &&
+    result.invalidNullableIdentityReferences === 0 &&
     result.invalidStatuses === 0 &&
     result.missingEnrollmentTypes === 0 &&
     result.invalidEnrollmentTypes === 0 &&

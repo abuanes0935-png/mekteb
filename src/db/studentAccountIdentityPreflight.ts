@@ -76,8 +76,8 @@ export function inspectStudentAccountIdentity(
       continue;
     }
     const id = optionalId(raw.id);
-    if (id === undefined) issues.invalidStudentIds++;
-    else if (id !== null) students.set(id, [...(students.get(id) ?? []), raw]);
+    if (id === undefined || id === null) issues.invalidStudentIds++;
+    else students.set(id, [...(students.get(id) ?? []), raw]);
 
     if (typeof raw.status !== 'string' || !STUDENT_STATUSES.has(raw.status)) {
       issues.invalidStudentStatuses++;

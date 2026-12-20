@@ -95,6 +95,7 @@ import {
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
 import { createAccountPatchRouter } from './src/shared/accountPatchRouter.ts';
+import { createAccountDeleteRouter } from './src/shared/accountDeleteRouter.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -3662,27 +3663,13 @@ async function startServer() {
     sanitizeAccount,
   }));
 
-  app.delete('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (!perms.deleteAccounts(req.activeRole!)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const db = loadDb();
-    const acc = db.accounts.find((a) => a.id === req.params.id);
-    if (!acc) {
-      res.status(404).json({ error: 'Account not found' });
-      return;
-    }
-    if (acc.id === req.authUser!.id || isExclusiveAdminEmail(acc.email)) {
-      res.status(400).json({ error: 'CANNOT_DELETE_SELF' });
-      return;
-    }
-    // Keep the stable account ID and all operational history. DELETE is retained
-    // as a compatibility alias, but now performs a reversible deactivation.
-    deactivateAccountRecord(db, acc.id);
-    saveDb();
-    res.json({ ok: true, deactivated: true });
-  });
+  app.use('/api/users', createAccountDeleteRouter({
+    requireAuth,
+    loadDb,
+    saveDb,
+    canDeleteAccounts: (role) => perms.deleteAccounts(role),
+    isExclusiveAdminEmail,
+  }));
 
   app.post('/api/users/:id/login-link', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.issueUserLoginLink(req.activeRole!)) {

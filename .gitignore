@@ -8,3 +8,7 @@ coverage/
 *.log
 .env*
 !.env.example
+private-backups/
+*.firestore-backup.enc
+*.app-backup.enc
+*.postgres-backup.enc

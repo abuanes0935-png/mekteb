@@ -16,7 +16,7 @@ import {
   Textarea,
   cn,
 } from '../components/ui.tsx';
-import { apiFetch, formatDate, useAppData, useToast } from '../lib/api.tsx';
+import { apiFetch, apiFetchBlob, formatDate, useAppData, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { isValidRole, perms } from '../shared/roles.ts';
 import type {
@@ -70,7 +70,7 @@ interface TuitionArrears {
   unpaid_month_count: number;
 }
 
-interface TuitionProofItem { id: string; student_id: string; student_name: string; student_phone: string; amount_etb: number; covered_month: string; payment_method: 'telebirr' | 'bank'; reference: string | null; paid_at: string; image_data_url: string; status: 'pending' | 'approved' | 'rejected'; review_note: string | null; created_at: string; }
+interface TuitionProofItem { id: string; student_id: string; student_name: string; student_phone: string; amount_etb: number; covered_month: string; payment_method: 'telebirr' | 'bank'; reference: string | null; paid_at: string; status: 'pending' | 'approved' | 'rejected'; review_note: string | null; created_at: string; }
 
 interface TuitionProofsPayload { proofs: TuitionProofItem[]; }
 
@@ -97,6 +97,45 @@ interface FinanceOverviewPayload {
   activeStudentsCount: number;
   trialStudentsCount: number;
   students: FinanceTuitionStudent[];
+}
+
+function TuitionProofImage({ proofId, role }: { proofId: string; role: Role }) {
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    setImageUrl(null);
+    setUnavailable(false);
+
+    apiFetchBlob(`/api/finance/tuition-proofs/${encodeURIComponent(proofId)}/image`, { role })
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setImageUrl(objectUrl);
+      })
+      .catch(() => {
+        if (active) setUnavailable(true);
+      });
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [proofId, role]);
+
+  if (unavailable) {
+    return <p className="rounded-lg border border-border bg-muted px-3 py-4 text-center text-xs text-muted-foreground">Receipt image is unavailable. Refresh the queue and try again.</p>;
+  }
+  if (!imageUrl) {
+    return <div className="rounded-lg border border-border bg-muted px-3 py-8 text-center text-xs text-muted-foreground">Loading private receipt image…</div>;
+  }
+  return (
+    <a href={imageUrl} target="_blank" rel="noreferrer" className="block">
+      <img src={imageUrl} alt="Student payment receipt" className="max-h-72 w-full rounded-lg border border-border object-contain bg-muted" />
+    </a>
+  );
 }
 
 export function PayrollPage() {
@@ -1041,7 +1080,7 @@ export function PayrollPage() {
                       <div key={proof.id} className="rounded-xl border border-border p-3">
                         <div className="mb-2 flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold">{proof.student_name}</p><p className="text-xs text-muted-foreground">{proof.student_phone}</p></div><span className="rounded-full bg-amber-500/10 px-2 py-1 text-xs font-semibold text-amber-700">Pending</span></div>
                         <div className="mb-3 grid grid-cols-2 gap-2 text-xs"><p>Month: <strong>{proof.covered_month}</strong></p><p>Amount: <strong>{proof.amount_etb.toLocaleString()} ETB</strong></p><p>Method: {proof.payment_method}</p><p>Reference: {proof.reference || '—'}</p><p className="col-span-2">Paid: {formatDate(proof.paid_at)}</p></div>
-                        <a href={proof.image_data_url} target="_blank" rel="noreferrer" className="block"><img src={proof.image_data_url} alt="Student payment receipt" className="max-h-72 w-full rounded-lg border border-border object-contain bg-muted" /></a>
+                        <TuitionProofImage proofId={proof.id} role={activeRole} />
                         <div className="mt-3 flex flex-wrap justify-end gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => handleReviewTuitionProof(proof.id, 'reject')}>Reject</Button><Button size="sm" disabled={busy} onClick={() => handleReviewTuitionProof(proof.id, 'approve')}><Check className="size-3.5" />Approve & issue receipt</Button></div>
                       </div>
                     ))}

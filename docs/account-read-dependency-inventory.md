@@ -1,0 +1,58 @@
+# Account read-dependency inventory
+
+Date: 2026-12-19
+Inspected file: `server.ts`
+Observed source revision: `50302da43162a5c0a45f0ad84a78e61f995d3503`
+Method: reproducible source scan using `npm run audit:account-references`; matches `db.accounts` and `loadDb().accounts` syntactically, including repeated references on a line. The scan reports 72 direct references across 70 matching lines in this revision. The audit script now uses working line/identifier matching and supports `--fail-on-account-reads` as a future cutover gate. CI runs the non-blocking inventory command so remaining debt stays visible.
+
+## Finding
+
+The account/session migration is not only an authentication-route change. The inspected server revision has 72 direct account collection references (70 matching lines in that snapshot) across authentication, setup, users, teaching assignments, student/group management, payroll, finance reports, attendance, study operations, and dashboard/report data.
+
+A partial cutover of login/session resolution while other routes continue reading `db.accounts` would create two competing views of account identity, activation, and role membership. A cache or generic `saveDb()` bridge would not provide transactionally consistent account state.
+
+## Main dependency groups
+
+| Area | Examples of account use | Migration impact |
+|---|---|---|
+| Session resolver and revocation | `resolveSessionFromToken`, account-wide session cutoff | Must use SQL account/session source together |
+| Initial setup and owner bootstrap | Setup status, initial admin checks, Firebase owner account bootstrap | Must create/read the same SQL account identity |
+| Sign-in and portal links | Password login, Firebase login, student PIN, portal-link login | Must resolve active account and current roles from SQL |
+| User administration | User list, create, edit, deactivate, delete | Must transact account fields, roles, student links, sessions, and QR revocation |
+| Teaching and scheduling | Ustaz lookup, assigned meetings, Ustaz slots, supervisor assignment, valid Ustaz checks | Requires SQL account read adapter or endpoint refactor |
+| Student operations | Student account lookup, student-user linking, referral/account lookup | Requires coordinated student/account relationship handling |
+| Payroll and finance | Staff salary targets, payroll staff lists, salary calculations, reports | Must read canonical account roles and staff identities |
+| Attendance and operations | Staff lists, attendance targets, employee eligibility | Must use SQL identities consistently with QR credentials |
+| Study and reports | Study progress, teaching activity, dashboard aggregates, staff names | Must avoid stale role/name snapshots after account edits |
+
+## High-risk consistency cases
+
+- Role removal must immediately change teaching assignment eligibility, payroll staff eligibility, finance access, and QR eligibility.
+- Deactivation and soft deletion must invalidate login sessions and prevent new assignments or attendance scans.
+- Renaming an account must update display names consistently without changing stable IDs.
+- Removing a student role or changing `student_id` must preserve student record ownership and portal-link semantics.
+- Historical payroll and attendance rows must continue to reference stable account IDs even after soft deletion.
+- Owner/Firebase bootstrap must not create a second identity when normalized email already exists.
+
+## Required migration approach
+
+1. Introduce one canonical asynchronous SQL account repository/read model with methods for lookup by ID, normalized email, role, active staff, and student linkage.
+2. Convert every route/service that reads `db.accounts` to the repository, preserving current authorization rules and response shapes.
+3. Convert all account mutations to transaction-scoped SQL services; update account roles, active state, password hashes, session revocation, and QR credential revocation in one transaction.
+4. Keep JSON account records as a read-only comparison source during a controlled verification period; do not write both stores.
+5. Backfill from a verified snapshot and reconcile counts/fields before switching the account repository.
+6. Remove account reads from the JSON store only after all direct references are eliminated and tests prove no fallback remains.
+
+## Verification requirements
+
+- Add a static guard/test that fails if new direct `db.accounts` or `loadDb().accounts` references are introduced after cutover.
+- Add route-level tests for user administration, teaching assignments, student linkage, payroll, attendance, reports, login, and role switching against the SQL repository.
+- Add multi-connection PostgreSQL tests for concurrent role removal/deactivation versus account-dependent operations.
+- Verify historical payroll/attendance/student references remain intact after soft deletion.
+
+## Current boundary
+
+- This is a source dependency inventory only.
+- No real account snapshot was inspected.
+- No production/staging migration or route cutover was performed.
+- The SQL account/session and QR service primitives exist on the review branch, but the main server still reads account state from JSON.

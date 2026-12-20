@@ -1,99 +1,38 @@
-# Tuition payment transaction contract
 
-## Purpose and status
 
-This document defines the application-service contract required before tuition payment routes are moved from the JSON snapshot to PostgreSQL. It is a design specification only: it does not change routes, write data, apply migrations, or enable payment processing.
+## Transaction-scoped idempotency claim and replay (added 2026-12-18)
 
-## Required transaction boundary
+`src/db/financeIdempotency.ts` adds two primitives:
 
-Every accepted tuition payment must be committed as one database transaction containing:
+- `claimFinanceIdempotency(client, { operationKey, requestHash })` inserts the canonical operation key with `ON CONFLICT DO NOTHING`. If the key already exists, it locks and verifies the stored hash. A different hash is rejected; a completed matching operation returns its stored response for replay; an incomplete committed claim is treated as an invariant violation.
+- `completeFinanceIdempotency(client, operationKey, response)` stores the response and completion timestamp only for an uncompleted claim, and requires exactly one row to be updated.
 
-1. the idempotency-key claim;
-2. a row-locked check that the student/month charge is still payable under the approved installment policy;
-3. a row-locked receipt sequence increment in the confirmed receipt scope;
-4. the tuition payment row;
-5. one or more payment-to-charge allocations whose sum equals the payment amount;
-6. the matching income ledger row with a stable external ID;
-7. the proof status/link update when the payment originated from an approved proof;
-8. an audit event recording actor, action, timestamp, and relevant record IDs.
+Both use the caller's PostgreSQL transaction connection and never open or commit a transaction. The service must calculate the canonical SHA-256 request hash (including the student, amount, currency, method, provider/reference, paid date, and sorted allocations), then claim, perform every payment/allocation/ledger/proof/audit write, store the response, and commit within one transaction. A retry with a completed key replays the stored response; a mismatched payload is rejected. Tests cover claim, replay, hash conflict, incomplete claim, validation, and completion. CI runs the suite.
 
-Any failure must roll back every item. No route may report success before COMMIT succeeds.
+This remains a reusable persistence primitive; no live tuition route calls it yet. The route cutover remains blocked on private proof storage, approved receipt scope policy, charge/fee snapshot rules, and real PostgreSQL concurrency tests.
 
-## Idempotency
+## Private proof-file storage contract (added 2026-12-18)
 
-- Require a client-generated idempotency key for every payment-creation request and proof-approval command.
-- Scope the key by operation and authenticated account/tenant; store a canonical request hash.
-- Same key + same request hash returns the original committed result.
-- Same key + different request hash returns a conflict; it must never create a second payment.
-- A failed transaction must not leave a completed idempotency record. Retry behavior must be deterministic.
-- Keep database uniqueness as the final concurrency guard; in-memory maps or process locks are not sufficient.
+The normalized proof table stores only a private object key. It must never store a public download URL, base64 data URL, or raw image bytes. The current JSON-backed proof submission route still stores `image_data_url`; it is legacy behavior and must not be treated as compliant with this contract.
 
-## Duplicate and allocation protection
+Before implementing or switching proof upload/review routes, the storage adapter must satisfy all of the following:
 
-- Lock the relevant tuition charge rows before validating available balance.
-- Enforce positive amounts and currency consistency in the database.
-- Verify allocation totals equal the payment amount before commit.
-- Prevent allocations from exceeding the outstanding charge balance while holding the necessary row locks.
-- Do not assume one payment per student/month until Finance confirms whether installments and split payments are allowed.
-- If one proof can cover multiple months, represent each month through a separate allocation; do not infer the split.
+- Use a private bucket/container with public access prevention and no object-level public ACLs.
+- Generate opaque, unpredictable object keys on the server. Do not put student names, phone numbers, IDs, or payment references in object names.
+- Accept only explicitly allowed image formats (JPEG, PNG, WebP); verify both declared MIME type and file signature, enforce a documented byte limit, and reject malformed or oversized uploads before storage.
+- Keep upload credentials server-side. Browser clients must not receive service-account credentials or unrestricted bucket access.
+- Authorize every proof read against the authenticated user and active role. Finance/Admin/Owner may review proofs; a student may read only their own proof. Do not expose object keys as directly fetchable public URLs.
+- For display, issue a short-lived, read-only signed URL only after authorization, or stream the object through an authenticated endpoint. Never persist signed URLs in the database or audit metadata.
+- Make object creation and database submission failure-safe: if the database transaction fails after upload, delete the unreferenced object; if cleanup fails, emit an operational alert without returning a successful submission.
+- Record proof submission, approval/rejection, and any privileged proof-file access in the audit trail without recording file bytes, signed URLs, or credentials.
+- Define retention and deletion policy before production use. Rejected and superseded files must not be retained indefinitely by accident.
 
-## Receipt numbering
+### Required storage integration tests
 
-- Use the database sequence table inside the same transaction as payment creation.
-- Confirm whether sequence scope is academy-wide, fiscal-year, or branch/year before implementation.
-- Preserve the approved receipt format and historical receipt values. Never calculate a new receipt number by scanning JSON or the payment table.
-- A rolled-back transaction must not leave a committed payment or ledger row. Sequence gaps are acceptable only if Finance explicitly approves that policy.
+Use a disposable test bucket/container and verify: anonymous reads fail; an unrelated student cannot read another student's proof; a finance reviewer can read a pending proof; signed URLs expire; disallowed MIME/signature and oversized files are rejected; database failure triggers object cleanup; cleanup failure is observable; and no API response or database row contains a public URL or base64 image payload.
 
-## Proof approval
+### Configuration and cutover gate
 
-- Lock the proof row and verify it is still pending.
-- Verify the proof has not already been linked to a payment.
-- Create payment, allocations, receipt, ledger entry, proof link/status, and audit event in the same transaction.
-- Rejection changes proof review state and audit history only; it creates no payment, receipt, allocation, or income ledger row.
-- Store proof bytes in private object storage, not in the general application JSON or public web paths. Database records should retain an opaque object key and integrity metadata.
+The repository currently has Firebase client configuration values but no verified server-side Storage Admin initialization or proof-file bucket credentials. A configured client-side bucket name alone is not proof that the server can securely upload, sign, or delete private objects. The storage provider, server credential mechanism, bucket name, size limit, and retention period therefore remain deployment decisions. Do not invent defaults or switch the legacy route until those values are supplied and the integration tests above pass.
 
-## Ledger and audit invariants
-
-- Each committed tuition payment has exactly one matching tuition income ledger entry, identified by a stable unique external ID such as `TUITION:<payment-id>`.
-- A retry must not duplicate the ledger entry.
-- Posted financial records must not be silently overwritten. Corrections use an approved reversal/adjustment workflow that preserves the original record.
-- Store monetary values as exact decimal/numeric values; do not use floating-point arithmetic for currency.
-- Keep ETB as the current supported currency. Do not accept foreign-currency settlement until charge, payment, allocation, ledger, exchange-rate source, and reporting behavior are designed and tested end-to-end.
-
-## API behavior
-
-- Validate authentication, role permission, request schema, student eligibility, charge state, date, payment method, and amount before attempting the transaction.
-- Return a stable payment ID, receipt number, and committed status only after successful commit.
-- Return a conflict for stale proof state, duplicate payment conditions, reused idempotency keys with different payloads, or insufficient remaining charge balance.
-- Return a retryable server error for transient database failures; never fall back to JSON writes after a database transaction fails.
-- Do not expose proof object keys or private evidence URLs to unauthorized users.
-- Record actor identity from the authenticated session, not from a client-supplied actor field.
-
-## Required tests before route cutover
-
-Run against a disposable PostgreSQL database with at least two independent connections:
-
-1. identical simultaneous requests with the same idempotency key create one payment and return the same result;
-2. simultaneous requests with different keys against the same charge cannot over-allocate;
-3. simultaneous receipt creation produces unique receipt numbers within the confirmed scope;
-4. two Finance reviewers approving the same proof produce one payment only;
-5. rejection creates no payment or ledger row;
-6. forced failure after each write step rolls back all transaction rows;
-7. same idempotency key with a changed payload returns conflict;
-8. duplicate external ledger ID with identical content is idempotent; mismatched content is rejected;
-9. allocations exactly equal payment amount and cannot exceed charge balance;
-10. audit records identify the authenticated actor and committed action.
-
-Also test backup restore, legacy-data reconciliation, and a controlled rollback rehearsal before production cutover.
-
-## Explicit blockers
-
-Do not connect these services to live routes until all are complete:
-
-- Finance confirms receipt-number scope and format;
-- Finance confirms installment, split-payment, and multi-month proof rules;
-- canonical student IDs are mapped and verified;
-- private proof storage, access, and retention are implemented;
-- disposable PostgreSQL migration, smoke tests, and multi-connection tests pass;
-- backup/restore and JSON-to-SQL reconciliation are signed off;
-- Finance and technical owners approve the cutover and rollback plan.
+The proof-row lock and conditional finalizer in `src/db/tuitionPaymentProofReview.ts` are persistence primitives only. They do not upload files, authorize file reads, create the payment/ledger rows, or make the existing JSON route concurrency-safe.

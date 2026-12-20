@@ -55,3 +55,196 @@ The route allows Finance/Admin/Owner, requires a pending proof, rechecks same-mo
 - No route was switched to PostgreSQL.
 - No payment gateway or foreign currency feature was enabled.
 - No deployment or merge was performed.
+
+## Proof-image response and access review (2026-12-18)
+
+A follow-up static inspection traced every currently identified tuition-proof image response and the Finance review UI.
+
+- `POST /api/student/tuition-proofs` accepts `image_data_url`, persists it in the JSON snapshot, but omits the image from its success response.
+- The student tuition-summary response removes `image_data_url` from each proof before returning the proof history.
+- `POST /api/finance/tuition-proofs/:id/review` omits the image from its success response.
+- `GET /api/finance/tuition-proofs` is restricted to Finance/Admin/Owner and returns pending proof records including `image_data_url`. The Finance page currently depends on that data URL to display the submitted receipt image.
+- The Finance queue filters out approved/rejected proofs, which avoids sending their image payloads on routine queue loads.
+
+### Security interpretation
+
+The inspected routes do not show a public or student-facing read path for the raw proof image. The image is intentionally delivered to the authorized Finance/Admin/Owner review queue. This is an access-control boundary in the current application, not private object storage: the base64 image remains embedded in the general JSON snapshot, and every authorized queue response transfers the full image payload.
+
+Do not remove the image from the Finance queue until a replacement authenticated image-delivery path is implemented; doing so would silently break receipt review. Do not add a public static URL or unauthenticated object URL as a shortcut.
+
+### Required checks for the storage cutover
+
+1. Move proof bytes to a private bucket/container and keep only an opaque storage key plus verified metadata in the proof record.
+2. Replace the queue's embedded data URL with an authenticated, short-lived image retrieval mechanism.
+3. Enforce Finance/Admin/Owner authorization again on every image read; a guessed proof ID or storage key must not grant access.
+4. Ensure students can see their own proof metadata but cannot fetch another student's image; Finance/Admin/Owner can fetch pending evidence needed for review.
+5. Add route-level tests for anonymous denial, student ownership boundaries, Finance access, rejected/expired signed links, and absence of base64/public URLs in JSON API responses.
+6. Update the Finance page's image rendering only after the authenticated retrieval path is available and tested.
+
+### Scope and limitation
+
+This was a static source review of the working branch. It did not exercise live HTTP requests, inspect production configuration, verify deployed authorization behavior, or access production data. The current route behavior should therefore be treated as source-confirmed, not production-verified.
+
+## Interim authenticated proof-image delivery (2026-12-18)
+
+The working branch now contains an interim change to reduce exposure of receipt bytes in Finance queue JSON:
+
+- `GET /api/finance/tuition-proofs` now returns pending proof metadata without `image_data_url`.
+- `GET /api/finance/tuition-proofs/:id/image` requires an authenticated Finance/Admin/Owner active role, only serves an existing pending proof, re-validates the data URL and file signature, and responds with a private/no-store cache policy plus `X-Content-Type-Options: nosniff`.
+- The Finance page retrieves each image through the authenticated API helper and revokes its browser object URL when the proof card unmounts or changes.
+- A pure decoder test covers accepted JPEG/PNG/WebP signatures and malformed, mismatched, non-canonical and oversized values. The CI workflow now runs this test.
+
+### Explicit limitations
+
+This is a protected delivery route over the existing JSON-backed base64 storage, **not** the final private object-storage solution. The image bytes still live in the general JSON snapshot. The new unit test validates decoding only; it does not replace route-level tests for anonymous denial, role denial, proof-ID guessing, and status transitions. Those tests and private bucket integration remain required before production storage cutover. No live endpoint, production configuration, database, or deployed behavior was exercised by this change.
+
+## Additional proof-image access hardening
+
+The interim protected image route was hardened further:
+
+- Access policy is centralized in `canReadTuitionProofImage`: only Finance/Admin/Owner may retrieve a proof image, and only while its proof is pending.
+- The image route returns the same 404 response for unknown proofs, non-pending proofs, and roles outside the allowed set, reducing proof-ID existence disclosure.
+- The decoder rejects oversized encoded strings before allocating the decoded buffer, then enforces a 2 MiB decoded limit, canonical base64, and matching JPEG/PNG/WebP signatures.
+- Image responses include private/no-store cache controls, `Pragma: no-cache`, `Expires: 0`, `Vary: Authorization`, `X-Content-Type-Options: nosniff`, a restrictive content security policy, and no-referrer policy.
+- Unit tests cover allowed and denied role/status combinations and oversized input rejection.
+
+### Remaining verification gap
+
+These are unit-level policy/decoder tests plus static route inspection. They are **not** end-to-end HTTP tests proving Firebase/session authentication, role switching, or route behavior against a real data store. Those route-level tests remain required. The current JSON snapshot still stores the image bytes; private object storage and its authenticated retrieval remain the final target. No production environment or live database has been touched.
+
+The same bounded decoder is now also used during student proof submission, so an oversized or malformed data URL is rejected before decoding allocates a large buffer. The API's existing JSON body parser limit remains an outer request-size guard; it is not a substitute for this image-specific limit.
+
+
+## Proof-image handler-level access tests (2026-12-18)
+
+The image response logic has been extracted into a small handler with an injected proof lookup. The Express route still mounts the application's existing `requireAuth` middleware before calling it. Automated tests now exercise the handler's response behavior for Finance/Admin/Owner, non-finance roles, unknown IDs, non-pending statuses, malformed stored images, and security response headers.
+
+**Test boundary:** these are handler-level tests with a fake proof lookup and response object. They do not start an HTTP server, execute the real session-token middleware, or test persistent storage. Anonymous/invalid-token behavior therefore remains dependent on the existing `requireAuth` middleware and still needs an HTTP integration test. No live data or deployment was touched.
+
+
+## HTTP authentication integration coverage (2026-12-18)
+
+The production session-role middleware has been extracted into `src/shared/sessionAuthMiddleware.ts` and the server now instantiates it with the existing database loader and session-token resolver. This preserves the existing session validation and role-selection logic while making the middleware testable.
+
+A real Express HTTP test server now exercises the protected image route composition: missing bearer token (401), invalid token (401), unassigned requested role (403), authenticated Student role (404 from the image authorization boundary), and authenticated Finance role (200 with private/no-store headers and image bytes). These tests use a deterministic injected session resolver and an in-memory proof lookup; they do not test the cryptographic session-token resolver against production accounts or the live data store. No production data, credentials, migrations, or deployment were used.
+
+
+## SQL schema versus live tuition-review route boundary (2026-12-18)
+
+A further source inspection compared the current Express proof-review handler with the normalized PostgreSQL schema and its migration.
+
+### Confirmed separation
+
+- The current `POST /api/finance/tuition-proofs/:id/review` handler reads and mutates `loadDb().studentTuitionProofs`, `studentTuitionPayments`, and `financeTransactions`, then persists through `saveDb()`.
+- The normalized PostgreSQL tables (`tuition_payment_proofs`, `tuition_payments`, `tuition_charges`, `tuition_payment_allocations`, receipt sequences, idempotency keys, and audit events) are defined separately.
+- The current review route does not lock or update a row in `tuition_payment_proofs`, does not create a relational `tuition_payments` row, does not create charge allocations, and does not append a SQL audit event.
+- The normalized proof table requires an opaque `private_file_key`; the current JSON proof record still carries an embedded `image_data_url`. There is no verified migration/backfill that maps every legacy proof and image to a private storage key.
+- The SQL ledger helper and the legacy JSON finance transaction collection are separate write paths. A SQL transaction around the normalized tables would not make the current JSON review route atomic.
+
+### Decision and new SQL-only service boundary
+
+Do **not** wire a partial SQL approval service into the current JSON route or pass a legacy JSON proof ID and assume a corresponding SQL proof row exists. Do not dual-write JSON and SQL and call that atomic.
+
+A separate transaction-scoped service now exists at `src/db/tuitionProofReviewService.ts`. It:
+- requires an existing normalized SQL proof row and an active SQL Finance/Admin/Owner reviewer, verified from the SQL account-role tables;
+- reads the proof's required `billing_period` and maps `(student_id, billing_period)` to exactly one SQL charge;
+- serializes and checks normalized provider references against SQL payments, proofs, and ledger rows;
+- locks the proof and the single monthly charge row on the caller's transaction;
+- preserves the current one-payment-per-student/month policy by requiring one full open monthly charge per proof; the new schema also permits only one pending proof per student/month;
+- rejects charges with any adjustment rows until adjustment accounting semantics are defined;
+- creates the payment, allocation, receipt sequence, finance ledger row, proof transition, immutable audit events, and idempotency response using the same PoolClient;
+- leaves commit/rollback to the caller.
+
+The normalized proof schema now carries `billing_period` (mapped from the legacy proof's `covered_month`) and has a partial unique index preventing duplicate pending proofs for one student/month. The disposable PostgreSQL smoke test exercises this rule. The service uses a transaction-scoped advisory lock for duplicate-reference checks. Every future SQL proof-submission and direct-payment path must acquire the same lock before checking/inserting a provider reference; the existing JSON routes do not participate in that lock and remain a separate authority until cutover. The caller must validate the authenticated SQL session and pass the receipt year derived from the proof's `paid_at` UTC year; the service rejects a mismatched year to preserve the current receipt convention. SQL role membership alone is not a substitute for session authentication.
+
+The service has automated fake-client unit tests, but it is **not wired to an HTTP route**, does not import or reconcile legacy JSON proofs/payments, does not update the legacy JSON student prepaid balance fields, and does not validate student status against a canonical SQL student table. It is a normalized-SQL service foundation, not a production cutover. The current JSON route remains authoritative.
+
+### Required evidence before a transactional route can be safely completed
+
+1. A verified mapping from each legacy student ID to the canonical SQL student identity.
+2. A verified mapping or controlled backfill for every pending proof, including private image storage and `private_file_key`.
+3. A Finance-approved receipt scope and a reconciliation report proving no receipt collision.
+4. A decision on whether existing one-payment-per-student/month behavior remains the rule or is replaced by charge-based partial/multi-month allocations.
+5. A staging migration rehearsal with before/after counts, totals, duplicate detection, rollback, and restore evidence.
+6. Independent-connection integration tests proving concurrent approval, duplicate prevention, allocation limits, idempotent retries, and all-or-nothing ledger/audit/proof writes.
+
+No route was changed, no migration was applied, and no production database or records were accessed during this inspection.
+
+
+## Composite student-ownership constraint alignment (2026-12-18)
+
+A comparison of `src/db/schema.ts` against `drizzle/0004_normalized_tuition_payments.sql` found that the Drizzle model declared composite student-ownership foreign keys for payment allocations, proof-to-payment links, and tuition adjustments, but the SQL migration used only single-column foreign keys (and the allocation table omitted `student_id`). The migration therefore did not create the same relational guarantees described by the application schema.
+
+The migration and disposable PostgreSQL test schema have now been aligned with the Drizzle model:
+
+- Parent charge and payment tables expose unique `(id, student_id)` keys.
+- Payment allocations carry `student_id` and reference both the payment/student pair and charge/student pair.
+- Proof-to-payment links reference the matching payment/student pair while retaining the unique payment link.
+- Tuition adjustments reference the matching charge/student pair.
+- Disposable test inserts now supply the allocation student ID.
+
+This is a source-level consistency correction only. The migration remains unapplied; the disposable SQL checks and smoke script have not been executed against PostgreSQL in this environment. A real disposable-database migration run and schema-diff check remain required before any production approval.
+
+
+## Disposable PostgreSQL migration smoke job (2026-12-18)
+
+The CI workflow now has a separate `postgres-migration-smoke` job using a fresh PostgreSQL 16 service container. It applies only `drizzle/0004_normalized_tuition_payments.sql` to that disposable database, then runs `docs/tuition-payment-migration-smoke-tests.sql` with `ON_ERROR_STOP`.
+
+The smoke script now also attempts deliberately mismatched student relationships for:
+- a payment allocated to another student's charge;
+- an approved proof linked to another student's payment;
+- an adjustment attached to another student's charge.
+
+Each operation must fail with a foreign-key violation. The script wraps all fixtures in a transaction and rolls back at the end. This job is isolated from any production database and uses a test-only password.
+
+The workflow change has been committed, but its run result is not yet visible at the time of this note. Do not treat the PostgreSQL migration smoke test as passed until the CI job reports success.
+
+
+### First disposable PostgreSQL run: fixture correction
+
+The first real PostgreSQL 16 smoke run confirmed the migration applies successfully and all earlier constraints passed, but the proof/student mismatch fixture failed for the wrong reason: it reused a payment already linked to an approved proof, so the single-proof-per-payment unique constraint fired before the composite student-ownership foreign key could be exercised.
+
+The fixture now uses a second payment belonging to the other student and deliberately pairs it with the first student's proof record. This isolates the intended composite foreign-key violation. The fixture correction is committed; the next PostgreSQL CI run must pass before this smoke test is considered green.
+
+## CI verification result — disposable PostgreSQL and full verify (2026-12-18)
+
+The corrected working-branch commit `e66abc0216be046f5ac364635e40f4ef5f08273f` completed GitHub Actions run [50331004743](https://github.com/abuanes0935-png/mekteb/actions/runs/50331004743) successfully.
+
+Verified jobs and relevant steps:
+
+- `verify`: passed all finance reconciliation, tuition validation, transaction-scoped ledger and receipt sequence, proof review, schema consistency, proof-image decoder/handler/HTTP authentication, audit, and idempotency tests; security diagnostics; TypeScript check; and production build.
+- `postgres-migration-smoke`: PostgreSQL 16 service initialized; normalized tuition migration applied; all migration integrity smoke tests passed, including the deliberately mismatched student ownership cases for allocation, proof-payment link, and adjustment.
+
+This supersedes the earlier notes above that said the corrected fixture or smoke run was still awaiting verification.
+
+### Verification boundary
+
+The PostgreSQL service was a fresh disposable CI database only. This result does **not** mean the migration has been applied to production, that production database credentials or persistent storage are configured, or that the live tuition routes have been cut over. The current JSON-backed route remains authoritative. Private proof-image object storage, legacy-to-SQL identity/backfill mapping, Finance policy decisions, reconciliation, and independent-connection service-level integration tests remain blockers. No production database, payment records, or deployment were touched.
+
+## Private proof-storage provider assessment (2026-12-18)
+
+A source inspection checked the Firebase configuration and server dependencies before choosing a storage implementation.
+
+### Findings
+
+- `src/lib/firebase.ts` initializes the Firebase **client** SDK for Authentication and Firestore. It does not initialize Firebase Storage or expose a storage upload/read API.
+- The optional `FIREBASE_STORAGE_BUCKET` / `VITE_FIREBASE_STORAGE_BUCKET` setting only contributes the bucket name to the client Firebase configuration. A bucket name alone does not grant the server private read/write authority.
+- `firebase-admin` is present as a dependency, but no server-side Admin SDK initialization, service-account credential path, or authenticated bucket access was found in the inspected server code.
+- `.env.example` contains PostgreSQL connection placeholders and the public Firebase web configuration, but does not define a server-side storage credential or provider-specific private bucket configuration.
+- The normalized SQL proof table requires `private_file_key`; it does not store image bytes. The current JSON proof model still stores `image_data_url`.
+
+### Safe implementation decision
+
+Do not wire a browser Firebase Storage upload directly into the finance proof flow: that would require separately verified Storage Security Rules, ownership binding, immutable object naming, MIME/size verification, and server-side verification of the uploaded object before review. Do not expose public object URLs.
+
+The next implementation needs an explicitly provisioned private storage provider and a server-side identity with least-privilege read/write access. Before coding the adapter, obtain and verify the provider/bucket identifier, server credential delivery mechanism, allowed MIME types, maximum object size, retention/deletion policy, and staging access. Then implement private upload, metadata persistence, authenticated image streaming, orphan cleanup, and integration tests. No credential values should be committed to the repository.
+
+This assessment is source-based; it does not prove whether a bucket or secret is configured in the hosted runtime. No storage object was uploaded, no credentials were read, and no live environment was changed.
+
+## Verification added for the normalized SQL service
+
+- `src/db/tuitionProofReviewService.test.ts` covers approval/rejection, idempotent replay, active SQL reviewer authorization, duplicate references, monthly-charge mapping, adjustment blocking, and safe numeric precision.
+- `src/db/tuitionProofReviewService.integration.test.ts` runs against disposable PostgreSQL and verifies actual payment/allocation/charge/ledger/proof/audit writes, concurrent retries, duplicate-reference blocking, and full transaction rollback when an adjustment policy blocks approval.
+- GitHub Actions run [50352764541](https://github.com/abuanes0935-png/mekteb/actions/runs/50352764541) passed the full verification job and both PostgreSQL service integration suites on commit `908c474638b6a3f2e9493bf01425333bb540ed2a`.
+- The integration database is disposable CI PostgreSQL. This does not test the production database, live proof storage, current JSON route, or deployment.
+

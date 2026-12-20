@@ -93,6 +93,8 @@ export function AttendancePage() {
         setPayload(res);
       } catch (err) {
         if (!silent) {
+          // Do not show a previous date/month roster when the requested load fails.
+          setPayload(null);
           toast.error(err instanceof Error ? err.message : String(err));
         }
       } finally {

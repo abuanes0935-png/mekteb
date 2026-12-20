@@ -161,6 +161,7 @@ jobs:
       - name: Staff attendance timezone tests
         run: npm run test:staff-attendance-date
       - name: Finance role access regression tests
+        run: npm run test:payroll-eligibility
         run: npm run test:finance-role-access
       - name: Finance reconciliation tests
         run: npm run test:finance-reconciliation

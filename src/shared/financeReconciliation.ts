@@ -102,9 +102,14 @@ export function buildFinanceReconciliation(input: {
       source_type: 'exam',
       source_id: payment.id,
       reference: `EXAM:${payment.id}`,
-      amount: payment.amount,
+      // An approved exam payment represents a reviewed cash claim. Do not
+      // substitute submission time for missing approval metadata, and do not
+      // treat a zero/negative fee as collected income.
+      amount: Number.isFinite(payment.amount) && payment.amount > 0 ? payment.amount : Number.NaN,
       type: 'income',
-      date: businessDate(payment.reviewed_at ?? payment.created_at),
+      date: typeof payment.reviewed_by === 'string' && payment.reviewed_by.trim()
+        ? businessDate(payment.reviewed_at)
+        : null,
     });
   }
 

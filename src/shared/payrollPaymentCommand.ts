@@ -51,7 +51,7 @@ export function buildPayrollPayCommand(input: {
   const idempotencyKey = input?.idempotencyKey;
   if (typeof idempotencyKey !== 'string' ||
       !/^[A-Za-z0-9_-]{16,200}$/.test(idempotencyKey)) {
-    throw new Error('A high-entropy URL-safe idempotency key of 16 to 200 characters is required.');
+    throw new Error('A URL-safe idempotency key of 16 to 200 characters is required.');
   }
 
   const run = input?.run as Record<string, unknown> | null;

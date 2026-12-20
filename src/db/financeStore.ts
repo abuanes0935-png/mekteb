@@ -427,7 +427,15 @@ export async function readSqlFinanceReconciliationSnapshot(): Promise<SqlFinance
         };
       });
 
+      const tuitionPayments: SqlFinanceReconciliationSnapshot['tuitionPayments'] = tuitionResult.rows.map((row) => ({
+        id: String(row.id),
+        amount_etb: Number(row.amount),
+        paid_at: String(row.paid_at),
+      }));
+
       return {
+        tuitionPayments,
+        tuitionAvailable,
         examPayments,
         payrollRuns,
         transactions,

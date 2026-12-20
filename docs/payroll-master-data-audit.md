@@ -70,6 +70,8 @@ For every historical payroll run, report:
 - invalid or duplicate run IDs and months;
 - missing or duplicate staff account references;
 - empty lines, duplicate staff members within a run, and malformed line fields;
+- lines where deductions exceed gross pay (reported separately and blocked from cutover until Finance decides the policy);
+- unsafe integer-cent intermediate gross/net arithmetic and unsafe aggregate run totals;
 - non-finite, negative, or more-than-two-decimal money values;
 - rows where `base + bonuses - deductions` differs from stored `net`;
 - rows where deductions exceed gross and stored net was clamped to zero;

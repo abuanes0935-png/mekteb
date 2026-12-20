@@ -251,7 +251,9 @@ export async function reviewTuitionPaymentProof(
     amount_etb: Number(amount),
     description: 'Tuition payment ' + receiptNumber,
     payment_method: paymentMethod,
-    reference: providerReference ?? receiptNumber,
+    // Keep the canonical source-to-ledger key stable. The provider reference
+    // remains on tuition_payments.provider_reference for duplicate checks/audit.
+    reference: `TUITION:${paymentId}`,
     occurred_at: paidAt,
     created_by: reviewerId,
     created_at: new Date().toISOString(),

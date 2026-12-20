@@ -312,3 +312,28 @@ Do not implement or expose a standalone SQL direct-payment or public proof-submi
 9. Keep all direct-payment, proof-submission, review, summary and reporting routes on the legacy JSON path until the full coordinated cutover has staging parity and explicit production approval.
 
 This is a deliberate safety gate, not an implementation omission: the current normalized tuition schema cannot yet enforce canonical student identity. No direct-payment route, public proof route, production data, migration or feature flag was changed by this review.
+
+
+## Verified Student and SQL account contract (2026-12-20)
+
+The exact `Student` interface in `src/shared/types.ts` confirms the following distinctions; the SQL schema must preserve them rather than infer nullability from current sample fixtures:
+
+- Required non-null identity/profile fields: `id`, `full_name`, `phone`, `group_id`, `course_id`, `status`, `referrer_id`, `registered_by`, `source`, and `created_at`.
+- `group_id`, `course_id`, `referrer_id`, and `registered_by` are required properties but explicitly nullable. Group/course references must resolve when non-null; the referrer/registrar targets still need their own verified parent-domain mapping before SQL FKs are chosen.
+- Optional nullable fields include `ustaz_id`, `start_date`, `paid_months`, `fee_amount_etb`, `user_id`, and workflow metadata. `enrollment_type` is optional and, when present, is exactly `trial | regular`.
+- `status` is exactly `pending | approved | left | cancelled`.
+- `created_at` is required; `start_date` is optional and nullable. The preflight's strict calendar validation is therefore appropriate for supplied values, while missing `start_date` remains valid.
+- The existing student-master preflight currently validates IDs, lifecycle/enrollment, nullable group/course references, dates, paid months and fee amounts. It is a focused preflight, not yet a complete validator for every required profile field or every optional workflow field; do not treat `safeToApply` as a complete Student-row schema certification.
+
+The draft `drizzle/0008_app_accounts_and_sessions.sql` confirms:
+
+- `app_accounts.id` is a text primary key; `app_accounts.student_id` is nullable text with no student FK or uniqueness constraint.
+- `app_account_roles.user_id` and `app_sessions.user_id` reference `app_accounts.id`; account roles are stored separately and at least one role is required at transaction commit.
+- The app account ID is the correct candidate target for a future `students.user_id` FK. The provider-identity `users` table is not interchangeable with `app_accounts`.
+- The account migration is explicitly draft/additive and must not be taken as evidence that it has been applied to production.
+
+### Schema decision still required
+
+Before authoring a student migration, decide whether the final model will keep both `students.user_id` and `app_accounts.student_id`. Preferred safer direction remains one canonical ownership edge (`students.user_id` unique nullable FK to `app_accounts.id`) and removal of the account-side mirror after all readers/writers are cut over. If compatibility requires keeping both, add a database-enforced consistency strategy and migration tests; application-only dual writes are insufficient.
+
+No migration was created or applied as part of this source-contract verification.

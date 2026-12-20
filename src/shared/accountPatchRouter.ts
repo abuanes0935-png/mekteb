@@ -64,6 +64,15 @@ export function createAccountPatchRouter(deps: Dependencies): express.Router {
 
     const { full_name, phone, is_active, roles, password, student_id, student_pin } =
       req.body as Partial<AccountRecord> & { student_pin?: string };
+
+    // Enforce protected-account safeguards at the API boundary, not only in the UI.
+    if (
+      is_active === false &&
+      (account.id === req.authUser?.id || deps.isExclusiveAdminEmail(account.email))
+    ) {
+      res.status(400).json({ error: 'CANNOT_DEACTIVATE_PROTECTED_ACCOUNT' });
+      return;
+    }
     const validRoles = roles?.filter((role): role is Role => deps.isValidRole(role));
     const effectiveRoles = roles ? validRoles! : account.roles;
 

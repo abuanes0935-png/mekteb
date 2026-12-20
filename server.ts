@@ -12705,6 +12705,14 @@ async function startServer() {
     let watchedRef: string | null = null;
     let watchedEntry: { ws: WebSocket; phone: string } | null = null;
 
+    // Public WebSocket clients can open sockets without authenticating. Bound
+    // connection attempts per source IP to limit socket exhaustion and
+    // high-volume student reference/phone probing.
+    if (mode !== 'staff' && !checkPublicSubmissionRateLimit(`ws-support:${ipKey}`)) {
+      ws.close(1008, 'Rate limited');
+      return;
+    }
+
     if (mode === 'staff') {
       const token = (reqUrl.searchParams.get('token') ?? '').trim();
       const roleParam = (reqUrl.searchParams.get('role') ?? '').trim();

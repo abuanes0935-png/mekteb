@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
+import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
@@ -5980,7 +5981,7 @@ async function startServer() {
       : null;
     if (
       !salaryTarget ||
-      !salaryTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
+      !isActivePayrollTarget(salaryTarget, PAYROLL_STAFF_ROLES) ||
       monthly_salary === undefined ||
       monthly_salary === null ||
       !Number.isFinite(Number(monthly_salary)) ||
@@ -6028,7 +6029,7 @@ async function startServer() {
     const adjustmentTarget = user_id ? db.accounts.find((account) => account.id === user_id) : undefined;
     if (
       !adjustmentTarget ||
-      !adjustmentTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
+      !isActivePayrollTarget(adjustmentTarget, PAYROLL_STAFF_ROLES) ||
       !month ||
       !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
       (type !== 'bonus' && type !== 'deduction') ||

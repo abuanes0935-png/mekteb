@@ -337,3 +337,65 @@ The draft `drizzle/0008_app_accounts_and_sessions.sql` confirms:
 Before authoring a student migration, decide whether the final model will keep both `students.user_id` and `app_accounts.student_id`. Preferred safer direction remains one canonical ownership edge (`students.user_id` unique nullable FK to `app_accounts.id`) and removal of the account-side mirror after all readers/writers are cut over. If compatibility requires keeping both, add a database-enforced consistency strategy and migration tests; application-only dual writes are insufficient.
 
 No migration was created or applied as part of this source-contract verification.
+
+
+## Canonical Student SQL column proposal — review draft (2026-12-20)
+
+This proposal is based on the exact `Student` TypeScript interface and the verified `app_accounts` schema. It is a design artifact only; it does not create or apply SQL.
+
+### Proposed core table shape
+
+| SQL column | Legacy source | Proposed nullability / rule |
+|---|---|---|
+| `id` | `Student.id` | TEXT primary key; preserve exact legacy ID; trimmed, 1–256 characters |
+| `full_name` | `full_name` | TEXT NOT NULL; non-empty after trim |
+| `phone` | `phone` | TEXT NOT NULL; preserve supplied value, no identity matching |
+| `group_id` | `group_id` | TEXT NULL; FK deferred until canonical groups table exists |
+| `ustaz_id` | `ustaz_id` | TEXT NULL; FK deferred until canonical staff identity is defined |
+| `course_id` | `course_id` | TEXT NULL; FK deferred until canonical courses table exists |
+| `status` | `status` | TEXT NOT NULL CHECK: pending / approved / left / cancelled |
+| `referrer_id` | `referrer_id` | TEXT NULL; target entity must be confirmed before adding FK |
+| `registered_by` | `registered_by` | TEXT NULL; target entity must be confirmed before adding FK |
+| `source` | `source` | TEXT NOT NULL |
+| `start_date` | `start_date` | DATE NULL |
+| `paid_months` | `paid_months` | INTEGER NULL CHECK >= 0; transitional legacy field, not payment ledger |
+| `enrollment_type` | `enrollment_type` | TEXT NULL CHECK: trial / regular; NULL retained until missing-value policy is approved |
+| `fee_amount_etb` | `fee_amount_etb` | NUMERIC NULL CHECK >= 0; do not use floating-point SQL type |
+| `website_reply`, `website_replied_at`, `website_replied_by`, `website_trial_link` | website workflow fields | Keep nullable during compatibility phase; review whether trial link is sensitive/expiring data before persistence |
+| `remaining_lessons` | `remaining_lessons` | TEXT NULL as legacy-compatible representation; normalize only after route semantics are confirmed |
+| `preferred_start_time`, `preferred_end_time`, `preferred_time_note` | preferred schedule fields | Nullable; validate HH:mm semantics and preserve note |
+| `leave_reason_id`, `leave_note`, `left_at` | leave metadata | Nullable; leave reason FK deferred until leave-reason table is normalized |
+| `approved_at` | `approved_at` | TIMESTAMPTZ NULL |
+| `user_id` | `user_id` | TEXT NULL UNIQUE FK to `app_accounts(id)`, ON DELETE RESTRICT; canonical account ownership edge |
+| `created_at` | `created_at` | TIMESTAMPTZ NOT NULL; preserve source timestamp |
+
+The proposed SQL types and constraints are subject to checking actual legacy value formats against a verified staging snapshot. In particular, do not convert `remaining_lessons` or `fee_amount_etb` until all route calculations and historical values have been inspected.
+
+### Account ownership decision
+
+Adopt one canonical ownership edge in the target model:
+
+- `students.user_id` is the canonical nullable, unique FK to `app_accounts.id`.
+- `app_accounts.student_id` remains a compatibility mirror only during transition and is reconciled against `students.user_id` in preflight.
+- Do not dual-write both columns as independent authorities after cutover.
+- Remove `app_accounts.student_id` only after every reader/writer is migrated and the rollback window is closed; until then, any mismatch blocks the rehearsal.
+- Use `ON DELETE RESTRICT` for the student-to-account FK. Account deactivation/soft deletion and session revocation remain account lifecycle operations; they must not erase student history.
+
+A unique nullable `students.user_id` prevents one account from owning multiple student rows. It does not by itself prevent an account-side mirror from pointing at a different student; that is why the mirror is transitional and must be checked by the migration gate.
+
+### Deliberately deferred columns and relations
+
+- Group, course, Ustaz, leave-reason, referrer and registrar FKs are not authored until their canonical parent tables and exact ID domains are verified.
+- Student status history, group reassignment history and approval actor audit should be separate append-only history/audit records rather than silently overwritten columns.
+- Tuition charges, payments, proofs, allocations, receipts and finance ledger entries stay outside the student master.
+- Student cases, meeting assignments, Quran schedules, exam results, login links and leave requests remain separate dependent tables with individually reviewed nullability and retention.
+- No cascade delete from `students` is permitted for financial, academic, payroll, case or audit evidence.
+
+### Preconditions before writing a migration
+
+1. Inspect all reads/writes of each proposed workflow field, especially `remaining_lessons`, website trial links, preferred times and leave metadata.
+2. Confirm legacy date/time formats and numeric precision using a verified staging copy; no production data access.
+3. Confirm the canonical ID domains for groups, courses, Ustaz, referrer and registrar.
+4. Decide the missing `enrollment_type` conversion policy explicitly; NULL is retained in this proposal rather than silently defaulted.
+5. Add disposable-PostgreSQL tests for constraints, account uniqueness, RESTRICT behavior and idempotent backfill.
+6. Only then author an additive migration on this review branch. Production remains untouched and any deployment requires separate explicit approval.

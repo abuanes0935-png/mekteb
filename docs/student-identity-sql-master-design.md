@@ -276,3 +276,18 @@ The CI test is wired as `test:student-relations-preflight`. This verifies the he
 
 
 A convenience adapter, `inspectLegacyStudentRelationSnapshot`, now names the exact legacy JSON collections and their current nullable policy. It accepts a complete snapshot and runs the required/nullable student-reference checks in one call. It is still a pure function over caller-supplied data: no database access, logging, mutation, or production execution is performed. Its nullable policy is based on the current TypeScript interfaces and must be re-reviewed if those interfaces or routes change.
+
+
+## Tuition-finance relationship preflight
+
+Added `src/db/tuitionFinanceRelationPreflight.ts` and synthetic tests. This separate check validates the normalized tuition graph against the canonical student-ID set supplied by a staging snapshot:
+
+- Charges and payments must reference an existing student.
+- Allocations must reference an existing payment and charge, and all three student IDs must agree.
+- Proofs must reference an existing student; a nullable payment link is allowed for pending/rejected proofs, but any populated payment link must exist and belong to the same student.
+- Adjustments must reference an existing student and charge, and the charge must belong to that same student.
+- Duplicate or malformed row IDs, malformed rows, orphan links and cross-student mismatches fail closed.
+
+The report contains aggregate counts only. It does not return student IDs, names, phone numbers, payment references, receipt numbers, or proof metadata. CI runs this synthetic test suite via `test:tuition-finance-relation-preflight`.
+
+This check does not yet validate payment allocation sums against payment totals or charge balances; those are transaction/business-rule invariants and remain covered by the SQL posting service and its integration tests. It also does not inspect live data. A staging adapter must read a consistent snapshot and supply its canonical student ID set before any rehearsal decision can be made.

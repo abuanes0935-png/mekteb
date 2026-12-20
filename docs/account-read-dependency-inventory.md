@@ -1,9 +1,9 @@
 # Account read-dependency inventory
 
-Date: 2026-12-19
+Date: 2026-12-20
 Inspected file: `server.ts`
-Observed source revision: `50302da43162a5c0a45f0ad84a78e61f995d3503`
-Method: reproducible source scan using `npm run audit:account-references`; matches `db.accounts` and `loadDb().accounts` syntactically, including repeated references on a line. The scan reports 72 direct references across 70 matching lines in this revision. The audit script now uses working line/identifier matching and supports `--fail-on-account-reads` as a future cutover gate. CI runs the non-blocking inventory command so remaining debt stays visible.
+Observed source revision: `e1547fe5ecabf154781ca5e16338712bb774e54b`
+Method: reproducible source scan using `npm run audit:account-references`; matches `db.accounts` and `loadDb().accounts` syntactically, including repeated references on a line. The scan reports 77 direct references across 75 matching lines in this revision. The audit script now uses working line/identifier matching and supports `--fail-on-account-reads` as a future cutover gate. CI runs the non-blocking inventory command so remaining debt stays visible.
 
 ## Finding
 

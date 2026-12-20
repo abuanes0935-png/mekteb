@@ -215,3 +215,7 @@ Mismatch identifiers are HMAC-SHA-256 fingerprints keyed by a caller-supplied au
 Portal-link parity is explicitly marked `not_compared`; the JSON portal-link lifecycle has no corresponding SQL table in the current draft schema. A report can pass only for the account fields compared by this module and only when there are no mismatches and account counts agree. It is not a cutover approval or proof of complete account/session parity.
 
 Tests cover exact parity, missing/unexpected rows, email/status/role/student-link/deletion mismatches, duplicate IDs/emails, and keyed fingerprint privacy. The test command is included in the PR verification workflow. Tests use synthetic fixtures only. No live snapshot, SQL connection, production data, migration, or write path was used.
+
+### Comparator hardening follow-up
+
+The pure comparator also rejects blank normalized email values even when both stores contain the same blank value, duplicate role entries, and invalid SQL active-session count inputs (negative, fractional or unsafe integers). These checks are blocking and produce only keyed fingerprints in the report. This remains fixture-only validation; it does not add a SQL connector or change the cutover decision.

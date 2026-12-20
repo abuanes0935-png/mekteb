@@ -6,7 +6,7 @@ type AccountPatchDb = {
   accounts: AccountRecord[];
   students: Array<{ id: string; user_id?: string | null }>;
   studentLoginLinks: StudentLoginLinkRecord[];
-  sessions: Record<string, { userId: string; role: Role; createdAt: string }>;
+  sessions: Record<string, { userId: string; role?: Role; createdAt: string }>;
 };
 
 interface AuthedRequest extends Request {

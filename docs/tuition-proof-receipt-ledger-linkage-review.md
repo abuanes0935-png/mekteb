@@ -79,3 +79,24 @@ Static source review of direct tuition payment entry, student payment-proof subm
 - The table-presence check and payment query run inside the same repeatable-read, read-only PostgreSQL transaction as exam, payroll, and ledger reads.
 - The SQL reconciliation endpoint now supplies normalized tuition payments to the pure reconciliation engine and reports table availability accurately.
 - Legacy JSON tuition flows remain outside this SQL source until a separately reviewed authority/cutover change is approved. No route write path, migration, production database, or deployment was changed.
+
+## JSON/SQL tuition authority boundary audit — 2026-12-20
+
+A follow-up route-level review confirms the following implementation boundary:
+
+- `POST /api/finance/tuition-payments` still creates the accepted payment and `TUITION:<payment-id>` ledger row in the JSON snapshot and calls `saveDb()`. It does not call the normalized SQL tuition service or insert into `tuition_payments`.
+- `POST /api/finance/tuition-proofs/:id/review` still approves/rejects proofs and creates the payment/ledger pair in the JSON snapshot. It does not call `reviewTuitionPaymentProof`.
+- The normalized SQL proof-review service is currently an independently tested service, not the handler used by those live Express routes.
+- The JSON reconciliation endpoint reads the JSON payment/proof/ledger snapshot. The database reconciliation endpoint reads normalized SQL tuition payments plus the SQL finance ledger. These reports have different source coverage and must not be merged or presented as equivalent totals.
+- The SQL snapshot sync used by Finance overview/transaction paths currently syncs finance transaction rows and other finance mirrors, but it does not backfill the individual `studentTuitionPayments` rows into `tuition_payments`. A `TUITION:<id>` SQL ledger row without its normalized payment source can therefore appear as an orphan in the database reconciliation report even when the corresponding JSON payment exists.
+
+### Safe next implementation boundary
+
+Do not make a quick dual-write change in either legacy route. Before any route switch:
+1. Build a deterministic, dry-run backfill mapper from legacy JSON payment/proof records into the normalized SQL schema, preserving IDs, receipt numbers, provider references, actors, dates, and proof links.
+2. Add staging-only row-count, amount, receipt uniqueness, proof-state, and canonical ledger-link checks. Quarantine conflicts and missing identities; never infer identity from name/amount/date.
+3. Implement a normalized SQL direct-payment service as well as the existing proof-review service, with receipt allocation, student/month policy checks, idempotency, and ledger insertion in one SQL transaction.
+4. Test both services and the backfill against a disposable PostgreSQL database containing representative legacy records, including duplicates and malformed records.
+5. Keep JSON as the active authority until a separately approved cutover plan has a verified backup/restore, Finance sign-off, route parity, and rollback/replay procedure.
+
+This audit is documentation-only. No route, data store, migration, production record, or deployment was changed.

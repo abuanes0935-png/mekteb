@@ -535,3 +535,10 @@ The parent-domain preflight now validates embedded StudentMeetingAssignment.hist
 Payroll run headers and nested payroll run lines are not yet included in the preflight snapshot. Before SQL migration design, the next audit must verify the live database-state collection name and validate prepared_by, optional approved_by/paid_by, and each line's user_id; payroll adjustment links alone do not certify payroll-run history.
 
 No production data was queried or changed. No migration was created or applied.
+
+
+### Payroll run identity and history integrity
+
+The parent-domain preflight now includes the canonical JSON `payrollRuns` collection. It checks exact account references for each run's required `prepared_by`, nullable `approved_by` and `paid_by`, and every nested `lines[].user_id`. A missing/non-array `lines` field or malformed line fails closed; an empty line array and explicitly null optional actors are valid. This preserves the identity trail for payroll preparation, approval, payment, and each staff payee without reconstructing payroll history from adjustment rows.
+
+The payroll preflight is aggregate-only and does not expose account IDs or compensation values. Payroll amount/status/date validation remains a separate domain audit; this check establishes only parent identity integrity. No production data was queried or changed and no migration was created or applied.

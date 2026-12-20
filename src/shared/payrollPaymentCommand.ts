@@ -59,7 +59,7 @@ export function buildPayrollPayCommand(input: {
     throw new Error('A payroll run is required.');
   }
   const runId = requireIdentifier(run.id, 'Payroll run ID');
-  if (typeof run.month !== 'string' || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(run.month)) {
+  if (typeof run.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(run.month)) {
     throw new Error('Payroll month must use YYYY-MM format.');
   }
   if (run.status !== 'approved') {

@@ -123,3 +123,20 @@ The existing `inspectPayrollRunSnapshot` validates line shape, duplicate payees,
 A payroll line mapper was deliberately not added in this pass. Although the intended key is clear, a safe mapper needs the account-backfill result and the full controlled payroll snapshot together; neither a live account inventory nor an authorized production snapshot is available here. Building candidates from payroll JSON alone would create false confidence about foreign-key readiness. The existing `lines_json` mirror remains unchanged.
 
 This follow-up was source inspection and documentation only. No production account or payroll data was queried, no database or migration was changed, and no route, merge, or deployment was performed.
+
+## Implemented read-only payee identity preflight (2026-12-20)
+
+`inspectPayrollPayeeIdentitySnapshot` now accepts two caller-supplied snapshots: legacy payroll runs and the exact canonical account IDs from a separately validated account-backfill plan. It:
+
+- validates account IDs and blocks duplicate canonical IDs;
+- validates each run's line collection and each line's `user_id` format;
+- checks exact string membership only; it never joins on names, email, phone, or roles;
+- counts missing account references, duplicate payees within a run, malformed runs/lines, and invalid IDs;
+- returns aggregate counts only, without returning staff IDs or line mappings;
+- reports `safeToApply` only when every identity check passes.
+
+The function is pure and read-only. It does not query the database, create normalized lines, or write data. It deliberately does not decide whether the account-backfill plan itself is approved; the caller must pass the exact `preparedAccounts[].id` values from a separately reviewed and `safeToApply` account-backfill result. It also does not replace `inspectPayrollRunSnapshot`: both structural/financial preflight and payee identity preflight must pass before any future normalized-line backfill is considered.
+
+Tests cover exact canonical matches, missing references, duplicate and malformed canonical IDs, malformed lines/runs, duplicate payees, and privacy-minimal aggregate output. The existing `test:payroll-run-preflight` script already targets this test file.
+
+This is isolated preflight code and test coverage only. It is not wired into live routes or migration execution; no production snapshot, database, schema, deployment, or merge was touched.

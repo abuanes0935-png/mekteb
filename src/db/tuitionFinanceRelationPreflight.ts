@@ -67,6 +67,7 @@ export function inspectTuitionFinanceRelations(
 ): TuitionFinancePreflight {
   const charges = indexRows(snapshot.charges, 'id');
   const payments = indexRows(snapshot.payments, 'id');
+  const allocations = indexRows(snapshot.allocations, 'id');
   const proofs = indexRows(snapshot.proofs, 'id');
   const adjustments = indexRows(snapshot.adjustments, 'id');
   const chargeCheck: TuitionFinanceCheck = {
@@ -80,8 +81,8 @@ export function inspectTuitionFinanceRelations(
     missingPaymentLinks: 0, missingChargeLinks: 0, crossStudentMismatches: 0,
   };
   const allocationCheck: TuitionFinanceCheck = {
-    name: 'allocations', rows: snapshot.allocations.length, invalidRows: 0,
-    duplicateIds: 0, missingStudentLinks: 0,
+    name: 'allocations', rows: snapshot.allocations.length, invalidRows: allocations.invalidRows,
+    duplicateIds: allocations.duplicateIds, missingStudentLinks: 0,
     missingPaymentLinks: 0, missingChargeLinks: 0, crossStudentMismatches: 0,
   };
   const proofCheck: TuitionFinanceCheck = {
@@ -101,8 +102,7 @@ export function inspectTuitionFinanceRelations(
   for (const row of payments.byId.values()) {
     if (!validId(row.student_id) || !snapshot.studentIds.has(row.student_id)) paymentCheck.missingStudentLinks++;
   }
-  for (const value of snapshot.allocations) {
-    if (!record(value)) { allocationCheck.invalidRows++; continue; }
+  for (const value of allocations.byId.values()) {
     const paymentId = value.payment_id;
     const chargeId = value.charge_id;
     const studentId = value.student_id;

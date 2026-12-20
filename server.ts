@@ -1667,7 +1667,7 @@ function countSlotOccupancy(db: ReturnType<typeof loadDb>, slotId: string, exclu
       db.students.find((student) => student.user_id === assignment.student_user_id);
     // Keep historical assignments, but do not let departed/cancelled learners occupy live capacity.
     return studentRecord?.status !== 'left' && studentRecord?.status !== 'cancelled';
-  });
+  }).length;
 }
 
 function pickBestFreeUstazSlot(

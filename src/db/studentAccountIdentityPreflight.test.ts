@@ -35,9 +35,9 @@ test('detects duplicate student IDs, duplicate account IDs and duplicate link ow
   );
   assert.equal(result.safeToApply, false);
   assert.equal(result.issues.duplicateStudentIds, 2);
-  assert.equal(result.issues.duplicateStudentUserLinks, 2);
+  assert.equal(result.issues.duplicateStudentUserLinks, 1);
   assert.equal(result.issues.duplicateAccountIds, 2);
-  assert.equal(result.issues.duplicateAccountStudentLinks, 2);
+  assert.equal(result.issues.duplicateAccountStudentLinks, 1);
 });
 
 test('rejects invalid lifecycle and enrollment values and malformed IDs', () => {

@@ -161,3 +161,17 @@ test('unsafe payroll aggregate cents are review-required, not silently rounded o
   assert.ok(!report.rows[0].flags.includes('missing_ledger'));
   assert.equal(report.rows[0].expected_amount_etb, null);
 });
+
+
+test('paid payroll with an empty line collection requires review', () => {
+  const run: PayrollRun = {
+    id: 'empty-payroll', month: '2026-12', status: 'paid',
+    prepared_by: 'a', prepared_at: '2026-12-01T00:00:00.000Z',
+    approved_by: 'a', approved_at: '2026-12-02T00:00:00.000Z',
+    paid_by: 'a', paid_at: '2026-12-18T08:00:00.000Z',
+    lines: [],
+  };
+  const report = buildFinanceReconciliation({ ...empty, payrollRuns: [run] });
+  assert.ok(report.rows[0].flags.includes('review_required'));
+  assert.equal(report.source_counts.zero_value_payroll_excluded, 0);
+});

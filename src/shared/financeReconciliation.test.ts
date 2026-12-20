@@ -58,6 +58,17 @@ test('accepts the normalized SQL tuition payment projection and reconciles its c
   assert.equal(report.snapshot_scope, 'postgresql_snapshot');
 });
 
+test('does not call source payments missing-ledger when the ledger collection is unavailable', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [tuition('ledger-unavailable')],
+    sourceAvailability: { tuition: true, exam: true, payroll: true, ledger: false },
+  });
+  assert.equal(report.rows.length, 1);
+  assert.ok(report.rows[0].flags.includes('review_required'));
+  assert.ok(!report.rows[0].flags.includes('missing_ledger'));
+});
+
 test('does not call ledger rows orphan when their source collection is unavailable', () => {
   const report = buildFinanceReconciliation({
     ...empty,

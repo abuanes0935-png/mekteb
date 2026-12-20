@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
 import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
+import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
@@ -11329,8 +11330,26 @@ async function startServer() {
       preferred_time_note?: string;
     };
 
-    const cleanName = (full_name ?? '').trim().slice(0, 140);
-    const cleanPhone = (phone ?? '').trim().slice(0, 40);
+    const cleanName = readBoundedPublicText(full_name, 140);
+    const cleanPhone = readBoundedPublicText(phone, 40);
+    const cleanCourseId = readBoundedPublicText(course_id, 128);
+    const cleanRemainingLessons = readBoundedPublicText(remaining_lessons, 500);
+    const cleanPrefStartInput = readBoundedPublicText(preferred_start_time, 5);
+    const cleanPrefEndInput = readBoundedPublicText(preferred_end_time, 5);
+    const cleanPrefNote = readBoundedPublicText(preferred_time_note, 200);
+    if (
+      cleanName === null ||
+      cleanPhone === null ||
+      cleanCourseId === null ||
+      cleanRemainingLessons === null ||
+      cleanPrefStartInput === null ||
+      cleanPrefEndInput === null ||
+      cleanPrefNote === null ||
+      (enrollment_type !== undefined && typeof enrollment_type !== 'string')
+    ) {
+      res.status(400).json({ error: 'Invalid registration field format.' });
+      return;
+    }
     if (cleanName.length < 2 || cleanPhone.length < 6) {
       res.status(400).json({ error: 'Full name and valid phone number are required.' });
       return;
@@ -11359,13 +11378,13 @@ async function startServer() {
     }
 
     const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
-    const cleanCourseId = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
-    const selectedCourse = cleanCourseId ? db.courses.find((c) => c.id === cleanCourseId) : undefined;
+    const selectedCourseId = cleanCourseId && db.courses.some((c) => c.id === cleanCourseId) ? cleanCourseId : null;
+    const selectedCourse = selectedCourseId ? db.courses.find((c) => c.id === selectedCourseId) : undefined;
     const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months) ?? 1;
     const monthlyFeeEtb = selectedCourse?.monthly_fee_etb ?? 1500;
     const computedFeeEtb = cleanEnrollmentType === 'trial' ? 0 : monthlyFeeEtb * cleanPaidMonths;
-    const cleanPrefStart = sanitizeTimeHHMM(preferred_start_time);
-    const cleanPrefEnd = sanitizeTimeHHMM(preferred_end_time);
+    const cleanPrefStart = sanitizeTimeHHMM(cleanPrefStartInput);
+    const cleanPrefEnd = sanitizeTimeHHMM(cleanPrefEndInput);
 
     const student: Student = {
       id: makeId('st'),
@@ -11373,7 +11392,7 @@ async function startServer() {
       phone: cleanPhone,
       group_id: null,
       ustaz_id: null,
-      course_id: cleanCourseId,
+      course_id: selectedCourseId,
       status: 'pending',
       referrer_id: null,
       registered_by: null,
@@ -11382,10 +11401,10 @@ async function startServer() {
       paid_months: cleanPaidMonths,
       enrollment_type: cleanEnrollmentType,
       fee_amount_etb: computedFeeEtb,
-      remaining_lessons: (remaining_lessons ?? '').trim().slice(0, 500) || null,
+      remaining_lessons: cleanRemainingLessons || null,
       preferred_start_time: cleanPrefStart,
       preferred_end_time: cleanPrefEnd,
-      preferred_time_note: (preferred_time_note ?? '').trim().slice(0, 200) || null,
+      preferred_time_note: cleanPrefNote || null,
       website_reply: null,
       website_replied_at: null,
       website_replied_by: null,

@@ -143,6 +143,32 @@ test('real PostgreSQL proof review is atomic, idempotent and reference-safe', { 
     }
   }
 
+  const rejected = await makeProofAndCharge('rejected', 'integration-rejected-ref-' + suffix);
+  const rejection = await withSqlTransaction((client) => reviewTuitionPaymentProof(client, {
+    proofId: rejected.proofId,
+    reviewerId,
+    decision: 'rejected',
+    reviewNote: 'Integration rejection fixture',
+  }));
+  assert.deepEqual(rejection, { status: 'rejected', proofId: rejected.proofId });
+  const rejectedState = await pool.query(
+    'SELECT status,payment_id,reviewed_by FROM tuition_payment_proofs WHERE id = $1',
+    [rejected.proofId]
+  );
+  assert.equal(rejectedState.rows[0]?.status, 'rejected');
+  assert.equal(rejectedState.rows[0]?.payment_id, null);
+  assert.equal(rejectedState.rows[0]?.reviewed_by, reviewerId);
+  const rejectedPayments = await pool.query(
+    'SELECT COUNT(*)::int AS count FROM tuition_payments WHERE student_id = $1',
+    [rejected.studentId]
+  );
+  assert.equal(rejectedPayments.rows[0]?.count, 0);
+  const rejectionAudit = await pool.query(
+    'SELECT action FROM tuition_payment_audit_events WHERE related_proof_id = $1',
+    [rejected.proofId]
+  );
+  assert.deepEqual(rejectionAudit.rows.map((row) => row.action), ['proof_rejected']);
+
   const adjusted = await makeProofAndCharge('adjusted', 'integration-adjusted-ref-' + suffix, true);
   await assert.rejects(
     () => withSqlTransaction((client) => reviewTuitionPaymentProof(client, {

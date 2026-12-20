@@ -33,3 +33,8 @@ export function resolveSupportCallStudentLink(
     ? { studentId: student.id, referenceCode: student.id.toUpperCase() }
     : { studentId: null, referenceCode: null };
 }
+
+/** Only the caller and the staff member who accepted a call may end it. */
+export function canEndSupportCall(actorIsCaller: boolean, actorIsAssignedStaff: boolean): boolean {
+  return actorIsCaller || actorIsAssignedStaff;
+}

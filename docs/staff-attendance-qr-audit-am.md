@@ -104,3 +104,22 @@
 4. የQR የማይግሬሽን ስክሪፕቶች በCI disposable PostgreSQL ላይ ተፈትሸዋል፤ ይህ የproduction DB ማይግሬሽን መፈጸሙን አያመለክትም።
 
 በcommit f7a5a538c64a35e383e229334893bb46b566ddb2 ላይ Build/typecheck እና PostgreSQL integration/migration CI jobs በተሳካ ሁኔታ አልፈዋል። ይህ የCI ማረጋገጫ ብቻ ነው፤ QR feature በproduction ላይ አልተከፈተም፣ ማይግሬሽንም አልተፈጸመም።
+
+## Attendance UI ውህደት ምርመራ — 2026-12-21
+
+የነባሩ `src/pages/AttendancePage.tsx` እና QR router የauth መንገዶች ተነጻጽረዋል።
+
+- AttendancePage የነባሩ `apiFetch` ይጠቀማል፤ ይህ `alfewz_portal_token` የJSON session token ወደ Authorization header ይልካል።
+- QR router ግን `server.ts` ውስጥ `requireSqlAuth` ተጠቅሞ ብቻ ይጫናል፤ `resolveSqlSessionFromToken` የSQL `app_sessions` መዝገብ ይፈልጋል።
+- QR router የሚነሳው `STAFF_ATTENDANCE_QR_SQL_ENABLED=true` ሲሆን ብቻ ነው፤ ይህም `SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE=true` እና የተዘጋጀ `SESSION_SECRET` ይጠይቃል።
+- ስለዚህ አሁን UI ላይ QR API ጥሪ ማከል በነባሩ JSON token 401 እንዲመልስ ያደርጋል፤ ወይም feature gate ስለተዘጋ መንገዱ 404 ይሆናል።
+
+### የውህደት ቅድመ-ሁኔታዎች
+
+1. ሁሉም የlogin አይነቶች፣ logout፣ password rotation፣ account/role lifecycle እና middleware በአንድ የተፈተሸ SQL session authority ላይ መጠናቀቅ።
+2. በstaging ላይ የaccount identity reconciliation፣ backup/restore ሙከራ እና SQL session end-to-end ማረጋገጫ።
+3. ከዚያ በኋላ QR admin UI (roster/issue/rotate/revoke/one-time token display) እና scanner UI በrole-gated መንገድ ማከል።
+4. QR token በአንድ ጊዜ ብቻ ማሳየት፤ browser storage፣ logs፣ analytics ወይም error reports ውስጥ እንዳይቀመጥ ማረጋገጥ።
+5. ብዙ server instance ከተጠቀሙ shared rate limiter ማዘጋጀትና የscanner device authorization/physical access ሂደት መግለጽ።
+
+ይህ ምርመራ ስለሆነ UI ወይም auth cutover አልተቀየረም። በአሁኑ የauth ሁኔታ ውስጥ UI ማያያዝ የማይሰራ ወይም የተሳሳተ session የሚጠቀም ባህሪ ሊፈጥር ስለሚችል በደህንነት ምክንያት ተቆጥቧል።

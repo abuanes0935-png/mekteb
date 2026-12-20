@@ -32,7 +32,7 @@ export function validateAccountPatchPayload(input: unknown): AccountPatchValidat
     return { ok: false, error: 'INVALID_STUDENT_LINK' };
   }
   if (body.student_pin !== undefined &&
-    (typeof body.student_pin !== 'string' || !/^\\d{6}$/.test(body.student_pin))) {
+    (typeof body.student_pin !== 'string' || !/^\d{6}$/.test(body.student_pin))) {
     return { ok: false, error: 'INVALID_STUDENT_PIN' };
   }
 

@@ -121,3 +121,38 @@ The validator should be shared or contract-tested against `buildPayrollPayComman
 
 Static source and test inspection only. No production payroll or ledger records were accessed; no runtime code, test behavior, schema, migration, or deployment was changed.
 
+
+## Follow-up: finance reporting surfaces and date grouping (2026-12-20)
+
+### Confirmed report-source boundaries
+
+Static inspection of `server.ts`, `src/db/financeStore.ts`, `src/pages/PayrollPage.tsx`, and `src/pages/ReportsPage.tsx` confirms these distinct reporting behaviors:
+
+- **Payroll / Finance Overview:** `GET /api/finance/overview` attempts a full finance snapshot sync, then reads SQL salaries, payroll runs, and exam payments if the sync and SQL read both succeed; otherwise those three collections fall back together to JSON. Tuition approved/pending totals and student counts still come from JSON. The current-month payroll figure is the current run's line-net sum regardless of whether its status is prepared, approved, or paid; if no run exists, it is the active staff's effective monthly base salary. This is a planning/current-run figure, not a cash expense total. The last-paid-run card is separately selected from paid runs and sums line net values.
+- **Payroll / Transactions tab:** `GET /api/finance/transactions` returns SQL `finance_transactions` rows only, after attempting a JSON-to-SQL snapshot sync. Its income, expense, and net-cash-flow cards sum those ledger rows; they do not separately add payroll run lines. Therefore the page does not intentionally double-count payroll by summing both the run and its `PAYROLL:<id>` expense. However, a missing or delayed payroll ledger mirror can understate expense while the run appears paid elsewhere.
+- **Payroll list:** `GET /api/payroll` returns payroll runs from JSON and starts SQL snapshot synchronization asynchronously without waiting. It can therefore show JSON run state while the SQL-backed overview or transaction report reflects a different/older mirror snapshot.
+- **General Reports page:** `GET /api/reports` is a student registration / group / bonus-penalty report. It does not calculate finance income, expenses, or payroll cash totals. Bonus and penalty report amounts are grouped by adjustment `created_at` business date, not payroll month, and waived deductions are separated from active penalties. It should not be presented as the finance expense report.
+
+### Confirmed date-grouping mismatch
+
+The finance transaction API filters the requested inclusive date range using the Addis Ababa business date derived from each timestamp. The Payroll page then groups the already-filtered transaction rows by `item.occurred_at.slice(0, 10)`, which is the UTC date prefix, not the Addis Ababa business date. A ledger entry near local midnight can therefore be included in the requested Addis Ababa date range but displayed under the previous or next UTC calendar day/month/year in the client-side summary. The general Reports page correctly converts timestamps to `Africa/Addis_Ababa` for its date filtering and drill-down, but it is a different report and does not solve the finance transaction grouping defect.
+
+### Additional report consistency observations
+
+- The pay endpoint first changes the JSON payroll run to `paid` and creates a JSON `PAYROLL:<runId>` expense (for positive totals), saves JSON, and then starts an asynchronous SQL upsert of the payroll run only. That immediate upsert does not itself mirror the aggregate ledger row. A later full snapshot sync can mirror both from JSON, but until then the SQL transaction report can omit the payroll expense.
+- Full snapshot sync is also triggered by read endpoints and may write a stale JSON snapshot over a newer SQL mirror state, as described in the earlier authority audit. This makes the SQL report's consistency dependent on the timing of background/read-triggered synchronization, not solely on its own query snapshot.
+- The transaction report's selected date filter uses Addis business dates, but the UI summary grouping uses UTC date prefixes. The CSV export also writes the UTC date prefix. Both the visible grouping and exported date should eventually use the same organization-timezone business-date helper.
+- The payroll overview's `currentMonthNetPayrollEtb` includes a prepared or approved run, although no payment may have occurred. It is a run commitment/current calculation and must not be labeled or interpreted as cash paid or expense posted. The `lastPaidRunTotalEtb` is the paid-run measure.
+- The SQL finance transaction table contains the canonical payroll expense mirror under `PAYROLL:<runId>`; payroll run lines are separately stored in `finance_payroll_runs.lines_json`. The transactions tab currently totals only the former, while reconciliation compares the latter to the former. That is the correct non-double-counting model, provided the mirror is complete and immutable.
+
+### Required follow-up
+
+1. Replace client-side UTC-prefix grouping and CSV date extraction with a shared `Africa/Addis_Ababa` business-date formatter, and add tests around midnight, month-end, and year-end.
+2. Keep separate labels/metrics for current payroll run amount, paid payroll amount, and posted payroll expense; never aggregate run lines into ledger expense totals as a second source.
+3. Make payroll payment's run and ledger mirror atomic under the chosen SQL-authoritative transition contract, or explicitly surface the SQL report as incomplete until both are verified.
+4. Prevent read-triggered stale JSON projections from overwriting newer SQL command state before relying on SQL report totals.
+5. Add report tests proving one positive paid run produces one payroll expense total, prepared/approved runs do not appear in cash expense, zero-total runs follow the explicit settlement policy, and failed/partial mirror states are surfaced rather than silently omitted.
+
+### Scope
+
+This follow-up is based on static source inspection only. No live payroll or ledger records were queried, and no runtime code, tests, schema, migration, database, or deployment were changed in this pass.

@@ -52,7 +52,8 @@ interface ExpectedSource {
 
 function cents(value: number): number | null {
   if (!Number.isFinite(value)) return null;
-  return Math.round((value + Number.EPSILON) * 100);
+  const rounded = Math.round((value + Number.EPSILON) * 100);
+  return Number.isSafeInteger(rounded) ? rounded : null;
 }
 
 function businessDate(value: string | null | undefined): string | null {
@@ -107,9 +108,19 @@ export function buildFinanceReconciliation(input: {
   for (const run of input.payrollRuns) {
     if (run.status !== 'paid') continue;
     const values = run.lines.map((line) => line.net);
-    const aggregate = values.every((value) => Number.isFinite(value))
-      ? values.reduce((sum, value) => sum + value, 0)
-      : Number.NaN;
+    let aggregate = 0;
+    if (!values.every((value) => Number.isFinite(value))) {
+      aggregate = Number.NaN;
+    } else {
+      for (const value of values) {
+        const next = aggregate + value;
+        if (cents(next) === null) {
+          aggregate = Number.NaN;
+          break;
+        }
+        aggregate = next;
+      }
+    }
     const totalCents = cents(aggregate);
     if (totalCents === null || totalCents < 0) {
       expected.push({
@@ -147,15 +158,23 @@ export function buildFinanceReconciliation(input: {
   }
 
   const expectedByReference = new Map(expected.map((item) => [item.reference, item]));
+  const expectedReferenceCounts = new Map<string, number>();
+  for (const source of expected) {
+    expectedReferenceCounts.set(source.reference, (expectedReferenceCounts.get(source.reference) ?? 0) + 1);
+  }
   const rows: FinanceReconciliationRow[] = [];
 
   for (const source of expected) {
     const linked = byReference.get(source.reference) ?? [];
     const flags: FinanceReconciliationFlag[] = [];
+    const invalidSourceReference = !source.source_id.trim();
+    const duplicateSourceReference = (expectedReferenceCounts.get(source.reference) ?? 0) > 1;
     const invalidExpectedAmount = cents(source.amount) === null || cents(source.amount)! < 0;
+    if (invalidSourceReference) flags.push('review_required');
+    if (duplicateSourceReference) flags.push('duplicate');
     if (invalidExpectedAmount) flags.push('review_required');
     if (linked.length === 0) {
-      if (!invalidExpectedAmount) flags.push('missing_ledger');
+      if (!invalidExpectedAmount && !invalidSourceReference) flags.push('missing_ledger');
     } else {
       if (linked.length > 1) flags.push('duplicate');
       const ledger = linked[0];

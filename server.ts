@@ -8129,6 +8129,16 @@ async function startServer() {
         return;
       }
     }
+    // Manual resend is intentionally allowed outside the scheduled window, but
+    // repeated clicks or scripted requests must not spam a student's notifications.
+    const lastSentAtMs = assignment.last_link_sent_at
+      ? Date.parse(assignment.last_link_sent_at)
+      : Number.NaN;
+    const manualResendCooldownMs = 2 * 60 * 1000;
+    if (Number.isFinite(lastSentAtMs) && Date.now() - lastSentAtMs < manualResendCooldownMs) {
+      res.status(429).json({ error: 'MEETING_LINK_RESEND_COOLDOWN', retry_after_seconds: Math.max(1, Math.ceil((manualResendCooldownMs - (Date.now() - lastSentAtMs)) / 1000)) });
+      return;
+    }
     const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
     const timeInfo = getLocalTimeInfo(localTime, localDate);
     const dispatched = deliverDueMeetingLinkIfTime(db, assignment, timeInfo, true);

@@ -43,7 +43,7 @@ test('rejects non-approved runs and malformed month or run identity', () => {
     actorId: 'finance-1', idempotencyKey: key }), /Payroll run ID/);
 });
 
-test('rejects missing, weak, and malformed idempotency keys', () => {
+test('rejects missing, too-short, and malformed idempotency keys', () => {
   for (const badKey of ['', 'short', 'contains spaces 123', 'a'.repeat(201)]) {
     assert.throws(() => buildPayrollPayCommand({ run: validRun,
       actorId: 'finance-1', idempotencyKey: badKey }), /idempotency key/);

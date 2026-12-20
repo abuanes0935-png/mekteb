@@ -119,6 +119,11 @@ export function inspectTuitionFinanceRelations(
     if (!snapshot.studentIds.has(studentId)) allocationCheck.missingStudentLinks++;
   }
   for (const row of proofs.byId.values()) {
+    const validProofState =
+      (row.status === 'pending' && row.reviewed_by == null && row.reviewed_at == null && row.payment_id == null) ||
+      (row.status === 'approved' && validId(row.reviewed_by) && row.reviewed_at != null && validId(row.payment_id)) ||
+      (row.status === 'rejected' && validId(row.reviewed_by) && row.reviewed_at != null && row.payment_id == null);
+    if (!validProofState) proofCheck.invalidRows++;
     if (!validId(row.student_id) || !snapshot.studentIds.has(row.student_id)) {
       proofCheck.missingStudentLinks++;
     }

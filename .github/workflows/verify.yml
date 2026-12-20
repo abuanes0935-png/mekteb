@@ -172,6 +172,8 @@ jobs:
         run: npm run test:account-patch-router
       - name: Non-destructive account deactivation tests
         run: npm run test:account-deactivation
+      - name: Account DELETE HTTP compatibility route tests
+        run: npm run test:account-delete-router
       - name: Support call student identity-link tests
         run: npm run test:support-call-student-link
       - name: Support watch ticket lifecycle tests

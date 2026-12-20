@@ -87,7 +87,7 @@ import {
 } from './src/db/financeStore.ts';
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
-import { validateAccountPatchPayload } from './src/shared/accountPatchValidation.ts';
+import { createAccountPatchRouter } from './src/shared/accountPatchRouter.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -3641,86 +3641,17 @@ async function startServer() {
     });
   });
 
-  app.patch('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (!perms.createAccounts(req.activeRole!)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const patchValidation = validateAccountPatchPayload(req.body);
-    if (!patchValidation.ok) {
-      res.status(400).json({ error: patchValidation.error });
-      return;
-    }
-    const db = loadDb();
-    const acc = db.accounts.find((a) => a.id === req.params.id);
-    if (!acc) {
-      res.status(404).json({ error: 'Account not found' });
-      return;
-    }
-    const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
-    const validRoles = roles?.filter((r): r is Role => isValidRole(r));
-    const effectiveRoles = roles ? validRoles! : acc.roles;
-    if (roles && (validRoles!.length !== roles.length || new Set(validRoles).size !== validRoles!.length)) {
-      res.status(400).json({ error: 'INVALID_ACCOUNT_ROLES' });
-      return;
-    }
-    const effectiveStudentId = student_id !== undefined ? student_id : acc.student_id;
-    if (effectiveRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    if (effectiveStudentId && db.accounts.some((a) => a.id !== acc.id && a.student_id === effectiveStudentId && a.roles.includes('student'))) {
-      res.status(400).json({ error: 'This student record already has a login account' });
-      return;
-    }
-    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || effectiveRoles.includes('student')) && student_pin === undefined) {
-      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
-      return;
-    }
-    if (student_pin !== undefined && (!effectiveRoles.includes('student') || !effectiveStudentId || !/^\d{6}$/.test(student_pin))) {
-      res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
-      return;
-    }
-    if (student_id && !db.students.some((st) => st.id === student_id)) {
-      res.status(400).json({ error: 'Linked student record not found' });
-      return;
-    }
-    if (student_id && db.students.some((st) => st.id === student_id && st.user_id && st.user_id !== acc.id)) {
-      res.status(400).json({ error: 'This student record is already linked to another account' });
-      return;
-    }
-    if (full_name !== undefined) acc.full_name = full_name.trim();
-    if (phone !== undefined) acc.phone = phone.trim();
-    if (is_active !== undefined) acc.is_active = Boolean(is_active);
-    if (roles && roles.length > 0) {
-      if (validRoles!.length > 0) acc.roles = validRoles!;
-    }
-    if (password && password.length >= 8) {
-      acc.password = hashPassword(password);
-      acc.sessions_revoked_before = Date.now();
-    }
-    if (student_id !== undefined) {
-      if (acc.student_id && acc.student_id !== student_id) {
-        const previousStudent = db.students.find((st) => st.id === acc.student_id);
-        if (previousStudent?.user_id === acc.id) previousStudent.user_id = null;
-      }
-      acc.student_id = student_id || null;
-      if (!acc.student_id) acc.student_pin_hash = null;
-      if (student_id) {
-        const st = db.students.find((s) => s.id === student_id);
-        if (st) st.user_id = acc.id;
-      }
-    }
-    if (student_pin !== undefined) {
-      acc.student_pin_hash = hashPassword(student_pin);
-      acc.sessions_revoked_before = Date.now();
-    }
-    if (acc.is_active === false) {
-      revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
-    }
-    saveDb();
-    res.json({ user: sanitizeAccount(acc, { maskExclusiveEmail: true }) });
-  });
+  app.use('/api/users', createAccountPatchRouter({
+    requireAuth,
+    loadDb,
+    saveDb,
+    canManageAccounts: (role) => perms.createAccounts(role),
+    isValidRole,
+    isAdminOrOwnerRole,
+    isExclusiveAdminEmail,
+    hashPassword,
+    sanitizeAccount,
+  }));
 
   app.delete('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.deleteAccounts(req.activeRole!)) {

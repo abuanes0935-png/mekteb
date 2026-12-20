@@ -226,6 +226,30 @@ export function buildFinanceReconciliation(input: {
     });
   }
 
+  // Show every extra ledger row for duplicate references; otherwise only the
+  // first linked row would be visible in the report details.
+  for (const [reference, linked] of byReference) {
+    if (linked.length < 2 || !expectedByReference.has(reference)) continue;
+    const sourceCount = expectedReferenceCounts.get(reference) ?? 0;
+    const source = sourceCount === 1 ? expectedByReference.get(reference) : undefined;
+    for (const transaction of linked.slice(1)) {
+      rows.push({
+        source_type: 'ledger',
+        source_id: null,
+        reference,
+        expected_amount_etb: source && Number.isFinite(source.amount) ? source.amount : null,
+        ledger_amount_etb: transaction.amount_etb,
+        expected_type: source?.type ?? null,
+        ledger_type: transaction.type,
+        expected_category: source?.category ?? null,
+        ledger_category: transaction.category,
+        expected_date: source?.date ?? null,
+        ledger_date: businessDate(transaction.occurred_at),
+        flags: ['duplicate'],
+      });
+    }
+  }
+
   for (const transaction of recognizedLedger) {
     const reference = transaction.reference ?? '';
     if (expectedByReference.has(reference)) continue;
@@ -249,7 +273,10 @@ export function buildFinanceReconciliation(input: {
       ledger_category: transaction.category,
       expected_date: null,
       ledger_date: businessDate(transaction.occurred_at),
-      flags: [isExamNotApproved || isZeroValuePayroll || sourceUnavailable ? 'review_required' : 'orphan_ledger'],
+      flags: [
+        ...( (byReference.get(reference)?.length ?? 0) > 1 ? ['duplicate' as const] : [] ),
+        isExamNotApproved || isZeroValuePayroll || sourceUnavailable ? 'review_required' : 'orphan_ledger',
+      ],
     });
   }
 

@@ -58,3 +58,12 @@ Static inspection of the tuition direct-payment and proof-review routes, Safinat
 ## Explicit exclusions
 
 No production or live data was read or changed. No route, schema, migration, database record, deployment, or authority boundary was changed. This document records static code findings only.
+
+
+## Reconciliation hardening follow-up — 2026-12-20
+
+- The read-only reconciliation previously fell back to an approved exam payment's submission timestamp when its approval timestamp was missing. That could make a ledger row appear date-matched without valid approval evidence.
+- Approved exam payments now require a non-empty reviewer identity and a valid review timestamp for date matching. Missing reviewer identity or review time yields `review_required`; submission time is not substituted.
+- Approved exam payment amounts must be positive exact-cent ETB values. Zero, negative, and sub-cent source amounts are review-required and cannot be marked matched, even if a corresponding ledger row exists.
+- Added unit tests for missing reviewer/time, zero/negative/sub-cent amounts, and proof that the approval timestamp—not submission time—is used for the business date.
+- This is a pure read-only reconciliation change. It does not reject or alter legacy records, block payment approvals, or change cash ledger entries. The current SQL reconciliation input remains scoped to normalized posted ETB tuition records and does not imply legacy JSON tuition coverage.

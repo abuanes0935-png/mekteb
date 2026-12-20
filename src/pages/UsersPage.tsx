@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Link2, Pencil, Plus, ShieldOff, Trash2, WandSparkles } from 'lucide-react';
+import { Check, Copy, Link2, Pencil, Plus, ShieldOff, WandSparkles } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
   Button,
@@ -43,7 +43,7 @@ export function UsersPage() {
   const toast = useToast();
 
   const activeRole = isValidRole(role) ? role : 'admin';
-  const canDelete = perms.deleteAccounts(activeRole);
+  const canDeactivate = perms.createAccounts(activeRole);
   const canIssueLink = perms.issueUserLoginLink(activeRole);
 
   const [users, setUsers] = useState<PublicUser[]>([]);
@@ -275,15 +275,16 @@ export function UsersPage() {
     }
   }
 
-  async function handleDeleteUser() {
+  async function handleDeactivateUser() {
     if (!deleteTarget) return;
     setBusy(true);
     try {
       await apiFetch(`/api/users/${deleteTarget.id}`, {
-        method: 'DELETE',
+        method: 'PATCH',
         role: activeRole,
+        body: JSON.stringify({ is_active: false }),
       });
-      toast.success(t('deleted'));
+      toast.success(t('accountDeactivated'));
       if (detailUser?.id === deleteTarget.id) setDetailUser(null);
       setDeleteTarget(null);
       await load();
@@ -405,16 +406,17 @@ export function UsersPage() {
                     <Button size="sm" variant="ghost" onClick={() => openEdit(u)} aria-label={t('edit')}>
                       <Pencil className="size-3.5" />
                     </Button>
-                    {canDelete &&
+                    {canDeactivate &&
                       u.id !== appData?.user.id &&
+                      u.is_active &&
                       !u.roles.some((r) => isAdminOrOwnerRole(r)) && (
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => setDeleteTarget(u)}
-                        aria-label={t('delete')}
+                        aria-label={t('deactivateAccount')}
                       >
-                        <Trash2 className="size-3.5 text-destructive" />
+                        <ShieldOff className="size-3.5 text-destructive" />
                       </Button>
                     )}
                   </div>
@@ -772,16 +774,17 @@ export function UsersPage() {
                     {t('revokeUserLinks')}
                   </Button>
                 )}
-                {canDelete &&
+                {canDeactivate &&
                   detailUser.id !== appData?.user.id &&
+                  detailUser.is_active &&
                   !detailUser.roles.some((r) => isAdminOrOwnerRole(r)) && (
                   <Button
                     variant="danger"
                     disabled={busy}
                     onClick={() => setDeleteTarget(detailUser)}
                   >
-                    <Trash2 className="size-3.5" />
-                    {t('delete')}
+                    <ShieldOff className="size-3.5" />
+                    {t('deactivateAccount')}
                   </Button>
                 )}
                 <Button
@@ -804,9 +807,9 @@ export function UsersPage() {
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title={t('confirmDeleteAccount')}
+        title={t('confirmDeactivateAccount')}
         onCancel={() => setDeleteTarget(null)}
-        onConfirm={handleDeleteUser}
+        onConfirm={handleDeactivateUser}
         busy={busy}
       />
 

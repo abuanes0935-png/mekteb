@@ -1,5 +1,5 @@
-import { relations } from 'drizzle-orm';
-import { boolean, integer, numeric, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { relations, sql } from 'drizzle-orm';
+import { bigint, boolean, char, check, foreignKey, index, integer, jsonb, numeric, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -180,3 +180,157 @@ export const savedContactsRelations = relations(savedContacts, ({ one }) => ({
     references: [users.id],
   }),
 }));
+
+
+
+const tuitionTimestamp = (name: string) => timestamp(name, { withTimezone: true });
+
+export const tuitionCharges = pgTable('tuition_charges', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  billingPeriod: char('billing_period', { length: 7 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  amountDue: numeric('amount_due', { precision: 18, scale: 2 }).notNull(),
+  status: text('status').default('open').notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+  createdBy: text('created_by').notNull(),
+}, (table) => [
+  uniqueIndex('tuition_charges_student_period_unique').on(table.studentId, table.billingPeriod),
+  uniqueIndex('tuition_charges_id_student_unique').on(table.id, table.studentId),
+  index('tuition_charges_student_period_idx').on(table.studentId, table.billingPeriod),
+  check('tuition_charges_billing_period_check', sql`${table.billingPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+  check('tuition_charges_currency_check', sql`${table.currency} = 'ETB'`),
+  check('tuition_charges_amount_due_check', sql`${table.amountDue} >= 0`),
+  check('tuition_charges_status_check', sql`${table.status} IN ('open','partially_paid','paid','waived','cancelled')`),
+]);
+
+export const tuitionPayments = pgTable('tuition_payments', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  paymentMethod: text('payment_method').notNull(),
+  provider: text('provider'),
+  providerReference: text('provider_reference'),
+  receiptNumber: text('receipt_number').notNull().unique(),
+  paidAt: tuitionTimestamp('paid_at').notNull(),
+  status: text('status').default('posted').notNull(),
+  idempotencyKey: text('idempotency_key').notNull().unique(),
+  receivedBy: text('received_by').notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('tuition_payments_student_paid_idx').on(table.studentId, table.paidAt),
+  uniqueIndex('tuition_payments_id_student_unique').on(table.id, table.studentId),
+  check('tuition_payments_amount_check', sql`${table.amount} > 0`),
+  check('tuition_payments_currency_check', sql`${table.currency} = 'ETB'`),
+  check('tuition_payments_method_check', sql`${table.paymentMethod} IN ('cash','telebirr','bank','other')`),
+  check('tuition_payments_status_check', sql`${table.status} IN ('pending','posted','reversed')`),
+]);
+
+export const tuitionPaymentAllocations = pgTable('tuition_payment_allocations', {
+  id: text('id').primaryKey(),
+  paymentId: text('payment_id').notNull(),
+  chargeId: text('charge_id').notNull(),
+  studentId: text('student_id').notNull(),
+  allocatedAmount: numeric('allocated_amount', { precision: 18, scale: 2 }).notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+  createdBy: text('created_by').notNull(),
+}, (table) => [
+  uniqueIndex('tuition_payment_allocations_payment_charge_unique').on(table.paymentId, table.chargeId),
+  foreignKey({ name: 'tuition_allocations_payment_student_fkey', columns: [table.paymentId, table.studentId], foreignColumns: [tuitionPayments.id, tuitionPayments.studentId] }),
+  foreignKey({ name: 'tuition_allocations_charge_student_fkey', columns: [table.chargeId, table.studentId], foreignColumns: [tuitionCharges.id, tuitionCharges.studentId] }),
+  check('tuition_payment_allocations_amount_check', sql`${table.allocatedAmount} > 0`),
+]);
+
+export const tuitionPaymentProofs = pgTable('tuition_payment_proofs', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  billingPeriod: char('billing_period', { length: 7 }).notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  paymentMethod: text('payment_method').notNull(),
+  provider: text('provider'),
+  providerReference: text('provider_reference'),
+  paidAt: tuitionTimestamp('paid_at').notNull(),
+  privateFileKey: text('private_file_key').notNull(),
+  status: text('status').default('pending').notNull(),
+  reviewNote: text('review_note'),
+  reviewedBy: text('reviewed_by'),
+  reviewedAt: tuitionTimestamp('reviewed_at'),
+  paymentId: text('payment_id').unique(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('tuition_payment_proofs_id_student_unique').on(table.id, table.studentId),
+  uniqueIndex('tuition_payment_proofs_one_pending_per_student_period')
+    .on(table.studentId, table.billingPeriod)
+    .where(sql`${table.status} = 'pending'`),
+  foreignKey({ name: 'tuition_proofs_payment_student_fkey', columns: [table.paymentId, table.studentId], foreignColumns: [tuitionPayments.id, tuitionPayments.studentId] }),
+  check('tuition_payment_proofs_billing_period_check', sql`${table.billingPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+  check('tuition_payment_proofs_amount_check', sql`${table.amount} > 0`),
+  check('tuition_payment_proofs_currency_check', sql`${table.currency} = 'ETB'`),
+  check('tuition_payment_proofs_method_check', sql`${table.paymentMethod} IN ('telebirr','bank')`),
+  check('tuition_payment_proofs_status_check', sql`${table.status} IN ('pending','approved','rejected')`),
+  check('tuition_payment_proofs_review_state_check', sql`(
+    (${table.status} = 'pending' AND ${table.reviewedBy} IS NULL AND ${table.reviewedAt} IS NULL AND ${table.paymentId} IS NULL)
+    OR
+    (${table.status} = 'approved' AND ${table.reviewedBy} IS NOT NULL AND ${table.reviewedAt} IS NOT NULL AND ${table.paymentId} IS NOT NULL)
+    OR
+    (${table.status} = 'rejected' AND ${table.reviewedBy} IS NOT NULL AND ${table.reviewedAt} IS NOT NULL AND ${table.paymentId} IS NULL)
+  )`),
+]);
+
+export const tuitionAdjustments = pgTable('tuition_adjustments', {
+  id: text('id').primaryKey(),
+  studentId: text('student_id').notNull(),
+  chargeId: text('charge_id').notNull(),
+  adjustmentType: text('adjustment_type').notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  currency: char('currency', { length: 3 }).default('ETB').notNull(),
+  reason: text('reason').notNull(),
+  approvedBy: text('approved_by').notNull(),
+  approvedAt: tuitionTimestamp('approved_at').notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  foreignKey({ name: 'tuition_adjustments_charge_student_fkey', columns: [table.chargeId, table.studentId], foreignColumns: [tuitionCharges.id, tuitionCharges.studentId] }),
+  check('tuition_adjustments_type_check', sql`${table.adjustmentType} IN ('discount','scholarship','waiver','correction')`),
+  check('tuition_adjustments_amount_check', sql`${table.amount} > 0`),
+  check('tuition_adjustments_currency_check', sql`${table.currency} = 'ETB'`),
+]);
+
+export const financeReceiptSequences = pgTable('finance_receipt_sequences', {
+  scopeKey: text('scope_key').primaryKey(),
+  lastNumber: bigint('last_number', { mode: 'bigint' }).default(0n).notNull(),
+  updatedAt: tuitionTimestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  check('finance_receipt_sequences_last_number_check', sql`${table.lastNumber} >= 0`),
+]);
+
+export const financeIdempotencyKeys = pgTable('finance_idempotency_keys', {
+  operationKey: text('operation_key').primaryKey(),
+  requestHash: char('request_hash', { length: 64 }).notNull(),
+  responseJson: jsonb('response_json'),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+  completedAt: tuitionTimestamp('completed_at'),
+}, (table) => [
+  index('finance_idempotency_created_at_idx').on(table.createdAt),
+]);
+
+export const tuitionPaymentAuditEvents = pgTable('tuition_payment_audit_events', {
+  id: text('id').primaryKey(),
+  actorId: text('actor_id').notNull(),
+  action: text('action').notNull(),
+  entityType: text('entity_type').notNull(),
+  entityId: text('entity_id').notNull(),
+  relatedPaymentId: text('related_payment_id').references(() => tuitionPayments.id),
+  relatedProofId: text('related_proof_id').references(() => tuitionPaymentProofs.id),
+  metadata: jsonb('metadata').default({}).notNull(),
+  createdAt: tuitionTimestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('tuition_payment_audit_entity_idx').on(table.entityType, table.entityId, table.createdAt),
+  index('tuition_payment_audit_actor_idx').on(table.actorId, table.createdAt),
+  check('tuition_payment_audit_action_check', sql`${table.action} IN (
+    'payment_posted','proof_submitted','proof_approved','proof_rejected',
+    'payment_reversed','charge_adjusted'
+  )`),
+  check('tuition_payment_audit_entity_type_check', sql`${table.entityType} IN ('payment','proof','charge')`),
+]);

@@ -394,8 +394,12 @@ const DICT: Record<string, [string, string]> = {
   registrationsBySource: ['Registrations by source', 'ምዝገባዎች በምንጭ'],
   bonusPenaltyTotals: ['Bonus & penalty totals', 'የጉርሻ እና የቅጣት ድምር'],
   ustazActivityNote: [
-    'Ustaz session and attendance figures come from the existing system and will appear here once it is connected.',
-    'የኡስታዞች ክፍለ-ጊዜ እና አቴንዳንስ መረጃ ከነባሩ ሲስተም ይመጣል፤ ሲገናኝ እዚህ ይታያል።',
+    'Ustaz session and attendance figures are not included in this report yet.',
+    'የኡስታዞች የክፍለ-ጊዜና የአቴንዳንስ መረጃ በዚህ ሪፖርት ገና አልተካተተም።',
+  ],
+  reportsScopeNote: [
+    'Active and pending figures show current status; new registrations and students who left are counted within the selected date range.',
+    'ንቁ እና በመጠባበቅ ላይ ያሉ ቁጥሮች የአሁኑን ሁኔታ ያሳያሉ፤ አዲስ ምዝገባና የለቀቁ ተማሪዎች ግን በተመረጠው የቀን ክልል ይቆጠራሉ።',
   ],
   filter: ['Filter…', 'አጣራ…'],
   aiCheck: ['AI student check', 'የAI ተማሪ ቼክ'],
@@ -1112,6 +1116,12 @@ const DICT: Record<string, [string, string]> = {
   confirmDeleteAccount: [
     'Delete this user account permanently? Active sessions and login links will be removed.',
     'ይህን የስታፍ/ኡስታዝ/ተማሪ አካውንት እስከመጨረሻው ይጥፋ? ንቁ መግቢያዎችና ሊንኮችም ይሰረዛሉ።',
+  ],
+  deactivateAccount: ['Deactivate account', 'አካውንቱን አቦዝን'],
+  accountDeactivated: ['Account deactivated; history was preserved.', 'አካውንቱ ቦዝኗል፤ ታሪኩ ተጠብቋል።'],
+  confirmDeactivateAccount: [
+    'Deactivate this account? Its login access will be revoked, but its history will be preserved.',
+    'ይህን አካውንት ላቦዝነው? የመግቢያ ፈቃዱ ይቋረጣል፣ የቀድሞ ታሪኩ ግን ይጠበቃል።',
   ],
   copyUserLoginLinkTitle: [
     'Copy passwordless login link for this user',

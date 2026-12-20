@@ -4,8 +4,7 @@ export function buildSupportCallWsUrl(params: {
   mode: 'staff' | 'student' | 'caller';
   token?: string | null;
   role?: string | null;
-  ref?: string | null;
-  phone?: string | null;
+  ticket?: string | null;
 }): string {
   const httpUrl = resolveApiUrl('/ws/support-call');
   let wsBase: string;
@@ -23,8 +22,7 @@ export function buildSupportCallWsUrl(params: {
   qs.set('mode', params.mode);
   if (params.token) qs.set('token', params.token);
   if (params.role) qs.set('role', params.role);
-  if (params.ref) qs.set('ref', params.ref);
-  if (params.phone) qs.set('phone', params.phone);
+  if (params.ticket) qs.set('ticket', params.ticket);
   return `${wsBase}?${qs.toString()}`;
 }
 

@@ -938,6 +938,49 @@ export function MeetingsPage() {
                   ...(canManage
                     ? [
                         {
+                          key: 'history',
+                          label: t('history'),
+                          value: (a: EnrichedAssignment) => (a.history ?? []).length,
+                          render: (a: EnrichedAssignment) => {
+                            const history = a.history ?? [];
+                            return history.length > 0 ? (
+                              <div className="min-w-48 space-y-2">
+                                {history.slice().reverse().map((item, index) => {
+                                  const previousUstaz = appData?.people.find((person) => person.id === item.ustaz_id);
+                                  const changedBy = item.changed_by
+                                    ? appData?.people.find((person) => person.id === item.changed_by)
+                                    : undefined;
+                                  return (
+                                    <div key={`${item.assigned_at}-${item.slot_id}-${index}`} className="rounded-lg border border-border bg-muted/30 p-2 text-xs">
+                                      <p className="font-semibold text-foreground">
+                                        {previousUstaz?.full_name || t('ustaz')}
+                                      </p>
+                                      <p className="text-muted-foreground">{item.slot_label}</p>
+                                      <p className="font-mono text-muted-foreground">
+                                        {item.scheduled_time} – {item.end_time}
+                                      </p>
+                                      <p className="mt-1 text-[11px] text-muted-foreground">
+                                        {formatDateTime(item.assigned_at)} → {formatDateTime(item.ended_at)}
+                                      </p>
+                                      {item.changed_by && (
+                                        <p className="text-[11px] text-muted-foreground">
+                                          {t('author')}: {changedBy?.full_name || '—'}
+                                        </p>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            );
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(canManage
+                    ? [
+                        {
                           key: 'actions',
                           label: t('actions'),
                           value: () => '',

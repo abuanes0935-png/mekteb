@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS tuition_charges (
     CHECK (status IN ('open','partially_paid','paid','waived','cancelled')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_by TEXT NOT NULL,
-  UNIQUE (student_id, billing_period)
+  UNIQUE (student_id, billing_period),
+  UNIQUE (id, student_id)
 );
 
 CREATE INDEX IF NOT EXISTS tuition_charges_student_period_idx
@@ -37,7 +38,8 @@ CREATE TABLE IF NOT EXISTS tuition_payments (
     CHECK (status IN ('pending','posted','reversed')),
   idempotency_key TEXT NOT NULL UNIQUE,
   received_by TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, student_id)
 );
 
 CREATE INDEX IF NOT EXISTS tuition_payments_student_paid_idx
@@ -45,17 +47,24 @@ CREATE INDEX IF NOT EXISTS tuition_payments_student_paid_idx
 
 CREATE TABLE IF NOT EXISTS tuition_payment_allocations (
   id TEXT PRIMARY KEY,
-  payment_id TEXT NOT NULL REFERENCES tuition_payments(id),
-  charge_id TEXT NOT NULL REFERENCES tuition_charges(id),
+  payment_id TEXT NOT NULL,
+  charge_id TEXT NOT NULL,
+  student_id TEXT NOT NULL,
   allocated_amount NUMERIC(18,2) NOT NULL CHECK (allocated_amount > 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_by TEXT NOT NULL,
-  UNIQUE (payment_id, charge_id)
+  UNIQUE (payment_id, charge_id),
+  CONSTRAINT tuition_allocations_payment_student_fkey
+    FOREIGN KEY (payment_id, student_id) REFERENCES tuition_payments(id, student_id),
+  CONSTRAINT tuition_allocations_charge_student_fkey
+    FOREIGN KEY (charge_id, student_id) REFERENCES tuition_charges(id, student_id)
 );
 
 CREATE TABLE IF NOT EXISTS tuition_payment_proofs (
   id TEXT PRIMARY KEY,
   student_id TEXT NOT NULL,
+  billing_period CHAR(7) NOT NULL
+    CHECK (billing_period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
   currency CHAR(3) NOT NULL DEFAULT 'ETB' CHECK (currency = 'ETB'),
   payment_method TEXT NOT NULL CHECK (payment_method IN ('telebirr','bank')),
@@ -68,8 +77,11 @@ CREATE TABLE IF NOT EXISTS tuition_payment_proofs (
   review_note TEXT,
   reviewed_by TEXT,
   reviewed_at TIMESTAMPTZ,
-  payment_id TEXT UNIQUE REFERENCES tuition_payments(id),
+  payment_id TEXT UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, student_id),
+  CONSTRAINT tuition_proofs_payment_student_fkey
+    FOREIGN KEY (payment_id, student_id) REFERENCES tuition_payments(id, student_id),
   CHECK (
     (status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL AND payment_id IS NULL)
     OR
@@ -79,10 +91,14 @@ CREATE TABLE IF NOT EXISTS tuition_payment_proofs (
   )
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS tuition_payment_proofs_one_pending_per_student_period
+  ON tuition_payment_proofs (student_id, billing_period)
+  WHERE status = 'pending';
+
 CREATE TABLE IF NOT EXISTS tuition_adjustments (
   id TEXT PRIMARY KEY,
   student_id TEXT NOT NULL,
-  charge_id TEXT NOT NULL REFERENCES tuition_charges(id),
+  charge_id TEXT NOT NULL,
   adjustment_type TEXT NOT NULL
     CHECK (adjustment_type IN ('discount','scholarship','waiver','correction')),
   amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
@@ -90,7 +106,9 @@ CREATE TABLE IF NOT EXISTS tuition_adjustments (
   reason TEXT NOT NULL,
   approved_by TEXT NOT NULL,
   approved_at TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT tuition_adjustments_charge_student_fkey
+    FOREIGN KEY (charge_id, student_id) REFERENCES tuition_charges(id, student_id)
 );
 
 -- Atomic receipt allocation: increment and read the counter in one SQL statement.

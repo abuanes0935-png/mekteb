@@ -90,7 +90,7 @@ export function PublicRegistrationLookup({
     }
   }, [initialCode, initialPhone]);
 
-  // Real-time WebSocket subscription so staff replies appear immediately without refreshing
+  // Use a short-lived one-time ticket so student identity details never appear in the WebSocket URL.
   useEffect(() => {
     const activeRef = result?.referenceCode;
     const activePhone = phone.trim();
@@ -98,57 +98,65 @@ export function PublicRegistrationLookup({
       setLiveConnected(false);
       return;
     }
-    const ws = new WebSocket(
-      buildSupportCallWsUrl({
-        mode: 'student',
-        ref: activeRef,
-        phone: activePhone,
-      })
-    );
-    ws.onopen = () => setLiveConnected(true);
-    ws.onclose = () => setLiveConnected(false);
-    ws.onmessage = (ev) => {
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    void (async () => {
       try {
-        const msg = JSON.parse(String(ev.data)) as {
-          type?: string;
-          referenceCode?: string;
-          status?: StudentStatus;
-          websiteReply?: string | null;
-          websiteRepliedAt?: string | null;
-          websiteTrialLink?: string | null;
-        };
-        if (msg.type === 'student:reply' && msg.referenceCode === activeRef) {
-          setResult((prev) => {
-            if (!prev) return prev;
-            const changed =
-              msg.websiteReply !== prev.websiteReply ||
-              msg.websiteTrialLink !== prev.websiteTrialLink;
-            if (changed && (msg.websiteReply || msg.websiteTrialLink)) {
-              callTonePlayer.playReplyChime();
-              toast.success(
-                lang === 'am'
-                  ? 'ከማዕከሉ አዲስ ምላሽ ደርሶዎታል!'
-                  : lang === 'ar'
-                    ? 'وصل رد جديد من المركز!'
-                    : 'New reply received from Al-Falah staff!'
-              );
-            }
-            return {
-              ...prev,
-              status: msg.status ?? prev.status,
-              websiteReply: msg.websiteReply ?? null,
-              websiteRepliedAt: msg.websiteRepliedAt ?? null,
-              websiteTrialLink: msg.websiteTrialLink ?? null,
+        const ticketResponse = await apiFetch<{ ticket?: string }>('/api/public/students/support-watch-ticket', {
+          method: 'POST',
+          body: JSON.stringify({ reference_code: activeRef, phone: activePhone }),
+        });
+        if (cancelled || !ticketResponse.ticket) return;
+        ws = new WebSocket(buildSupportCallWsUrl({ mode: 'student', ticket: ticketResponse.ticket }));
+        ws.onopen = () => setLiveConnected(true);
+        ws.onclose = () => setLiveConnected(false);
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as {
+              type?: string;
+              referenceCode?: string;
+              status?: StudentStatus;
+              websiteReply?: string | null;
+              websiteRepliedAt?: string | null;
+              websiteTrialLink?: string | null;
             };
-          });
-        }
+            if (msg.type === 'student:reply' && msg.referenceCode === activeRef) {
+              setResult((prev) => {
+                if (!prev) return prev;
+                const changed =
+                  msg.websiteReply !== prev.websiteReply ||
+                  msg.websiteTrialLink !== prev.websiteTrialLink;
+                if (changed && (msg.websiteReply || msg.websiteTrialLink)) {
+                  callTonePlayer.playReplyChime();
+                  toast.success(
+                    lang === 'am'
+                      ? 'ከማዕከሉ አዲስ ምላሽ ደርሶዎታል!'
+                      : lang === 'ar'
+                        ? 'وصل رد جديد من المركز!'
+                        : 'New reply received from Al-Falah staff!'
+                  );
+                }
+                return {
+                  ...prev,
+                  status: msg.status ?? prev.status,
+                  websiteReply: msg.websiteReply ?? null,
+                  websiteRepliedAt: msg.websiteRepliedAt ?? null,
+                  websiteTrialLink: msg.websiteTrialLink ?? null,
+                };
+              });
+            }
+          } catch {
+            // ignore
+          }
+        };
       } catch {
-        // ignore
+        if (!cancelled) setLiveConnected(false);
       }
-    };
+    })();
     return () => {
+      cancelled = true;
       try {
-        ws.close();
+        ws?.close();
       } catch {
         // ignore
       }

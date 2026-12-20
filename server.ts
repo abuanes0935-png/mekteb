@@ -1,6 +1,14 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
+import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
+import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
+import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
+import { isStudentStatus } from './src/shared/studentStatus.ts';
+import { isEnrollmentType } from './src/shared/enrollmentType.ts';
+import { resolveStudentAccountLink } from './src/shared/studentAccountLink.ts';
 import crypto from 'node:crypto';
+import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -85,6 +93,8 @@ import {
   upsertSqlTuitionRecord,
 } from './src/db/financeStore.ts';
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
+import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
+import { createAccountPatchRouter } from './src/shared/accountPatchRouter.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -100,6 +110,13 @@ import {
   submissionTarget,
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
+import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
+import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
+import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
+import { createStaffAttendanceQrRouter } from './src/shared/staffAttendanceQrRouter.ts';
+import { canEndSupportCall, resolveSupportCallStudentLink } from './src/shared/supportCallStudentLink.ts';
+import { resolveSqlSessionFromToken } from './src/db/sqlSessionAuth.ts';
+import { withSqlTransaction } from './src/db/transaction.ts';
 import type {
   AccountRecord,
   AdhkarReminderConfig,
@@ -183,43 +200,44 @@ const SESSION_SIGNING_SECRET =
   (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-function passwordVersionTag(storedPassword: string): string {
-  return crypto.createHash('sha256').update(storedPassword || '', 'utf8').digest('hex').slice(0, 12);
-}
-
-function issueSessionToken(user: AccountRecord, role: Role): string {
+function registerSession(
+  db: ReturnType<typeof loadDb>,
+  account: AccountRecord,
+  role: Role
+): string {
   const now = Date.now();
-  const payload = {
-    uid: user.id,
-    role,
-    pv: passwordVersionTag(user.password),
-    iat: now,
-    exp: now + SESSION_TTL_MS,
-    jti: crypto.randomBytes(8).toString('hex'),
-  };
-  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(b64).digest('base64url');
-  return `v2.${b64}.${sig}`;
-}
-
-function registerSession(db: ReturnType<typeof loadDb>, account: AccountRecord, role: Role): string {
-  const now = Date.now();
-  for (const [k, s] of Object.entries(db.sessions)) {
-    const createdMs = Date.parse(s.createdAt);
+  for (const [key, session] of Object.entries(db.sessions)) {
+    const createdMs = Date.parse(session.createdAt);
     if (!Number.isFinite(createdMs) || now - createdMs > SESSION_TTL_MS) {
-      delete db.sessions[k];
+      delete db.sessions[key];
     }
   }
   const sameRoleEntries = Object.entries(db.sessions)
-    .filter(([, s]) => s.userId === account.id && s.role === role)
+    .filter(([, session]) => session.userId === account.id && session.role === role)
     .sort((a, b) => (a[1].createdAt < b[1].createdAt ? -1 : 1));
   while (sameRoleEntries.length >= 8) {
     const oldest = sameRoleEntries.shift();
     if (oldest) delete db.sessions[oldest[0]];
   }
   const token = issueSessionToken(account, role);
-  db.sessions[token] = { userId: account.id, role, createdAt: new Date(now).toISOString() };
+  db.sessions[token] = {
+    userId: account.id,
+    role,
+    createdAt: new Date(now).toISOString(),
+  };
   return token;
+}
+
+function issueSessionToken(user: AccountRecord, role: Role): string {
+  const now = Date.now();
+  return signSignedSessionToken({
+    uid: user.id,
+    role,
+    pv: passwordVersionTag(user.password),
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+    jti: crypto.randomBytes(8).toString('hex'),
+  }, SESSION_SIGNING_SECRET);
 }
 
 function resolveSessionFromToken(
@@ -242,45 +260,18 @@ function resolveSessionFromToken(
     }
     return { user, role: sess.role, issuedAtMs: createdMs };
   }
-  if (!token.startsWith('v2.')) return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [, b64, sig] = parts;
-  if (!b64 || !sig) return null;
-  try {
-    const expectedSig = crypto
-      .createHmac('sha256', SESSION_SIGNING_SECRET)
-      .update(b64)
-      .digest('base64url');
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    const actualBuf = Buffer.from(sig, 'utf8');
-    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-      return null;
-    }
-    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8')) as {
-      uid?: string;
-      role?: Role;
-      pv?: string;
-      iat?: number;
-      exp?: number;
-    };
-    if (!payload.uid || typeof payload.exp !== 'number' || typeof payload.iat !== 'number') {
-      return null;
-    }
-    if (Date.now() > payload.exp) return null;
-    const user = db.accounts.find((a) => a.id === payload.uid && a.is_active);
-    if (!user) return null;
-    if (payload.pv !== passwordVersionTag(user.password)) return null;
-    if (user.sessions_revoked_before && payload.iat < user.sessions_revoked_before) return null;
-    db.sessions[token] = {
-      userId: user.id,
-      role: payload.role,
-      createdAt: new Date(payload.iat).toISOString(),
-    };
-    return { user, role: payload.role, issuedAtMs: payload.iat };
-  } catch {
-    return null;
-  }
+  const payload = verifySignedSessionToken(token, SESSION_SIGNING_SECRET);
+  if (!payload) return null;
+  const user = db.accounts.find((a) => a.id === payload.uid && a.is_active);
+  if (!user) return null;
+  if (payload.pv !== passwordVersionTag(user.password)) return null;
+  if (user.sessions_revoked_before && payload.iat < user.sessions_revoked_before) return null;
+  db.sessions[token] = {
+    userId: user.id,
+    role: payload.role,
+    createdAt: new Date(payload.iat).toISOString(),
+  };
+  return { user, role: payload.role, issuedAtMs: payload.iat };
 }
 
 function hashStudentLinkToken(rawToken: string): string {
@@ -861,44 +852,23 @@ function getToken(req: Request): string | null {
   return null;
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const token = getToken(req);
-  if (!token) {
-    res.status(401).json({ error: 'Not signed in' });
-    return;
+const requireAuth = createSessionAuthMiddleware({ getDb: loadDb, resolveSession: resolveSessionFromToken });
+
+const requireSqlAuth = createSessionAuthMiddleware({
+  getDb: () => null,
+  resolveSession: (_db, token) =>
+    withSqlTransaction((client) => resolveSqlSessionFromToken(client, token, SESSION_SIGNING_SECRET)),
+});
+
+if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.trim().length < 32) {
+    throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires an explicitly configured SESSION_SECRET of at least 32 characters.');
   }
-  const db = loadDb();
-  const resolved = resolveSessionFromToken(db, token);
-  if (!resolved) {
-    res.status(401).json({ error: 'Session expired' });
-    return;
+  if (process.env.SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE !== 'true') {
+    throw new Error('STAFF_ATTENDANCE_QR_SQL_ENABLED requires verified SQL account/session cutover.');
   }
-  const user = resolved.user;
-  const requestedRole = (req.headers['x-active-role'] as string | undefined) || (req.query.role as string | undefined);
-  if (isValidRole(requestedRole)) {
-    if (!user.roles.includes(requestedRole)) {
-      res.status(403).json({ error: 'Role access denied' });
-      return;
-    }
-    if (isAdminOrOwnerRole(requestedRole) && !isExclusiveAdminEmail(user.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    req.activeRole = requestedRole;
-  } else {
-    const fallbackRole =
-      (resolved.role && user.roles.includes(resolved.role) ? resolved.role : undefined) ??
-      user.roles.find((r) => !isAdminOrOwnerRole(r) || isExclusiveAdminEmail(user.email)) ??
-      user.roles[0];
-    if (isAdminOrOwnerRole(fallbackRole) && !isExclusiveAdminEmail(user.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    req.activeRole = fallbackRole;
-  }
-  req.authUser = user;
-  next();
 }
+
 
 const PAYROLL_STAFF_ROLES: Role[] = [
   'admin',
@@ -937,6 +907,13 @@ function parseMinutesHHMM(hhmm: string): number | null {
   const [h, m] = hhmm.split(':').map(Number);
   if (h < 0 || h > 23 || m < 0 || m > 59) return null;
   return h * 60 + m;
+}
+
+function isValidSlotTimeRange(startTime: string, endTime: string): boolean {
+  const start = parseMinutesHHMM(startTime);
+  const end = parseMinutesHHMM(endTime);
+  // Overnight classes are supported; identical times are ambiguous and rejected.
+  return start !== null && end !== null && start !== end;
 }
 
 function isValidMeetingUrl(raw: string): boolean {
@@ -1748,9 +1725,27 @@ function isSlotDueWindow(startTime: string, endTime: string, nowMinutes: number)
 }
 
 function countSlotOccupancy(db: ReturnType<typeof loadDb>, slotId: string, excludeUserId?: string): number {
-  return db.studentMeetingAssignments.filter(
-    (a) => a.slot_id === slotId && (!excludeUserId || a.student_user_id !== excludeUserId)
-  ).length;
+  const activeStudentIds = new Set(
+    db.accounts
+      .filter((account) => account.is_active && account.roles.includes('student'))
+      .map((account) => account.id)
+  );
+  return db.studentMeetingAssignments.filter((assignment) => {
+    if (
+      assignment.slot_id !== slotId ||
+      !activeStudentIds.has(assignment.student_user_id) ||
+      (excludeUserId && assignment.student_user_id === excludeUserId)
+    ) {
+      return false;
+    }
+    const studentRecord =
+      (assignment.student_id
+        ? db.students.find((student) => student.id === assignment.student_id)
+        : undefined) ??
+      db.students.find((student) => student.user_id === assignment.student_user_id);
+    // Keep historical assignments, but do not let departed/cancelled learners occupy live capacity.
+    return studentRecord?.status !== 'left' && studentRecord?.status !== 'cancelled';
+  }).length;
 }
 
 function pickBestFreeUstazSlot(
@@ -1864,6 +1859,13 @@ function deliverDueMeetingLinkIfTime(
   forceNow = false
 ): boolean {
   if (!isValidMeetingUrl(assignment.meeting_link)) return false;
+  const studentAccount = db.accounts.find(
+    (account) => account.id === assignment.student_user_id && account.is_active && account.roles.includes('student')
+  );
+  const ustazAccount = db.accounts.find(
+    (account) => account.id === assignment.ustaz_id && account.is_active && account.roles.includes('ustaz')
+  );
+  if (!studentAccount || !ustazAccount) return false;
   const dueNow = isSlotDueWindow(assignment.scheduled_time, assignment.end_time, timeInfo.minutes);
   const alreadySentToday = assignment.last_link_sent_date === timeInfo.date;
   if (!forceNow && (!dueNow || alreadySentToday)) {
@@ -1890,14 +1892,12 @@ function assignStudentToSlot(
   db: ReturnType<typeof loadDb>,
   account: AccountRecord,
   slot: UstazSlot,
-  timeInfo: { time: string; date: string; minutes: number }
+  timeInfo: { time: string; date: string; minutes: number },
+  changedBy: string | null = null
 ): { assignment: StudentMeetingAssignment; linkDispatched: boolean } {
   const st = ensureStudentRecordForAccount(db, account, slot.ustaz_id);
-  const matchingGroup = db.groups.find((g) => g.ustaz_id === slot.ustaz_id);
-  if (matchingGroup) {
-    st.group_id = matchingGroup.id;
-  }
-
+  // A meeting-slot assignment must not silently move a student into another
+  // group: group membership controls supervisor visibility and ownership.
   const nowIso = new Date().toISOString();
   let assignment = db.studentMeetingAssignments.find((a) => a.student_user_id === account.id);
   if (!assignment) {
@@ -1918,6 +1918,26 @@ function assignStudentToSlot(
     };
     db.studentMeetingAssignments.push(assignment);
   } else {
+    const assignmentChanged =
+      assignment.ustaz_id !== slot.ustaz_id || assignment.slot_id !== slot.id;
+    if (assignmentChanged) {
+      assignment.history ??= [];
+      assignment.history.push({
+        ustaz_id: assignment.ustaz_id,
+        slot_id: assignment.slot_id,
+        scheduled_time: assignment.scheduled_time,
+        end_time: assignment.end_time,
+        slot_label: assignment.slot_label,
+        assigned_at: assignment.assigned_at,
+        ended_at: nowIso,
+        changed_by: changedBy,
+      });
+      // Keep the embedded audit trail bounded while retaining recent changes.
+      if (assignment.history.length > 100) {
+        assignment.history.splice(0, assignment.history.length - 100);
+      }
+      assignment.assigned_at = nowIso;
+    }
     assignment.student_id = st.id;
     assignment.ustaz_id = slot.ustaz_id;
     assignment.slot_id = slot.id;
@@ -2143,6 +2163,14 @@ async function startServer() {
   app.use('/api/live/public', applyPublicWebsiteCors);
   // Exact-origin CORS for explicitly configured portal domains (e.g. Altcloud + VITE_API_BASE_URL)
   app.use('/api', applyConfiguredPortalCors);
+
+  // SQL-backed staff QR endpoints remain disabled until account/session cutover is prepared.
+  if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {
+    app.use('/api', createStaffAttendanceQrRouter({
+      requireAuth: requireSqlAuth,
+      withTransaction: withSqlTransaction,
+    }));
+  }
 
   // Auth & setup endpoints
   app.get('/api/auth/setup-status', (_req, res) => {
@@ -3621,81 +3649,17 @@ async function startServer() {
     });
   });
 
-  app.patch('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (!perms.createAccounts(req.activeRole!)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const db = loadDb();
-    const acc = db.accounts.find((a) => a.id === req.params.id);
-    if (!acc) {
-      res.status(404).json({ error: 'Account not found' });
-      return;
-    }
-    const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
-    const validRoles = roles?.filter((r): r is Role => isValidRole(r));
-    const effectiveRoles = roles && roles.length > 0 ? validRoles! : acc.roles;
-    const effectiveStudentId = student_id !== undefined ? student_id : acc.student_id;
-    if (effectiveRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
-      res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
-      return;
-    }
-    if (effectiveStudentId && db.accounts.some((a) => a.id !== acc.id && a.student_id === effectiveStudentId && a.roles.includes('student'))) {
-      res.status(400).json({ error: 'This student record already has a login account' });
-      return;
-    }
-    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || effectiveRoles.includes('student')) && student_pin === undefined) {
-      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
-      return;
-    }
-    if (student_pin !== undefined && (!effectiveRoles.includes('student') || !effectiveStudentId || !/^\d{6}$/.test(student_pin))) {
-      res.status(400).json({ error: 'A six-digit PIN requires a linked student account' });
-      return;
-    }
-    if (student_id && !db.students.some((st) => st.id === student_id)) {
-      res.status(400).json({ error: 'Linked student record not found' });
-      return;
-    }
-    if (student_id && db.students.some((st) => st.id === student_id && st.user_id && st.user_id !== acc.id)) {
-      res.status(400).json({ error: 'This student record is already linked to another account' });
-      return;
-    }
-    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || roles?.includes('student')) && student_pin === undefined) {
-      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
-      return;
-    }
-    if (full_name !== undefined) acc.full_name = full_name.trim();
-    if (phone !== undefined) acc.phone = phone.trim();
-    if (is_active !== undefined) acc.is_active = Boolean(is_active);
-    if (roles && roles.length > 0) {
-      if (validRoles!.length > 0) acc.roles = validRoles!;
-    }
-    if (password && password.length >= 8) {
-      acc.password = hashPassword(password);
-      acc.sessions_revoked_before = Date.now();
-    }
-    if (student_id !== undefined) {
-      if (acc.student_id && acc.student_id !== student_id) {
-        const previousStudent = db.students.find((st) => st.id === acc.student_id);
-        if (previousStudent?.user_id === acc.id) previousStudent.user_id = null;
-      }
-      acc.student_id = student_id || null;
-      if (!acc.student_id) acc.student_pin_hash = null;
-      if (student_id) {
-        const st = db.students.find((s) => s.id === student_id);
-        if (st) st.user_id = acc.id;
-      }
-    }
-    if (student_pin !== undefined) {
-      acc.student_pin_hash = hashPassword(student_pin);
-      acc.sessions_revoked_before = Date.now();
-    }
-    if (acc.is_active === false) {
-      revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
-    }
-    saveDb();
-    res.json({ user: sanitizeAccount(acc, { maskExclusiveEmail: true }) });
-  });
+  app.use('/api/users', createAccountPatchRouter({
+    requireAuth,
+    loadDb,
+    saveDb,
+    canManageAccounts: (role) => perms.createAccounts(role),
+    isValidRole: (role): role is Role => typeof role === 'string' && isValidRole(role),
+    isAdminOrOwnerRole,
+    isExclusiveAdminEmail,
+    hashPassword,
+    sanitizeAccount,
+  }));
 
   app.delete('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.deleteAccounts(req.activeRole!)) {
@@ -3712,22 +3676,11 @@ async function startServer() {
       res.status(400).json({ error: 'CANNOT_DELETE_SELF' });
       return;
     }
-    revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
-    db.ustazSlots = db.ustazSlots.filter((s) => s.ustaz_id !== acc.id);
-    db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
-      (a) => a.student_user_id !== acc.id && a.ustaz_id !== acc.id
-    );
-    for (const st of db.students) {
-      if (st.user_id === acc.id) st.user_id = null;
-      if (st.ustaz_id === acc.id) st.ustaz_id = null;
-    }
-    for (const grp of db.groups) {
-      if (grp.supervisor_id === acc.id) grp.supervisor_id = null;
-      if (grp.ustaz_id === acc.id) grp.ustaz_id = null;
-    }
-    db.accounts = db.accounts.filter((a) => a.id !== acc.id);
+    // Keep the stable account ID and all operational history. DELETE is retained
+    // as a compatibility alias, but now performs a reversible deactivation.
+    deactivateAccountRecord(db, acc.id);
     saveDb();
-    res.json({ ok: true });
+    res.json({ ok: true, deactivated: true });
   });
 
   app.post('/api/users/:id/login-link', requireAuth, (req: AuthedRequest, res) => {
@@ -3918,21 +3871,24 @@ async function startServer() {
     if (st.status === 'left' || st.status === 'cancelled') {
       return { ok: false, error: 'Cannot issue login link for a student who left or was cancelled' };
     }
-    let account = db.accounts.find(
-      (a) =>
-        ((st.user_id && a.id === st.user_id) || a.student_id === st.id) &&
-        a.roles.includes('student') &&
-        a.roles.every((r) => r === 'student')
-    );
+    const linkResolution = resolveStudentAccountLink(st.id, st.user_id, db.accounts);
+    if (!linkResolution.ok) {
+      return {
+        ok: false,
+        error: linkResolution.reason === 'missing_student_account'
+          ? 'Linked student account was not found; reconcile the account link first'
+          : 'Conflicting student account links; reconcile ownership before issuing a login link',
+      };
+    }
+    let account = linkResolution.accountId
+      ? db.accounts.find((a) => a.id === linkResolution.accountId)
+      : undefined;
 
-    if (!account && st.user_id) {
-      const linked = db.accounts.find((a) => a.id === st.user_id);
-      if (linked && linked.roles.some((r) => r !== 'student')) {
-        return {
-          ok: false,
-          error: 'Linked account holds staff roles; create a dedicated student account first',
-        };
-      }
+    if (account && (!account.roles.includes('student') || account.roles.some((r) => r !== 'student'))) {
+      return {
+        ok: false,
+        error: 'Linked account holds staff roles; create a dedicated student account first',
+      };
     }
 
     if (account) {
@@ -4005,6 +3961,10 @@ async function startServer() {
       preferred_end_time,
       preferred_time_note,
     } = req.body as Partial<Student>;
+    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
+      res.status(400).json({ error: 'Invalid enrollment type' });
+      return;
+    }
     if (!full_name?.trim()) {
       res.status(400).json({ error: 'Student name required' });
       return;
@@ -4095,6 +4055,16 @@ async function startServer() {
       preferred_end_time,
       preferred_time_note,
     } = req.body as Partial<Student>;
+
+    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
+      res.status(400).json({ error: 'Invalid enrollment type' });
+      return;
+    }
+
+    if (status !== undefined && !isStudentStatus(status)) {
+      res.status(400).json({ error: 'Invalid student status' });
+      return;
+    }
 
     const ownSupervisorGroup =
       role === 'supervisor' &&
@@ -5253,7 +5223,10 @@ async function startServer() {
       }).catch((err) => console.error('[cloudsql:finance:payroll-sync]', err));
 
       res.json({
+        // Keep the complete staff list for historical salary review, but expose
+        // a separate active-only list for new salary and adjustment targets.
         staffUsers,
+        activeStaffUsers: staffUsers.filter((account) => account.is_active),
         salaries: db.salaries,
         adjustments: db.payrollAdjustments,
         settings: db.payrollSettings,
@@ -5262,8 +5235,10 @@ async function startServer() {
       return;
     }
 
+    const ownStaffAccount = sanitizeAccount(user, { maskExclusiveEmail: true });
     res.json({
-      staffUsers: [sanitizeAccount(user, { maskExclusiveEmail: true })],
+      staffUsers: [ownStaffAccount],
+      activeStaffUsers: ownStaffAccount.is_active ? [ownStaffAccount] : [],
       salaries: db.salaries.filter((s) => s.user_id === user.id),
       adjustments: db.payrollAdjustments.filter((a) => a.user_id === user.id),
       // Staff viewing their own payslip must not receive center-wide payroll rates.
@@ -5721,18 +5696,13 @@ async function startServer() {
       && !Number.isNaN(Date.parse(paidAt + 'T00:00:00Z'))
       && new Date(paidAt + 'T00:00:00Z').toISOString().slice(0, 10) === paidAt
       && paidAt <= getTrustedEthiopiaTimeInfo().date;
-    const imageMatch = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
-    const imageBytes = imageMatch ? Buffer.from(imageMatch[2], 'base64') : null;
-    const imageFormatValid = !!(imageMatch && imageBytes && (
-      (imageMatch[1] === 'jpeg' && imageBytes.length >= 3 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8 && imageBytes[2] === 0xff)
-      || (imageMatch[1] === 'png' && imageBytes.length >= 8 && imageBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
-      || (imageMatch[1] === 'webp' && imageBytes.length >= 12 && imageBytes.toString('ascii', 0, 4) === 'RIFF' && imageBytes.toString('ascii', 8, 12) === 'WEBP')
-    ));
+    // Reuse the bounded decoder so oversized base64 is rejected before Buffer allocation.
+    const decodedImage = decodeTuitionProofImageDataUrl(image);
     if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000
       || !/^\d{4}-(0[1-9]|1[0-2])$/.test(coveredMonth)
       || !['telebirr', 'bank'].includes(String(method))
       || reference.length > 120 || !validDate
-      || !imageMatch || !imageBytes || !imageFormatValid || imageBytes.length < 100 || imageBytes.length > 2 * 1024 * 1024) {
+      || !decodedImage) {
       res.status(400).json({ error: 'Enter valid payment details and upload a JPG, PNG or WebP image up to 2 MB' });
       return;
     }
@@ -5776,6 +5746,14 @@ async function startServer() {
     res.status(201).json({ proof: { ...proof, image_data_url: undefined } });
   });
 
+  app.get('/api/finance/tuition-proofs/:id/image', requireAuth, (req: AuthedRequest, res) => {
+    handleTuitionProofImageRequest(
+      { proofId: req.params.id, role: req.activeRole },
+      (proofId) => loadDb().studentTuitionProofs.find((item) => item.id === proofId),
+      res
+    );
+  });
+
   app.get('/api/finance/tuition-proofs', requireAuth, (req: AuthedRequest, res) => {
     if (!['finance', 'admin', 'owner'].includes(req.activeRole!)) {
       res.status(403).json({ error: 'Forbidden' });
@@ -5786,7 +5764,11 @@ async function startServer() {
     // approved/rejected receipt images on every page load.
     const proofs = db.studentTuitionProofs
       .filter((item) => item.status === 'pending')
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((item) => {
+        const { image_data_url: _imageDataUrl, ...safeProof } = item;
+        return safeProof;
+      });
     res.json({ proofs });
   });
 
@@ -6021,7 +6003,7 @@ async function startServer() {
       : null;
     if (
       !salaryTarget ||
-      !salaryTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
+      !isActivePayrollTarget(salaryTarget, PAYROLL_STAFF_ROLES) ||
       monthly_salary === undefined ||
       monthly_salary === null ||
       !Number.isFinite(Number(monthly_salary)) ||
@@ -6069,7 +6051,7 @@ async function startServer() {
     const adjustmentTarget = user_id ? db.accounts.find((account) => account.id === user_id) : undefined;
     if (
       !adjustmentTarget ||
-      !adjustmentTarget.roles.some((r) => PAYROLL_STAFF_ROLES.includes(r)) ||
+      !isActivePayrollTarget(adjustmentTarget, PAYROLL_STAFF_ROLES) ||
       !month ||
       !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
       (type !== 'bonus' && type !== 'deduction') ||
@@ -7611,7 +7593,9 @@ async function startServer() {
       role === 'ustaz'
         ? enrichedSlots.filter((s) => s.ustaz_id === user.id)
         : canViewAllSchedule
-        ? enrichedSlots
+        ? role === 'operator'
+          ? enrichedSlots.map((slot) => ({ ...slot, meeting_link: '' }))
+          : enrichedSlots
         : [];
 
     const ownSupervisorGroupIds =
@@ -7651,6 +7635,10 @@ async function startServer() {
         : null;
       return {
         ...a,
+        // Operators can schedule students and view assignment metadata, but must
+        // not receive private meeting URLs or internal reassignment audit history.
+        meeting_link: role === 'operator' ? '' : a.meeting_link,
+        history: role === 'operator' || role === 'student' ? undefined : a.history,
         student_name: stuAcc?.full_name || stuAcc?.email || stRec?.full_name || 'Student',
         ustaz_name: ustazAcc?.full_name || 'Ustaz',
         group_name: grp?.name ?? null,
@@ -7768,8 +7756,14 @@ async function startServer() {
       studentProfile,
       newlyAssigned: studentResult.newlyAssigned,
       linkJustDispatched: studentResult.linkJustDispatched,
-      // Students see only their assigned meeting link; never expose every Ustaz slot/link.
-      openSlots: role === 'student' ? [] : openSlots,
+      // Students see only their assigned meeting link. Operators may choose an
+      // available slot for scheduling, but do not need the underlying meeting URL.
+      openSlots:
+        !perms.assignStudentSchedules(role) && !perms.manageUstazSlots(role)
+          ? []
+          : role === 'operator'
+          ? openSlots.map((slot) => ({ ...slot, meeting_link: '' }))
+          : openSlots,
       manageSlots,
       assignments: enrichedAssignments,
       studentsForScheduling: schedulableStudents,
@@ -7834,7 +7828,13 @@ async function startServer() {
       return;
     }
 
-    if (linkedStudent && role === 'supervisor') {
+    if (role === 'supervisor') {
+      // Supervisors must have a verifiable student record to enforce group or
+      // registration ownership; an orphaned student account must not bypass scope.
+      if (!linkedStudent) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
       const ownGroups = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
       const allowed =
         (linkedStudent.group_id && ownGroups.has(linkedStudent.group_id)) ||
@@ -7857,6 +7857,14 @@ async function startServer() {
       const candidate = db.ustazSlots.find((s) => s.id === slot_id && s.is_active);
       if (!candidate) {
         res.status(404).json({ error: 'Open slot not found' });
+        return;
+      }
+      const slotUstaz = db.accounts.find(
+        (a) => a.id === candidate.ustaz_id && a.is_active && a.roles.includes('ustaz')
+      );
+      if (!slotUstaz || !isValidSlotTimeRange(candidate.start_time, candidate.end_time) ||
+          !isValidMeetingUrl(candidate.meeting_link)) {
+        res.status(400).json({ error: 'Selected slot is not valid or its Ustaz is inactive' });
         return;
       }
       chosenSlot = candidate;
@@ -7952,7 +7960,7 @@ async function startServer() {
       if (!linkedStudent.preferred_end_time) linkedStudent.preferred_end_time = chosenSlot.end_time;
     }
 
-    const result = assignStudentToSlot(db, targetUser, chosenSlot, timeInfo);
+    const result = assignStudentToSlot(db, targetUser, chosenSlot, timeInfo, user.id);
     saveDb();
     const ustaz = db.accounts.find((a) => a.id === chosenSlot!.ustaz_id);
     res.json({
@@ -7991,8 +7999,8 @@ async function startServer() {
       res.status(400).json({ error: 'Valid active Ustaz account required' });
       return;
     }
-    if (!start_time || parseMinutesHHMM(start_time) === null || !end_time || parseMinutesHHMM(end_time) === null) {
-      res.status(400).json({ error: 'Valid HH:mm start/end times required' });
+    if (!start_time || !end_time || !isValidSlotTimeRange(start_time, end_time)) {
+      res.status(400).json({ error: 'Valid, different HH:mm start/end times required' });
       return;
     }
     const resolvedLink = (meeting_link?.trim() || 'https://meet.google.com/').slice(0, 300);
@@ -8037,6 +8045,17 @@ async function startServer() {
       return;
     }
     const { label, start_time, end_time, meeting_link, max_students, is_active } = req.body as Partial<UstazSlot>;
+    const nextStartTime = start_time ?? slot.start_time;
+    const nextEndTime = end_time ?? slot.end_time;
+    const nextMeetingLink = meeting_link === undefined ? slot.meeting_link : meeting_link.trim();
+    const meetingDetailsChanged =
+      nextStartTime !== slot.start_time ||
+      nextEndTime !== slot.end_time ||
+      nextMeetingLink !== slot.meeting_link;
+    if (!isValidSlotTimeRange(nextStartTime, nextEndTime)) {
+      res.status(400).json({ error: 'Valid, different HH:mm start/end times required' });
+      return;
+    }
     if (label !== undefined && label.trim()) slot.label = label.trim().slice(0, 160);
     if (start_time !== undefined) {
       if (parseMinutesHHMM(start_time) === null) {
@@ -8074,6 +8093,11 @@ async function startServer() {
         a.end_time = slot.end_time;
         a.slot_label = slot.label;
         a.meeting_link = slot.meeting_link;
+        if (meetingDetailsChanged) {
+          // Allow the updated meeting details to be delivered at the next due window.
+          a.last_link_sent_date = null;
+          a.last_link_sent_at = null;
+        }
         a.updated_at = nowIso;
       }
     }
@@ -8100,10 +8124,11 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
-    const [removed] = db.ustazSlots.splice(idx, 1);
-    db.studentMeetingAssignments = db.studentMeetingAssignments.filter((a) => a.slot_id !== removed.id);
+    // Keep the slot and its assignment history; deactivate instead of hard-deleting.
+    // Existing student assignments may still need their original meeting details for audit/history.
+    db.ustazSlots[idx].is_active = false;
     saveDb();
-    res.json({ ok: true });
+    res.json({ ok: true, deactivated: true });
   });
 
   app.post('/api/meetings/dispatch-link/:assignmentId', requireAuth, (req: AuthedRequest, res) => {
@@ -8123,11 +8148,43 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
+    if (role === 'supervisor') {
+      const studentRecord =
+        (assignment.student_id
+          ? db.students.find((student) => student.id === assignment.student_id)
+          : undefined) ??
+        db.students.find((student) => student.user_id === assignment.student_user_id);
+      const supervisorGroupIds = new Set(
+        db.groups.filter((group) => group.supervisor_id === user.id).map((group) => group.id)
+      );
+      const canManageAssignment =
+        !!studentRecord &&
+        ((!!studentRecord.group_id && supervisorGroupIds.has(studentRecord.group_id)) ||
+          studentRecord.registered_by === user.id);
+      if (!canManageAssignment) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+    }
+    // Manual resend is intentionally allowed outside the scheduled window, but
+    // repeated clicks or scripted requests must not spam a student's notifications.
+    const lastSentAtMs = assignment.last_link_sent_at
+      ? Date.parse(assignment.last_link_sent_at)
+      : Number.NaN;
+    const manualResendCooldownMs = 2 * 60 * 1000;
+    if (Number.isFinite(lastSentAtMs) && Date.now() - lastSentAtMs < manualResendCooldownMs) {
+      res.status(429).json({ error: 'MEETING_LINK_RESEND_COOLDOWN', retry_after_seconds: Math.max(1, Math.ceil((manualResendCooldownMs - (Date.now() - lastSentAtMs)) / 1000)) });
+      return;
+    }
     const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
     const timeInfo = getLocalTimeInfo(localTime, localDate);
-    deliverDueMeetingLinkIfTime(db, assignment, timeInfo, true);
+    const dispatched = deliverDueMeetingLinkIfTime(db, assignment, timeInfo, true);
+    if (!dispatched) {
+      res.status(409).json({ error: 'Meeting link could not be sent. Check that the student and Ustaz accounts are active and the meeting URL is valid.' });
+      return;
+    }
     saveDb();
-    res.json({ assignment });
+    res.json({ assignment, dispatched: true });
   });
 
   app.patch('/api/live-stream', requireAuth, (req: AuthedRequest, res) => {
@@ -11006,10 +11063,16 @@ async function startServer() {
       rating?: number;
       message?: string;
     };
-    const cleanName = (author_name ?? '').trim().slice(0, 80);
-    const cleanMsg = (message ?? '').trim().slice(0, 800);
-    const cleanRole = (author_role_label ?? '').trim().slice(0, 80) || 'Community Visitor';
+    const cleanName = readBoundedPublicText(author_name, 80);
+    const cleanMsg = readBoundedPublicText(message, 800);
+    const cleanRoleInput = readBoundedPublicText(author_role_label, 80);
     const numRating = Math.min(5, Math.max(1, Math.trunc(Number(rating) || 5)));
+
+    if (cleanName === null || cleanMsg === null || cleanRoleInput === null) {
+      res.status(400).json({ error: 'Invalid comment field format.' });
+      return;
+    }
+    const cleanRole = cleanRoleInput || 'Community Visitor';
 
     if (cleanName.length < 2 || cleanMsg.length < 4) {
       res.status(400).json({ error: 'Name and comment message are required.' });
@@ -11068,7 +11131,8 @@ async function startServer() {
   const supportStaffClients = new Map<WebSocket, SupportStaffClient>();
   const supportPublicSockets = new Set<WebSocket>();
   const supportActiveCalls = new Map<string, SupportActiveCall>();
-  const supportStudentWatchers = new Map<string, Set<{ ws: WebSocket; phone: string }>>();
+  const supportStudentWatchers = new Map<string, Set<{ ws: WebSocket }>>();
+  const supportStudentWatchTickets = new Map<string, { studentId: string; expiresAt: number }>();
 
   function sendSupportWsJson(ws: WebSocket | null | undefined, payload: unknown): boolean {
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -11292,8 +11356,26 @@ async function startServer() {
       preferred_time_note?: string;
     };
 
-    const cleanName = (full_name ?? '').trim().slice(0, 140);
-    const cleanPhone = (phone ?? '').trim().slice(0, 40);
+    const cleanName = readBoundedPublicText(full_name, 140);
+    const cleanPhone = readBoundedPublicText(phone, 40);
+    const cleanCourseId = readBoundedPublicText(course_id, 128);
+    const cleanRemainingLessons = readBoundedPublicText(remaining_lessons, 500);
+    const cleanPrefStartInput = readBoundedPublicText(preferred_start_time, 5);
+    const cleanPrefEndInput = readBoundedPublicText(preferred_end_time, 5);
+    const cleanPrefNote = readBoundedPublicText(preferred_time_note, 200);
+    if (
+      cleanName === null ||
+      cleanPhone === null ||
+      cleanCourseId === null ||
+      cleanRemainingLessons === null ||
+      cleanPrefStartInput === null ||
+      cleanPrefEndInput === null ||
+      cleanPrefNote === null ||
+      (enrollment_type !== undefined && !isEnrollmentType(enrollment_type))
+    ) {
+      res.status(400).json({ error: 'Invalid registration field format.' });
+      return;
+    }
     if (cleanName.length < 2 || cleanPhone.length < 6) {
       res.status(400).json({ error: 'Full name and valid phone number are required.' });
       return;
@@ -11322,13 +11404,13 @@ async function startServer() {
     }
 
     const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
-    const cleanCourseId = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
-    const selectedCourse = cleanCourseId ? db.courses.find((c) => c.id === cleanCourseId) : undefined;
+    const selectedCourseId = cleanCourseId && db.courses.some((c) => c.id === cleanCourseId) ? cleanCourseId : null;
+    const selectedCourse = selectedCourseId ? db.courses.find((c) => c.id === selectedCourseId) : undefined;
     const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months) ?? 1;
     const monthlyFeeEtb = selectedCourse?.monthly_fee_etb ?? 1500;
     const computedFeeEtb = cleanEnrollmentType === 'trial' ? 0 : monthlyFeeEtb * cleanPaidMonths;
-    const cleanPrefStart = sanitizeTimeHHMM(preferred_start_time);
-    const cleanPrefEnd = sanitizeTimeHHMM(preferred_end_time);
+    const cleanPrefStart = sanitizeTimeHHMM(cleanPrefStartInput);
+    const cleanPrefEnd = sanitizeTimeHHMM(cleanPrefEndInput);
 
     const student: Student = {
       id: makeId('st'),
@@ -11336,7 +11418,7 @@ async function startServer() {
       phone: cleanPhone,
       group_id: null,
       ustaz_id: null,
-      course_id: cleanCourseId,
+      course_id: selectedCourseId,
       status: 'pending',
       referrer_id: null,
       registered_by: null,
@@ -11345,10 +11427,10 @@ async function startServer() {
       paid_months: cleanPaidMonths,
       enrollment_type: cleanEnrollmentType,
       fee_amount_etb: computedFeeEtb,
-      remaining_lessons: (remaining_lessons ?? '').trim().slice(0, 500) || null,
+      remaining_lessons: cleanRemainingLessons || null,
       preferred_start_time: cleanPrefStart,
       preferred_end_time: cleanPrefEnd,
-      preferred_time_note: (preferred_time_note ?? '').trim().slice(0, 200) || null,
+      preferred_time_note: cleanPrefNote || null,
       website_reply: null,
       website_replied_at: null,
       website_replied_by: null,
@@ -11394,6 +11476,36 @@ async function startServer() {
     });
   });
 
+  app.post('/api/public/students/support-watch-ticket', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`support-watch-ticket:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many live status connections. Please try again shortly.' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+    const referenceCode = typeof body.reference_code === 'string' ? body.reference_code.trim().toUpperCase() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    if (referenceCode.length < 3 || referenceCode.length > 80 || phone.replace(/\D+/g, '').length < 6 || phone.length > 40) {
+      res.status(400).json({ error: 'Reference code and valid phone number are required.' });
+      return;
+    }
+    const db = loadDb();
+    const student = db.students.find(
+      (entry) => entry.id.toUpperCase() === referenceCode && phonesMatchForStatusLookup(entry.phone, phone)
+    );
+    if (!student) {
+      res.status(404).json({ error: 'No registration matched that reference code and phone number.' });
+      return;
+    }
+    const ticket = crypto.randomBytes(32).toString('hex');
+    if (!issueSupportWatchTicket(supportStudentWatchTickets, ticket, student.id)) {
+      res.status(503).json({ error: 'Live status connection is temporarily unavailable.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ticket, expiresInSeconds: 60 });
+  });
+
   app.post('/api/public/students/check-status', (req, res) => {
     const ipKey = req.ip || 'unknown';
     if (!checkPublicSubmissionRateLimit(`status:${ipKey}`)) {
@@ -11404,8 +11516,13 @@ async function startServer() {
       reference_code?: string;
       phone?: string;
     };
-    const cleanRef = (reference_code ?? '').trim().toUpperCase();
-    const cleanPhone = (phone ?? '').trim();
+    const referenceInput = readBoundedPublicText(reference_code, 80);
+    const cleanPhone = readBoundedPublicText(phone, 40);
+    if (referenceInput === null || cleanPhone === null) {
+      res.status(400).json({ error: 'Invalid status lookup field format.' });
+      return;
+    }
+    const cleanRef = referenceInput.toUpperCase();
     if (cleanRef.length < 3 || cleanPhone.replace(/\D+/g, '').length < 6) {
       res.status(400).json({ error: 'Reference code and valid phone number are required.' });
       return;
@@ -11585,27 +11702,35 @@ async function startServer() {
       topic?: string;
       message?: string;
     };
-    const callerName = String(body.caller_name ?? '').trim().slice(0, 120);
-    const callerPhone = String(body.caller_phone ?? '').trim().slice(0, 40);
-    const refRaw = String(body.reference_code ?? '').trim().toUpperCase().slice(0, 40);
-    const messageText = String(body.message ?? body.topic ?? '').trim().slice(0, 800);
+    const callerName = readBoundedPublicText(body.caller_name, 120);
+    const callerPhone = readBoundedPublicText(body.caller_phone, 40);
+    const referenceInput = readBoundedPublicText(body.reference_code, 40);
+    const messageText = readBoundedPublicText(body.message ?? body.topic, 800);
+    if (callerName === null || callerPhone === null || referenceInput === null || messageText === null) {
+      res.status(400).json({ error: 'Invalid callback field format.' });
+      return;
+    }
+    const refRaw = referenceInput.toUpperCase();
     if (callerName.length < 2 || callerPhone.replace(/\D+/g, '').length < 6) {
       res.status(400).json({ error: 'Name and valid phone number are required.' });
       return;
     }
     const db = loadDb();
-    const matchedStudent =
-      refRaw
-        ? db.students.find(
-            (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, callerPhone)
-          )
-        : undefined;
+    const studentLink = resolveSupportCallStudentLink(
+      db.students,
+      refRaw,
+      callerPhone,
+      phonesMatchForStatusLookup
+    );
+    const matchedStudent = studentLink.studentId
+      ? db.students.find((student) => student.id === studentLink.studentId)
+      : undefined;
     const nowIso = new Date().toISOString();
     const record: SupportCallRecord = {
       id: makeId('call'),
       caller_name: callerName,
       caller_phone: callerPhone,
-      reference_code: matchedStudent ? matchedStudent.id.toUpperCase() : refRaw || null,
+      reference_code: studentLink.referenceCode,
       student_id: matchedStudent?.id ?? null,
       topic: messageText,
       status: 'callback',
@@ -11699,12 +11824,8 @@ async function startServer() {
     persistSupportCallRecord(db, target);
 
     let updatedStudent: Student | null = null;
-    if (target.student_id || target.reference_code) {
-      const st = db.students.find(
-        (s) =>
-          (target.student_id && s.id === target.student_id) ||
-          (target.reference_code && s.id.toUpperCase() === target.reference_code.toUpperCase())
-      );
+    if (target.student_id) {
+      const st = db.students.find((s) => s.id === target.student_id);
       if (st) {
         st.website_reply = replyText;
         st.website_replied_at = nowIso;
@@ -12031,10 +12152,20 @@ async function startServer() {
       };
     });
 
-    const monthlySummary = staffAccounts.map((acc) => ({
+    // Include inactive staff in the monthly history only when they have
+    // attendance records in the selected month. Keep the daily marking roster
+    // active-only so archived accounts cannot receive new attendance entries.
+    const monthlyStaffAccounts = db.accounts.filter((acc) =>
+      acc.roles.some((r) => r !== 'student')
+      && (acc.is_active || db.staffAttendance.some(
+        (record) => record.user_id === acc.id && record.date.startsWith(reqMonth)
+      ))
+    );
+    const monthlySummary = monthlyStaffAccounts.map((acc) => ({
       user_id: acc.id,
       full_name: acc.full_name,
       roles: acc.roles.filter((r) => r !== 'student'),
+      is_active: acc.is_active,
       ...summarizeUser(acc.id),
     }));
 
@@ -12121,28 +12252,15 @@ async function startServer() {
     const nowIso = new Date().toISOString();
     const cleanNote = note?.trim().slice(0, 400);
 
-    let record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
-    if (!record) {
-      record = {
-        id: makeId('att'),
-        user_id: user.id,
-        user_name: user.full_name || user.email,
-        role,
-        date: timeInfo.date,
-        status: 'present',
-        check_in_time: timeInfo.time,
-        check_out_time: timeInfo.time,
-        note: cleanNote ?? '',
-        marked_by: user.id,
-        created_at: nowIso,
-        updated_at: nowIso,
-      };
-      db.staffAttendance.unshift(record);
-    } else {
-      record.check_out_time = timeInfo.time;
-      if (cleanNote) record.note = cleanNote;
-      record.updated_at = nowIso;
+    const record = db.staffAttendance.find((a) => a.user_id === user.id && a.date === timeInfo.date);
+    if (!canCheckOutStaffAttendance(record)) {
+      res.status(409).json({ error: 'A valid check-in is required before checking out, and only one check-out is allowed per day' });
+      return;
     }
+
+    record.check_out_time = timeInfo.time;
+    if (cleanNote) record.note = cleanNote;
+    record.updated_at = nowIso;
 
     saveDb();
     res.json({ record });
@@ -12673,7 +12791,15 @@ async function startServer() {
     let boundCallId: string | null = null;
     let staffInfo: SupportStaffClient | null = null;
     let watchedRef: string | null = null;
-    let watchedEntry: { ws: WebSocket; phone: string } | null = null;
+    let watchedEntry: { ws: WebSocket } | null = null;
+
+    // Public WebSocket clients can open sockets without authenticating. Bound
+    // connection attempts per source IP to limit socket exhaustion and
+    // high-volume student reference/phone probing.
+    if (mode !== 'staff' && !checkPublicSubmissionRateLimit(`ws-support:${ipKey}`)) {
+      ws.close(1008, 'Rate limited');
+      return;
+    }
 
     if (mode === 'staff') {
       const token = (reqUrl.searchParams.get('token') ?? '').trim();
@@ -12716,33 +12842,35 @@ async function startServer() {
       });
       broadcastSupportPresence();
     } else if (mode === 'student') {
-      const refRaw = (reqUrl.searchParams.get('ref') ?? '').trim().toUpperCase();
-      const phoneRaw = (reqUrl.searchParams.get('phone') ?? '').trim();
-      supportPublicSockets.add(ws);
-      if (refRaw.length >= 3 && phoneRaw.replace(/\D+/g, '').length >= 6) {
-        const db = loadDb();
-        const student = db.students.find(
-          (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, phoneRaw)
-        );
-        if (student) {
-          watchedRef = student.id.toUpperCase();
-          watchedEntry = { ws, phone: phoneRaw };
-          let set = supportStudentWatchers.get(watchedRef);
-          if (!set) {
-            set = new Set();
-            supportStudentWatchers.set(watchedRef, set);
-          }
-          set.add(watchedEntry);
-          sendSupportWsJson(ws, {
-            type: 'student:reply',
-            referenceCode: watchedRef,
-            status: student.status,
-            websiteReply: student.website_reply ?? null,
-            websiteRepliedAt: student.website_replied_at ?? null,
-            websiteTrialLink: student.website_trial_link ?? null,
-          });
-        }
+      const ticket = (reqUrl.searchParams.get('ticket') ?? '').trim();
+      const studentId = consumeSupportWatchTicket(supportStudentWatchTickets, ticket);
+      if (!studentId) {
+        ws.close(1008, 'Invalid or expired watch ticket');
+        return;
       }
+      const db = loadDb();
+      const student = db.students.find((entry) => entry.id === studentId);
+      if (!student) {
+        ws.close(1008, 'Student record unavailable');
+        return;
+      }
+      supportPublicSockets.add(ws);
+      watchedRef = student.id.toUpperCase();
+      watchedEntry = { ws };
+      let set = supportStudentWatchers.get(watchedRef);
+      if (!set) {
+        set = new Set();
+        supportStudentWatchers.set(watchedRef, set);
+      }
+      set.add(watchedEntry);
+      sendSupportWsJson(ws, {
+        type: 'student:reply',
+        referenceCode: watchedRef,
+        status: student.status,
+        websiteReply: student.website_reply ?? null,
+        websiteRepliedAt: student.website_replied_at ?? null,
+        websiteTrialLink: student.website_trial_link ?? null,
+      });
       sendSupportWsJson(ws, {
         type: 'presence',
         onlineStaffCount: getOnlineSupportStaffCount(),
@@ -12799,17 +12927,21 @@ async function startServer() {
           return;
         }
         const db = loadDb();
-        const matchedStudent = refRaw
-          ? db.students.find(
-              (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, callerPhone)
-            )
+        const studentLink = resolveSupportCallStudentLink(
+          db.students,
+          refRaw,
+          callerPhone,
+          phonesMatchForStatusLookup
+        );
+        const matchedStudent = studentLink.studentId
+          ? db.students.find((student) => student.id === studentLink.studentId)
           : undefined;
         const callId = makeId('call');
         const record: SupportCallRecord = {
           id: callId,
           caller_name: callerName,
           caller_phone: callerPhone,
-          reference_code: matchedStudent ? matchedStudent.id.toUpperCase() : refRaw || null,
+          reference_code: studentLink.referenceCode,
           student_id: matchedStudent?.id ?? null,
           topic,
           status: 'ringing',
@@ -12937,7 +13069,7 @@ async function startServer() {
         const callId = String(msg.callId ?? boundCallId ?? '');
         const active = supportActiveCalls.get(callId);
         if (!active) return;
-        if (active.callerWs === ws || active.staffWs === ws || (staffInfo && active.record.status === 'ringing')) {
+        if (canEndSupportCall(active.callerWs === ws, active.staffWs === ws)) {
           finalizeSupportCall(active, active.record.status === 'active' ? 'ended' : 'missed', 'hangup');
         }
         return;
@@ -12978,13 +13110,8 @@ async function startServer() {
           active.record.reply_message = text;
           active.record.replied_at = nowIso;
           active.record.replied_by_name = staffInfo!.name;
-          if (active.record.student_id || active.record.reference_code) {
-            const st = db.students.find(
-              (s) =>
-                (active.record.student_id && s.id === active.record.student_id) ||
-                (active.record.reference_code &&
-                  s.id.toUpperCase() === active.record.reference_code.toUpperCase())
-            );
+          if (active.record.student_id) {
+            const st = db.students.find((s) => s.id === active.record.student_id);
             if (st) {
               st.website_reply = text;
               st.website_replied_at = nowIso;

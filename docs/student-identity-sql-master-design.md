@@ -1,0 +1,314 @@
+# Canonical SQL student identity — design and cutover gates
+
+Date: 2026-12-20
+Target branch: `chatgpt/al-falah-review-fixes`
+Status: design only; no student schema migration or route cutover.
+
+## Purpose
+
+Establish one authoritative relational student record before tuition payments, proofs, attendance, or student portal access are moved to PostgreSQL. The current JSON student records remain authoritative until an approved migration is rehearsed and all dependent routes are cut over together.
+
+## Verified current-state constraints
+
+- Student records are currently held in the JSON application store.
+- SQL `app_accounts` is an authentication/account table. Its nullable `student_id` is not a canonical student master relation and currently has no foreign key or uniqueness constraint to a student table.
+- `finance_tuition_records` is a finance summary/mirror, not a canonical student master. It contains copied student details and finance fields but does not establish student identity or account ownership.
+- Normalized tuition tables currently retain `student_id` as text. Their internal composite constraints ensure tuition rows agree with each other, but do not prove that the referenced student exists or is approved.
+- Student/account linkage exists in two directions in legacy data: student `user_id` and account `student_id`. These can disagree and must be reconciled rather than assuming either side is always correct.
+- The read-only `inspectStudentAccountIdentity` preflight reports counts only, rejects malformed IDs and unsupported lifecycle/enrollment values, detects duplicate IDs and ownership links, and never matches people by name or phone.
+- The preflight has unit tests and runs in CI. It does not connect to production or mutate data.
+
+## Proposed canonical model
+
+Create a dedicated `students` table with the legacy student ID preserved as its primary key. Do not generate replacement IDs during the first migration.
+
+The exact columns must be frozen only after a complete inventory of the JSON `Student` model and all read/write call sites. At minimum, the relational model must represent:
+
+- stable legacy `id`;
+- lifecycle status constrained to `pending`, `approved`, `left`, or `cancelled`;
+- enrollment type constrained to `trial` or `regular`, with an explicit policy for legacy rows where it is absent;
+- course and registration/start-date references needed by current workflows;
+- timestamps and audit metadata;
+- nullable account ownership link.
+
+Do not overload this identity table with tuition receipt facts. Payment amounts, charges, allocations, proofs, adjustments and receipts remain separate normalized finance records.
+
+## Student/account ownership policy
+
+Preferred long-term direction:
+
+1. Make `students.user_id` the canonical optional ownership relation to `app_accounts.id`.
+2. Enforce uniqueness so one account cannot own multiple student records unless a separately approved product requirement explicitly allows it.
+3. Enforce the account reference with a foreign key and a reviewed delete/deactivation policy.
+4. Treat `app_accounts.student_id` as a legacy mirror during transition. Reconcile it against `students.user_id`; do not let two independent columns silently become competing authorities.
+5. Remove the legacy mirror only after all readers/writers are migrated, or retain it only if a database constraint can guarantee exact bidirectional consistency.
+6. Student-only role eligibility, active status and account linking must be checked by trusted server-side services, not inferred from client fields.
+
+The current draft account schema is not yet sufficient to enforce this policy because it has no canonical `students` relation. Do not add a foreign key to `finance_tuition_records` as a substitute.
+
+## Backfill preflight — fail closed
+
+Run the existing counts-only preflight against a verified, copied JSON snapshot and extend it only through separately tested checks. The backfill must refuse to proceed when any of the following remain unexplained:
+
+- missing, blank, malformed, or duplicate student IDs;
+- malformed or duplicate account IDs;
+- duplicate student-to-account or account-to-student ownership;
+- a student references a missing account;
+- an account references a missing student;
+- the two directions disagree;
+- unsupported lifecycle or enrollment values;
+- invalid course references or required dates;
+- tuition rows refer to student IDs absent from the canonical student set.
+
+Do not use names, phone numbers, email addresses, or fuzzy matching to merge records. Produce a private exception report for manual resolution; never expose personal details in CI logs.
+
+Legacy rows with a missing enrollment type need an explicit, approved conversion rule. Existing application behavior may default missing values to `regular`, but a migration must not silently apply that assumption without documenting and testing it against a real snapshot.
+
+## Tuition integration
+
+Only after the student master exists and its backfill reconciles:
+
+- add a foreign key from tuition charges/payments/proofs and other student-owned finance rows to `students.id`;
+- retain composite ownership constraints so allocations, payments, charges and proofs all belong to the same student;
+- validate student lifecycle and payment eligibility in the server transaction;
+- migrate every tuition read/write route as one coordinated cutover, not only proof approval;
+- preserve original IDs and ledger source references.
+
+The current finance summary mirror remains a reconciliation input only. It must not decide student existence, approval, account ownership, or tuition eligibility.
+
+## Required implementation sequence
+
+1. Complete a source inventory of the exact JSON Student shape and every route/service that creates, edits, approves, archives, deletes, or reads students.
+2. Add pure model-validation tests and a read-only snapshot preflight for course/date/status/enrollment constraints.
+3. Agree the account ownership policy and legacy missing-enrollment policy.
+4. Design the additive `students` schema and disposable PostgreSQL smoke tests.
+5. Rehearse backfill using a verified staging copy; compare row counts, IDs, links, course references and tuition references.
+6. Add transaction-scoped student repository services and migrate student routes behind a disabled feature flag.
+7. Migrate all tuition routes and reports against the canonical student table with parity/reconciliation checks.
+8. Perform staging restore, concurrent-write, rollback and authorization tests.
+9. Obtain explicit production approval before any production backup, migration, flag enablement or deployment.
+
+## Explicit safety boundary
+
+- No production database was queried or changed.
+- No student records were copied, edited, merged or deleted.
+- No SQL student table or migration has been created or applied.
+- No application route has been switched to SQL.
+- The existing PR remains draft and targets `main`; do not merge or deploy without explicit approval.
+
+
+## Source-level student route audit (2026-12-20)
+
+Reviewed the current branch's `src/shared/types.ts` and student routes in `server.ts`.
+
+### Confirmed legacy student shape
+
+The current `Student` interface includes:
+
+- identity and ownership: `id`, optional `user_id`;
+- profile and organization: `full_name`, `phone`, `group_id`, optional `ustaz_id`, `course_id`, `referrer_id`, `registered_by`, `source`;
+- lifecycle and enrollment: `status`, optional `enrollment_type`, `start_date`, `paid_months`, `fee_amount_etb`;
+- workflow fields: website reply/trial-link fields, preferred schedule fields, remaining lessons, leave metadata, approval timestamp;
+- `created_at`.
+
+This is a minimum shape inventory, not yet a claim that every field should become a normalized SQL column. Workflow/history fields need separate usage and retention review.
+
+### Live student routes still use JSON
+
+- `GET /api/students` reads `db.students` and applies role-based filtering in memory.
+- `POST /api/students` generates `makeId('st')`, inserts into `db.students`, persists JSON, then asynchronously mirrors a finance summary with `upsertSqlTuitionRecord`.
+- `PATCH /api/students/:id` mutates the JSON student, handles status transitions and related payroll/meeting/login-link effects, persists JSON, then asynchronously mirrors the finance summary.
+- `DELETE /api/students/:id` revokes login links/sessions, removes meeting assignments, clears matching account-side `student_id` values, removes the JSON student, then asynchronously deletes the finance summary row.
+- Public registration also creates the JSON student first and asynchronously mirrors the finance summary.
+- Login-link issuance calls `ensureStudentAccount` and persists both student `user_id` and account `student_id` in the JSON store.
+
+### Identity conflict requiring a fail-closed fix before SQL cutover
+
+The current `ensureStudentAccount` lookup accepts either side of the legacy relationship in one `.find()` predicate: a matching `Student.user_id` OR an `Account.student_id` matching the student ID. It then writes both sides to whichever account was found. If the two directions point to different accounts, the function can select one according to account-array order and overwrite the other link instead of reporting a conflict. This path must first inspect both links independently, reject conflicting ownership, and require an explicit reconciliation decision. Add regression tests for: both sides agree; only student-side link exists; only account-side link exists; and each direction points to a different account.
+
+### Student status API validation gap
+
+The authenticated `PATCH /api/students/:id` route casts the request body to `Partial<Student>` at compile time, then assigns a changed `status` value without an explicit runtime allowlist check in that route. TypeScript types do not validate JSON requests. Add a runtime check for exactly `pending | approved | left | cancelled` before any mutation, and tests proving unsupported strings are rejected without changing the student or creating payroll side effects. The snapshot preflight can detect already-stored invalid values, but does not prevent this API from writing one.
+
+### Migration implication
+
+The SQL student repository must not reproduce either behavior. It should resolve both legacy link directions explicitly, reject mismatches, enforce the approved ownership invariant at the database boundary, and validate lifecycle/enrollment values at the API/service boundary before any writes. These findings are source-review results only; no runtime code or production data was changed in this audit.
+
+
+## Additional route and enrollment validation audit
+
+The route inventory also confirms these student-data consumers:
+
+- `GET /api/groups` returns the complete student collection only to admin/owner roles.
+- `GET /api/website/manage` returns a capped website-registration projection with profile, course, lifecycle and schedule fields.
+- Public registration status lookup requires both a reference code and a phone match, then returns a limited registration projection. This route remains JSON-backed.
+- Public registration creates a pending student and a Quran study schedule in the same JSON-store mutation; the SQL finance mirror is started asynchronously afterward.
+
+### Enrollment type validation gap — corrected in branch
+
+Before this fix, `sanitizeEnrollmentType` mapped every value other than `trial` to `regular`. This meant malformed or unsupported values supplied to authenticated student create/update or public registration could silently become regular enrollment. That is unsafe for billing and trial eligibility because invalid input is indistinguishable from an intentional regular selection.
+
+The API now rejects any explicitly supplied enrollment type other than `trial` or `regular` on:
+- `POST /api/students`;
+- `PATCH /api/students/:id`;
+- `POST /api/public/students/register`.
+
+A pure validator and regression tests are included in CI. Omitted enrollment type continues to follow the existing legacy default behavior; deciding how to normalize missing values during SQL backfill remains an explicit migration policy decision.
+
+### Remaining model-boundary work
+
+- Validate numeric/date/time values consistently instead of silently converting malformed values to null or defaults where that could alter tuition or scheduling meaning.
+- Review all student-associated collections (Quran schedules, meeting assignments, leave requests, cases, support calls and tuition records) for FK and deletion/retention policy before schema freeze.
+- Add route-level tests proving invalid status/enrollment payloads cause no student, payroll, notification, schedule or SQL-mirror side effects.
+- Keep SQL cutover blocked until these side effects are represented transactionally; current JSON writes and asynchronous SQL finance mirroring are not an atomic dual-write.
+
+
+## Student-linked domain relationship inventory (2026-12-20)
+
+Reviewed the current `Student`, related domain interfaces, `DatabaseState`, SQL Drizzle schema, and student-linked route references.
+
+### Confirmed JSON relationships and migration requirements
+
+| Domain record | Current link shape | SQL design requirement |
+|---|---|---|
+| Student group | `Student.group_id`; group has `supervisor_id` and `ustaz_id` | Create/normalize groups and staff/account identity first; enforce student group FK and define reassignment history. |
+| Course | `Student.course_id` | Create/normalize courses before student cutover; preserve historical course association if course is later deactivated. |
+| Leave requests | `LeaveRequest.student_id`, `requested_by`, optional decision actor | Student FK plus account FKs for requester/decider; retain decisions as history. |
+| Student cases and notes | `StudentCase.student_id` nullable, `group_id` nullable; notes reference `case_id` and `author_id` | Preserve nullable historical/unknown student cases; FK case-to-student/group and notes-to-case/author. Do not silently discard unmatched cases. |
+| Meeting assignments | `student_id` nullable plus `student_user_id`, `ustaz_id`, `slot_id`; optional embedded history | Resolve both student and account links; FK staff/slot; consider separate assignment-history table rather than JSON history. |
+| Quran study schedules | `student_id` nullable, with duplicated `full_name` and optional `phone` | Link to canonical student when possible; preserve standalone schedules and historical display snapshots without name/phone matching. |
+| Quran bookmarks | keyed by `learner_key`, optional `student_name`; no student ID | Treat as learner-progress data, not safely student-linked today. Design an explicit account/student ownership mapping; never infer from display name. |
+| Tuition payments and proofs | `student_id` plus copied name/phone; proof may reference payment | Canonical student FK; retain copied identity as immutable receipt snapshot only where legally/operationally required; proof/payment/charge transaction consistency. |
+| Payroll adjustments | optional `student_id` (referral/penalty context) | Nullable FK to student with ON DELETE RESTRICT or archival policy; don't cascade-delete payroll evidence. |
+| Exam results | `ExamResult.student_id`, plus exam ID | Student and exam FKs; preserve results as academic history if student leaves. |
+| Study events, attempts, progress | `user_id` and copied full name; progress keyed by user | Account/learner ownership is primary; resolve student relation through the validated account link, not copied name. |
+| Student login links | nullable `student_id`, `user_id`, token hash, expiry/revocation | FK student and account; preserve revocation/usage audit; token hash only, never plaintext token. |
+
+### Important schema gap
+
+The inspected SQL `src/db/schema.ts` currently contains `users`, classroom/meeting/contact tables, finance tables and normalized tuition tables, but no canonical SQL tables for students, student groups, courses, leave requests, student cases, meeting assignments, Quran schedules, exam results or student login links. The SQL `users` table is an application-provider identity table (`uid`, email, display name), not the legacy app account table and not a student master. Do not attach student FKs to it until the actual application-account identity mapping is designed.
+
+### Deletion and retention rules
+
+A student deletion in the legacy JSON route currently removes the student and some active links/assignments, while finance and academic records have separate retention behavior. The SQL model must not use blanket cascading deletion from students. Recommended default:
+- Restrict deletion while financial, academic, payroll, case or audit records depend on the student.
+- Prefer lifecycle status / archived timestamp for operational departure.
+- Revoke login credentials and active meeting links separately.
+- Preserve tuition receipts, payment proofs, exam results and payroll evidence under explicit retention policy.
+- Allow nullable student references only for records whose current workflow genuinely supports unlinked/historical records, and emit reconciliation exceptions for unexpected nulls.
+
+### Cutover dependency order
+
+1. Establish the application account identity table and reconcile `Student.user_id` against account `student_id`.
+2. Normalize courses, groups, staff identities and Ustaz slots.
+3. Create canonical students preserving legacy IDs.
+4. Add dependent academic, schedule, leave/case and login-link tables with explicit FK/delete policy.
+5. Migrate tuition and payroll references only after student reconciliation and transaction policy are proven.
+6. Run read-parity, row-count, orphan, duplicate and ownership checks in staging before any feature flag can be enabled.
+
+This inventory is a source-level design review only. No production database was queried or changed, and no SQL migration was applied.
+
+
+## Staging migration rehearsal plan (no production execution)
+
+### Phase 0 — Freeze and evidence
+- Pin the exact source commit and schema migration directory used by the rehearsal.
+- Take a verified, encrypted snapshot of the legacy JSON source and a PostgreSQL backup; record checksums, byte sizes, timestamps and restore-test result.
+- Export read-only counts for students, accounts, courses, groups, tuition records/payments/proofs, leave requests, cases, meeting assignments, Quran schedules, exam results and payroll adjustments.
+- Keep production writes and migrations out of this rehearsal. Use a staging copy with access controls and synthetic/redacted test data where possible.
+
+### Phase 1 — Read-only preflight
+- Run `inspectStudentAccountIdentity` against the complete student/account snapshot; require `safeToApply === true`.
+- Add equivalent counters for every relationship inventory row: missing parent, duplicate source ID, malformed ID, ambiguous ownership, invalid enum, and unsupported nullable relationship.
+- Report counts and opaque IDs only where an operator needs to resolve a record; do not print names, phone numbers, payment references, image data or login tokens.
+- Fail closed on any unresolved orphan or ambiguous mapping. No automatic matching by name, phone, email or display text.
+
+### Phase 2 — Expand schema, no cutover
+- Apply additive SQL migrations only to an isolated staging database.
+- Create application accounts and staff/course/group/slot reference data before canonical students.
+- Create canonical students using the exact legacy student ID as the stable external key. Enforce uniqueness and lifecycle/enrollment checks.
+- Add dependent tables and foreign keys only after parent rows are loaded and validated.
+- Prefer `RESTRICT` for durable financial/academic evidence; use nullable references only for explicitly documented legacy/historical records. Never use blanket student cascade deletion.
+- Keep new tables behind disabled feature flags; legacy JSON remains the only active writer.
+
+### Phase 3 — Deterministic backfill
+- Use a versioned, repeatable migration manifest with source snapshot checksum, source counts, target counts and migration version.
+- Upsert by stable legacy ID; each batch must be idempotent and transaction-scoped.
+- Store an explicit legacy-to-SQL ID map only where an unavoidable surrogate key is introduced.
+- Preserve original timestamps, statuses and historical display snapshots; record any normalization in a separate audit table.
+- Quarantine invalid rows with reason codes instead of silently dropping, coercing or guessing.
+
+### Phase 4 — Reconciliation gates
+A rehearsal passes only if all of the following are true:
+1. Source and target counts match for every migrated entity, accounting for explicitly quarantined rows.
+2. Zero unexplained duplicate IDs, orphan FKs, conflicting student/account links or invalid enum values.
+3. Every student tuition payment/proof/charge resolves to exactly one canonical student and all allocation totals reconcile.
+4. All account-to-student links are one-to-one and match in both directions.
+5. Group/course/ustaz/slot references resolve or have an approved documented exception.
+6. Academic, leave, case and schedule records preserve their original student association and lifecycle.
+7. A second backfill run produces no additional rows or changed business values.
+8. Read-parity comparisons pass for representative student, group, schedule, case, academic and finance queries.
+9. Backup restore is demonstrated into a clean staging database and the restored dataset passes the same reconciliation suite.
+
+### Phase 5 — API shadow-read and rollback rehearsal
+- Add read-only SQL shadow queries behind a disabled flag; compare results with JSON without changing user-visible responses.
+- Log only aggregate mismatch counts and correlation IDs; avoid personal data in logs.
+- Exercise failure injection: interrupted batch, duplicate retry, missing parent, SQL outage, stale snapshot, and rollback to the JSON reader.
+- Do not enable dual writes until transaction/outbox semantics are proven; asynchronous JSON-to-SQL mirrors are not an acceptable cutover mechanism.
+- Cut over all student and tuition read/write routes as a coordinated release only after staging gates, security review, Finance/academic sign-off and explicit production approval.
+
+### Stop conditions
+Stop the rehearsal and do not proceed when a backup cannot be restored, any identity link is ambiguous, an orphan remains unexplained, row counts drift, a second run is not idempotent, or financial totals differ. Production migration, deployment, feature-flag enablement and PR merge remain separately approval-gated.
+
+
+
+## Executable student-reference preflight
+
+Added `src/db/studentRelationPreflight.ts` with privacy-minimal aggregate diagnostics and tests in `src/db/studentRelationPreflight.test.ts`. The helper accepts explicit relationship definitions, validates each non-null student reference against the canonical student-ID set, distinguishes documented nullable rows from malformed or orphaned references, and returns counts only. It never tries to match names, phone numbers or display labels.
+
+The helper is intentionally generic and does not read production data or execute migrations. A staging snapshot adapter must explicitly enumerate the verified source arrays and nullable policy before it can be used for a real rehearsal. Based on the source interfaces inspected, the initial staging adapter should include:
+- Required student links: leave requests, tuition payments, tuition proofs, exam results.
+- Explicitly nullable links: student cases, meeting assignments, Quran study schedules, payroll adjustments.
+- Separately validated relationships: tuition proof `payment_id` to payment IDs; case notes to case IDs; meeting assignments to account and Ustaz slot IDs; student/group/course/staff references.
+- Account-owned learner activity and bookmarks must be reconciled through authenticated account ownership, not by copied names or phone numbers.
+
+The CI test is wired as `test:student-relations-preflight`. This verifies the helper's behavior with synthetic fixtures only; it is not evidence that any production or staging dataset has passed preflight.
+
+
+A convenience adapter, `inspectLegacyStudentRelationSnapshot`, now names the exact legacy JSON collections and their current nullable policy. It accepts a complete snapshot and runs the required/nullable student-reference checks in one call. It is still a pure function over caller-supplied data: no database access, logging, mutation, or production execution is performed. Its nullable policy is based on the current TypeScript interfaces and must be re-reviewed if those interfaces or routes change.
+
+
+## Tuition-finance relationship preflight
+
+Added `src/db/tuitionFinanceRelationPreflight.ts` and synthetic tests. This separate check validates the normalized tuition graph against the canonical student-ID set supplied by a staging snapshot:
+
+- Charges and payments must reference an existing student.
+- Allocations must reference an existing payment and charge, and all three student IDs must agree.
+- Proofs must reference an existing student; pending/rejected proofs must have no payment link, approved proofs must have reviewer metadata and a payment link, and any populated payment link must exist and belong to the same student.
+- Adjustments must reference an existing student and charge, and the charge must belong to that same student.
+- Duplicate or malformed row IDs, malformed rows, orphan links and cross-student mismatches fail closed.
+
+The report contains aggregate counts only. It does not return student IDs, names, phone numbers, payment references, receipt numbers, or proof metadata. CI runs this synthetic test suite via `test:tuition-finance-relation-preflight`.
+
+This check does not yet validate payment allocation sums against payment totals or charge balances; those are transaction/business-rule invariants and remain covered by the SQL posting service and its integration tests. It also does not inspect live data. A staging adapter must read a consistent snapshot and supply its canonical student ID set before any rehearsal decision can be made.
+
+
+## Direct-payment and proof-submission service gate (2026-12-20)
+
+A further service-boundary review confirms that the existing SQL proof-review service is transaction-scoped and already coordinates proof finalization, payment creation, allocation, charge status, finance ledger posting, receipt sequence, audit event, provider-reference locking, and idempotency. Its PostgreSQL integration test now also exercises the rejection path and verifies that rejection creates no payment, leaves the proof unlinked, and records the audit event.
+
+Do not implement or expose a standalone SQL direct-payment or public proof-submission route yet. The current schema has no canonical SQL `students` table, so those services cannot authoritatively verify that a student exists, is approved, has an eligible enrollment, or owns the authenticated student account. The legacy finance summary mirror is not a substitute. A service that accepts a caller-supplied student ID at this point would create a second identity authority and could post money against an orphan or ineligible student.
+
+### Required contract before either service is enabled
+
+1. Resolve the student from the canonical SQL student repository, never from a request-body student ID alone.
+2. For public proof submission, bind the authenticated student-only SQL account to exactly one approved student; reject missing, inactive, conflicting, or staff-role accounts.
+3. For staff direct payment, require the finance permission and validate the selected canonical student and eligible charge inside the same transaction.
+4. Lock the charge row and enforce the approved allocation policy; do not permit overpayment, duplicate posting, or cross-student allocations.
+5. Require an idempotency key bound to a canonical request hash; retries with changed amount, student, charge, method or reference must conflict.
+6. Acquire a transaction-scoped provider-reference lock and check collisions across tuition payments, pending proofs and the finance ledger.
+7. Generate receipt numbers from the SQL sequence and create the payment, allocation, charge update, ledger entry and audit event atomically.
+8. Store proof files only through a verified private-storage service with ownership, immutable key, MIME/size checks and server-side object verification. Never trust a client-supplied storage key.
+9. Keep all direct-payment, proof-submission, review, summary and reporting routes on the legacy JSON path until the full coordinated cutover has staging parity and explicit production approval.
+
+This is a deliberate safety gate, not an implementation omission: the current normalized tuition schema cannot yet enforce canonical student identity. No direct-payment route, public proof route, production data, migration or feature flag was changed by this review.

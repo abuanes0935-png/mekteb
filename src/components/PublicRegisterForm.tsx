@@ -55,41 +55,49 @@ export function PublicRegisterForm({
       setLiveReply(null);
       return;
     }
-    const ws = new WebSocket(
-      buildSupportCallWsUrl({
-        mode: 'student',
-        ref: success.referenceCode,
-        phone: success.phone,
-      })
-    );
-    ws.onmessage = (ev) => {
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    void (async () => {
       try {
-        const msg = JSON.parse(String(ev.data)) as {
-          type?: string;
-          websiteReply?: string | null;
-        };
-        if (msg.type === 'student:reply' && msg.websiteReply) {
-          setLiveReply((prev) => {
-            if (prev !== msg.websiteReply) {
-              callTonePlayer.playReplyChime();
-              toast.success(
-                lang === 'am'
-                  ? 'ከማዕከሉ አዲስ ምላሽ ደርሶዎታል!'
-                  : lang === 'ar'
-                    ? 'وصل رد جديد من المركز!'
-                    : 'New reply received from Al-Falah staff!'
-              );
+        const ticketResponse = await apiFetch<{ ticket?: string }>('/api/public/students/support-watch-ticket', {
+          method: 'POST',
+          body: JSON.stringify({ reference_code: success.referenceCode, phone: success.phone }),
+        });
+        if (cancelled || !ticketResponse.ticket) return;
+        ws = new WebSocket(buildSupportCallWsUrl({ mode: 'student', ticket: ticketResponse.ticket }));
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as {
+              type?: string;
+              websiteReply?: string | null;
+            };
+            if (msg.type === 'student:reply' && msg.websiteReply) {
+              setLiveReply((prev) => {
+                if (prev !== msg.websiteReply) {
+                  callTonePlayer.playReplyChime();
+                  toast.success(
+                    lang === 'am'
+                      ? 'ከማዕከሉ አዲስ ምላሽ ደርሶዎታል!'
+                      : lang === 'ar'
+                        ? 'وصل رد جديد من المركز!'
+                        : 'New reply received from Al-Falah staff!'
+                  );
+                }
+                return msg.websiteReply || null;
+              });
             }
-            return msg.websiteReply || null;
-          });
-        }
+          } catch {
+            // ignore
+          }
+        };
       } catch {
-        // ignore
+        // Live updates are optional; the registration remains available through status lookup.
       }
-    };
+    })();
     return () => {
+      cancelled = true;
       try {
-        ws.close();
+        ws?.close();
       } catch {
         // ignore
       }

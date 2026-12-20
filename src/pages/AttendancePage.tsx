@@ -33,6 +33,7 @@ interface MonthlySummaryRow {
   user_id: string;
   full_name: string;
   roles: Role[];
+  is_active: boolean;
   present: number;
   late: number;
   remote: number;
@@ -93,6 +94,8 @@ export function AttendancePage() {
         setPayload(res);
       } catch (err) {
         if (!silent) {
+          // Do not show a previous date/month roster when the requested load fails.
+          setPayload(null);
           toast.error(err instanceof Error ? err.message : String(err));
         }
       } finally {
@@ -449,6 +452,7 @@ export function AttendancePage() {
                       <p className="font-medium text-foreground">{r.full_name}</p>
                       <p className="text-xs text-muted-foreground">
                         {r.roles.map((rl) => roleLabel(rl)).join(' · ')}
+                        {!r.is_active ? ' · Inactive' : ''}
                       </p>
                     </div>
                   ),

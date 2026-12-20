@@ -176,6 +176,12 @@ Do not wire SQL idempotency into the current JSON-first route as a superficial p
 
 This assessment is documentation-only. No route behavior was changed because the current JSON-first source-of-truth boundary cannot safely be repaired by adding the SQL idempotency helper alone. The next implementation step is to design and test the selected authority/outbox boundary before wiring the pay endpoint. No migration, production database operation, deployment, or merge was performed.
 
+## Unavailable ledger classification — 2026-12-20
+
+- A source payment without a matching ledger row is marked `missing_ledger` only when the ledger collection was successfully read.
+- If the ledger collection is unavailable, the payment is marked `review_required`; absence cannot be established from an unreadable source.
+- Added a pure unit test for this case. No database or live route behavior was changed.
+
 ## Unavailable-source ledger classification — 2026-12-20
 
 - When a source collection is explicitly unavailable in a snapshot, ledger rows carrying that source prefix are classified as `review_required`, not `orphan_ledger`.

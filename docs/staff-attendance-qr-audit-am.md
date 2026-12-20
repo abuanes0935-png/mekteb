@@ -83,3 +83,24 @@
 - የሚና ብቁነት ሙከራዎች ተጨምረዋል። የSQL ማይግሬሽንም በተለየ ጊዜያዊ PostgreSQL ላይ እንዲፈተሽ በCI ተያይዟል።
 
 **የደህንነት ገደብ፦** ይህ የማይግሬሽን ፋይል ረቂቅ ነው። በቀጥታ ዳታቤዝ ላይ አልተፈጸመም። የስካን አገልግሎት፣ የQR ማስተዳደሪያ መጨረሻ ነጥቦች፣ የግብይት ውስጥ የመግቢያ/መውጫ አፈጻጸምና የድግግሞሽ መከላከያ ገና አልተገነቡም።
+
+## የተጨማሪ የደህንነት ግምገማ — 2026-12-21
+
+የአሁኑ SQL QR አገልግሎትና router ኮድ በድጋሚ ተመርምሯል።
+
+- የQR ጥሬ ሚስጥር 256-bit ዘፈቀደ ነው፤ DB ውስጥ SHA-256 hash ብቻ ይቀመጣል።
+- የስካን ሂደት መጀመሪያ credential ይፈልጋል፣ ከዚያ account ይቆልፋል፣ በመጨረሻ credential እንደገና በlock ያረጋግጣል። ይህ ከaccount deactivation/role change ጋር የlock ቅደም ተከተልን ይጠብቃል።
+- በአንድ ሠራተኛ በአንድ ቀን አንድ መዝገብ ብቻ እንዲኖር DB unique constraint አለ፤ ተደጋጋሚ check-in የቀድሞውን መዝገብ አይቀይርም።
+- Check-out ያለ check-in አይፈቀድም፤ የመውጫ ሰዓት ከመግቢያ ሰዓት በፊት እንዳይሆን DB ይከላከላል።
+- የቀን ስሌት በserver-side Africa/Addis_Ababa timezone ይደረጋል።
+- የQR ማስተዳደር መጨረሻ ነጥቦች owner/admin ብቻ ይፈቅዳሉ፤ SQL ውስጥም actor ንቁነትና ሚና እንደገና ይረጋገጣሉ።
+- የስካን ምላሽ የሠራተኛ ID አያሳይም፤ የተሳሳተ token ምላሽም አጠቃላይ ነው።
+
+### ያልተዘጉ የማስጀመሪያ መስፈርቶች
+
+1. Rate limiter አሁን process-local ነው። ብዙ server instance ሲኖሩ ወይም server ሲrestart የጥያቄ ቆጠራው አይጋራም፤ ከማስጀመር በፊት Redis ወይም ተመሳሳይ shared limiter ያስፈልጋል።
+2. የAttendance ገጽ የQR ማስተዳደር፣ ማሳያ/ማተሚያ እና scanner UI አሁንም አልተገነቡም።
+3. የQR router በSTAFF_ATTENDANCE_QR_SQL_ENABLED=true ብቻ ይነሳል፤ ከዚያም stable SESSION_SECRET እና SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE=true ይፈልጋል። ዋናው account/session ሂደት እስካሁን JSON ላይ ስለሚመሠረት እነዚህን flag-ዎች ማንቃት አይፈቀድም።
+4. የQR የማይግሬሽን ስክሪፕቶች በCI disposable PostgreSQL ላይ ተፈትሸዋል፤ ይህ የproduction DB ማይግሬሽን መፈጸሙን አያመለክትም።
+
+በcommit f7a5a538c64a35e383e229334893bb46b566ddb2 ላይ Build/typecheck እና PostgreSQL integration/migration CI jobs በተሳካ ሁኔታ አልፈዋል። ይህ የCI ማረጋገጫ ብቻ ነው፤ QR feature በproduction ላይ አልተከፈተም፣ ማይግሬሽንም አልተፈጸመም።

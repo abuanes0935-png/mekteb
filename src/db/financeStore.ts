@@ -326,6 +326,8 @@ export async function upsertSqlFinanceTransaction(transaction: FinanceTransactio
 }
 
 export interface SqlFinanceReconciliationSnapshot {
+  tuitionPayments: Array<Pick<import('../shared/types.ts').StudentTuitionPayment, 'id' | 'amount_etb' | 'paid_at'>>;
+  tuitionAvailable: boolean;
   examPayments: StudyExamPayment[];
   payrollRuns: PayrollRun[];
   transactions: FinanceTransaction[];

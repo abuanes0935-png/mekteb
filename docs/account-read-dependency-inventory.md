@@ -66,3 +66,21 @@ Before account cutover, define an explicit retention policy and replace hard del
 - No real account snapshot was inspected.
 - No production/staging migration or route cutover was performed.
 - The SQL account/session and QR service primitives exist on the review branch, but the main server still reads account state from JSON.
+
+## Deactivation impact review: payroll, attendance, and meeting history
+
+Reviewed the current branch implementation on 2026-12-20. This is a code-path review; no live account data was accessed and no account state was changed.
+
+- **Payroll calculations:** the finance overview builds the current active payroll staff list with `a.is_active` and payroll-run preparation also selects only active staff. Existing salary records, adjustments, and prepared/paid run lines remain keyed by stable `user_id`; deactivation does not delete them.
+- **Payroll UI/API inconsistency:** `GET /api/payroll` builds `staffUsers` by payroll role only, without filtering `is_active`. The Payroll page uses that same list for the current-salary table and salary/adjustment target selectors. Consequently, a deactivated account can remain visible/selectable in these screens even though it is excluded from the next payroll run. This should be corrected deliberately, while retaining historical payroll lines and allowing authorized history review.
+- **Attendance retention and visibility:** staff attendance rows are keyed by `user_id` and are not removed by account deactivation. However, the normal admin roster and monthly summary are built from active accounts only, so an inactive employee's old attendance remains stored but is omitted from those active-staff summaries. A separate archived/inactive staff history view or stable-name snapshot policy is needed for complete historical review.
+- **Meeting history:** account deactivation revokes login links/sessions but does not remove Ustaz slots, student meeting assignments, or assignment history. These records continue to reference the stable account ID. Hard DELETE still removes matching slots and assignments, so it remains unsafe as an archival operation.
+
+### Follow-up before changing behavior
+
+1. Separate active payroll targets from historical payroll staff display; do not simply remove inactive staff from every historical view.
+2. Provide an authorized way to inspect attendance history for inactive accounts, retaining the account ID and a reliable display-name snapshot.
+3. Keep meeting assignments/history when deactivating; define explicit reassignment/archival rules before any permanent deletion.
+4. Add route and UI tests for deactivate/reactivate, payroll preparation, salary/adjustment target selection, attendance history visibility, and meeting assignment retention.
+
+No source behavior was changed in this review step.

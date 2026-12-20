@@ -18,7 +18,11 @@ const exam = (id: string, status: StudyExamPayment['status']): StudyExamPayment 
 });
 
 const ledger = (reference: string, overrides: Partial<FinanceTransaction> = {}): FinanceTransaction => ({
-  id: 'fin1', type: 'income', category: 'Test', amount_etb: 100, description: 'Test',
+  id: 'fin1', type: 'income',
+  category: reference.startsWith('TUITION:') ? 'Student tuition'
+    : reference.startsWith('EXAM:') ? 'Safinat exam'
+    : reference.startsWith('PAYROLL:') ? 'Payroll' : 'Test',
+  amount_etb: 100, description: 'Test',
   payment_method: 'cash', reference, occurred_at: '2026-12-18T08:00:00.000Z',
   created_by: 'staff1', created_at: '2026-12-18T08:00:00.000Z', ...overrides,
 });
@@ -323,4 +327,31 @@ test('duplicate source reference without a ledger is ambiguous, not missing-ledg
   assert.ok(report.rows.every((row) => row.flags.includes('duplicate')));
   assert.ok(report.rows.every((row) => !row.flags.includes('missing_ledger')));
   assert.equal(report.matched, 0);
+});
+
+
+test('requires the canonical ledger category for tuition, exam and payroll sources', () => {
+  const run: PayrollRun = {
+    id: 'category-payroll', month: '2026-12', status: 'paid',
+    prepared_by: 'a', prepared_at: '2026-12-01T00:00:00.000Z',
+    approved_by: 'a', approved_at: '2026-12-02T00:00:00.000Z',
+    paid_by: 'a', paid_at: '2026-12-18T08:00:00.000Z',
+    lines: [{ user_id: 'staff1', base: 80, bonuses: 0, deductions: 0, net: 80, paid: true }],
+  };
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [tuition('category-tuition')],
+    examPayments: [exam('category-exam', 'approved')],
+    payrollRuns: [run],
+    transactions: [
+      ledger('TUITION:category-tuition', { category: 'Payroll' }),
+      ledger('EXAM:category-exam', { category: 'Student tuition', amount_etb: 50 }),
+      ledger('PAYROLL:category-payroll', { category: 'Safinat exam', type: 'expense', amount_etb: 80 }),
+    ],
+  });
+  for (const id of ['category-tuition', 'category-exam', 'category-payroll']) {
+    const row = report.rows.find((item) => item.reference.endsWith(id));
+    assert.ok(row?.flags.includes('category_mismatch'), id);
+    assert.ok(!row?.flags.includes('matched'), id);
+  }
 });

@@ -105,3 +105,19 @@ The earlier hard-delete finding above is historical and is superseded by the cur
 - The current branch scan count is 74 direct account references in `server.ts`; the previously reported 77/72 counts refer to earlier revisions and should not be treated as current.
 
 No live account records were read or changed. The remaining direct account reads continue to block SQL account/session cutover and QR enablement.
+
+
+## Route-domain grouping of the 74 direct `server.ts` account references (2026-12-20)
+
+The line scan was repeated on the review branch after the startup-normalization review. The references cluster into these migration slices (line ranges are approximate anchors for the inspected revision and will move as code changes):
+
+| Slice | Approximate source lines | Main dependency | Migration caution |
+|---|---:|---|---|
+| Authentication and session resolution/bootstrap | 251–4316 | Account lookup, signed-session checks, Firebase/owner bootstrap, login, password changes, student account creation | Must move together with session resolution and portal-link lifecycle; do not dual-write account/session state. |
+| User administration and student linkage | 3571–4316 | Account list/create/update, student-account linkage, Ustaz validity and referral checks | Preserve API response shape, role safeguards, student linkage uniqueness, and deactivation history. |
+| Payroll and salary targets | 5210, 5953–6223 | Staff roster, active payroll targets, salary and adjustment eligibility | Keep inactive staff visible in historical salary records but exclude them from new payroll targets/runs. |
+| Study progress and teaching assignments | 6976–8144 | Student/Ustaz identity display, slot assignment, meeting roster and teacher eligibility | Preserve assignment history and ensure inactive/non-Ustaz accounts cannot receive new assignments. |
+| Attendance and operational reporting | approximately 11290–12698 | Staff/account lookup for attendance, payroll/operational reports, and target selection | Historical attendance must remain queryable for inactive staff; distinguish current roster from historical identity. |
+| Account labels in secondary reports | approximately 13961 | Account ID to display-name mapping | Prefer stable display-name snapshots for long-lived records where an account may later be deactivated. |
+
+This grouping is a navigation aid, not a complete semantic inventory: it counts syntactic `db.accounts` references in `server.ts` (74 at this revision), not every account read or mutation across the repository. The existing `scripts/audit-account-references.ts` scans only `server.ts`. The next safe implementation slice should begin with a low-risk read-only roster/report endpoint and its route tests, after confirming the exact API contract; authentication/session and startup normalization are deliberately excluded from an early partial cutover.

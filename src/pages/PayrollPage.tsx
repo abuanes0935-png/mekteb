@@ -1311,7 +1311,7 @@ export function PayrollPage() {
                             key: 'actions',
                             label: t('actions'),
                             value: () => '',
-                            render: (u: PublicUser) => (
+                            render: (u: PublicUser) => u.is_active ? (
                               <Button
                                 size="sm"
                                 variant="secondary"
@@ -1326,7 +1326,7 @@ export function PayrollPage() {
                               >
                                 {t('setSalary')}
                               </Button>
-                            ),
+                            ) : null,
                           },
                         ]
                       : []),

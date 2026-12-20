@@ -66,7 +66,8 @@
     "test:student-status": "tsx --test src/shared/studentStatus.test.ts",
     "test:enrollment-type": "tsx --test src/shared/enrollmentType.test.ts",
     "test:student-account-link": "tsx --test src/shared/studentAccountLink.test.ts",
-    "test:student-relations-preflight": "tsx --test src/db/studentRelationPreflight.test.ts"
+    "test:student-relations-preflight": "tsx --test src/db/studentRelationPreflight.test.ts",
+    "test:tuition-finance-relation-preflight": "tsx --test src/db/tuitionFinanceRelationPreflight.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

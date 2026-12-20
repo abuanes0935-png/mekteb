@@ -3646,7 +3646,7 @@ async function startServer() {
     loadDb,
     saveDb,
     canManageAccounts: (role) => perms.createAccounts(role),
-    isValidRole,
+    isValidRole: (role): role is Role => typeof role === 'string' && isValidRole(role),
     isAdminOrOwnerRole,
     isExclusiveAdminEmail,
     hashPassword,

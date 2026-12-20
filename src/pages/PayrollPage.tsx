@@ -19,6 +19,7 @@ import {
 import { apiFetch, apiFetchBlob, formatDate, useAppData, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { isValidRole, perms } from '../shared/roles.ts';
+import { getStaffAttendanceDate } from '../shared/staffAttendanceDate.ts';
 import type {
   FinanceTransaction,
   PayrollAdjustment,
@@ -295,7 +296,7 @@ export function PayrollPage() {
     // Prevent spreadsheet formula injection from user-controlled text fields.
     const safeCsvText = (value: string) => /^\s*[=+\-@]/.test(value) ? "'" + value : value;
     const rows = transactions.map((item) => [
-      item.occurred_at.slice(0, 10), item.type, safeCsvText(item.category), safeCsvText(item.description),
+      getStaffAttendanceDate(item.occurred_at) ?? '—', item.type, safeCsvText(item.category), safeCsvText(item.description),
       safeCsvText(item.payment_method), safeCsvText(item.reference ?? ''), item.amount_etb.toFixed(2),
     ]);
     const csv = [header, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
@@ -630,7 +631,7 @@ export function PayrollPage() {
     tuitionFilter === 'all' ? true : s.status === tuitionFilter
   );
   const transactionReportRows = Object.values(transactions.reduce<Record<string, { period: string; income: number; expense: number }>>((groups, item) => {
-    const date = item.occurred_at.slice(0, 10);
+    const date = getStaffAttendanceDate(item.occurred_at) ?? '—';
     const period = transactionGrouping === 'year' ? date.slice(0, 4) : transactionGrouping === 'month' ? date.slice(0, 7) : date;
     if (!groups[period]) groups[period] = { period, income: 0, expense: 0 };
     groups[period][item.type] += item.amount_etb;

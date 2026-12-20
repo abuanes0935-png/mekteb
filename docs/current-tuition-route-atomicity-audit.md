@@ -344,3 +344,21 @@ The read-only preflight must compare both directions, without using names or pho
 Do not add a student FK to `app_accounts.student_id` or tuition tables yet. The schema confirms that the two existing link fields are currently unconstrained and can disagree. First implement a read-only, fail-closed reconciliation report and decide which side is authoritative; then add the canonical student master and enforce the chosen one-to-one link policy in an additive migration.
 
 This was a source-only review and documentation update. No SQL migration, account backfill, route, production data, or runtime setting was changed.
+
+
+## Read-only student/account identity preflight implementation (2026-12-20)
+
+Added `src/db/studentAccountIdentityPreflight.ts` with tests in `src/db/studentAccountIdentityPreflight.test.ts`, exposed as `npm run test:student-account-identity-preflight` and included in the normal verification workflow.
+
+The helper accepts copied student and account arrays and returns aggregate issue counts only. It does not write to SQL or JSON, return names/phones, or attempt identity matching from personal attributes.
+
+It checks:
+- malformed and duplicate student/account IDs;
+- invalid student lifecycle states and invalid explicitly supplied enrollment types;
+- malformed student `user_id` and account `student_id` links;
+- duplicate student-to-account and account-to-student links;
+- missing counterpart rows and mismatches in both directions.
+
+Unlinked students and accounts with a null student link remain valid at this preflight stage; the business policy for which student roles must have an account is a separate decision. Missing legacy `enrollment_type` is not flagged by this diagnostic because the current application treats it as regular enrollment in some paths; migration policy must make that legacy default explicit rather than silently writing it. Unknown non-null values are blocking.
+
+The helper is diagnostic scaffolding only. It is not yet wired to a live endpoint or a production snapshot, and `safeToApply` means only that the supplied in-memory arrays have no detected issues under these checks. It is not permission to run a migration. CI is pending for the latest commit at the time of this update.

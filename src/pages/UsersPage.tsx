@@ -275,15 +275,16 @@ export function UsersPage() {
     }
   }
 
-  async function handleDeleteUser() {
+  async function handleDeactivateUser() {
     if (!deleteTarget) return;
     setBusy(true);
     try {
       await apiFetch(`/api/users/${deleteTarget.id}`, {
-        method: 'DELETE',
+        method: 'PATCH',
         role: activeRole,
+        body: { is_active: false },
       });
-      toast.success(t('deleted'));
+      toast.success(t('accountDeactivated'));
       if (detailUser?.id === deleteTarget.id) setDetailUser(null);
       setDeleteTarget(null);
       await load();
@@ -407,14 +408,15 @@ export function UsersPage() {
                     </Button>
                     {canDelete &&
                       u.id !== appData?.user.id &&
+                      u.is_active &&
                       !u.roles.some((r) => isAdminOrOwnerRole(r)) && (
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => setDeleteTarget(u)}
-                        aria-label={t('delete')}
+                        aria-label={t('deactivateAccount')}
                       >
-                        <Trash2 className="size-3.5 text-destructive" />
+                        <ShieldOff className="size-3.5 text-destructive" />
                       </Button>
                     )}
                   </div>
@@ -774,14 +776,15 @@ export function UsersPage() {
                 )}
                 {canDelete &&
                   detailUser.id !== appData?.user.id &&
+                  detailUser.is_active &&
                   !detailUser.roles.some((r) => isAdminOrOwnerRole(r)) && (
                   <Button
                     variant="danger"
                     disabled={busy}
                     onClick={() => setDeleteTarget(detailUser)}
                   >
-                    <Trash2 className="size-3.5" />
-                    {t('delete')}
+                    <ShieldOff className="size-3.5" />
+                    {t('deactivateAccount')}
                   </Button>
                 )}
                 <Button
@@ -804,9 +807,9 @@ export function UsersPage() {
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title={t('confirmDeleteAccount')}
+        title={t('confirmDeactivateAccount')}
         onCancel={() => setDeleteTarget(null)}
-        onConfirm={handleDeleteUser}
+        onConfirm={handleDeactivateUser}
         busy={busy}
       />
 

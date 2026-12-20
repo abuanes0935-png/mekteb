@@ -12843,7 +12843,7 @@ async function startServer() {
           id: callId,
           caller_name: callerName,
           caller_phone: callerPhone,
-          reference_code: matchedStudent ? matchedStudent.id.toUpperCase() : refRaw || null,
+          reference_code: studentLink.referenceCode,
           student_id: matchedStudent?.id ?? null,
           topic,
           status: 'ringing',

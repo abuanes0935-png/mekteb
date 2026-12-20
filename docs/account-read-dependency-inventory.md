@@ -7,7 +7,7 @@ Method: reproducible source scan using `npm run audit:account-references`; match
 
 ## Finding
 
-The account/session migration is not only an authentication-route change. The inspected server revision has 72 direct account collection references (70 matching lines in that snapshot) across authentication, setup, users, teaching assignments, student/group management, payroll, finance reports, attendance, study operations, and dashboard/report data.
+The account/session migration is not only an authentication-route change. The inspected server revision has 77 direct account collection references (75 matching lines in that snapshot) across authentication, setup, users, teaching assignments, student/group management, payroll, finance reports, attendance, study operations, and dashboard/report data.
 
 A partial cutover of login/session resolution while other routes continue reading `db.accounts` would create two competing views of account identity, activation, and role membership. A cache or generic `saveDb()` bridge would not provide transactionally consistent account state.
 
@@ -38,7 +38,11 @@ A partial cutover of login/session resolution while other routes continue readin
 
 The current `DELETE /api/users/:id` handler is a hard delete in the JSON-backed application. Before removing the account it deletes that person's Ustaz slots and student meeting assignments, then clears student/group links. This also removes assignment records that carry the reassignment history described in the meeting workflow. The route should not be treated as a safe archival/deactivation path.
 
-Before account cutover, define an explicit retention policy and replace this behavior with a controlled deactivation/archive flow that preserves stable account IDs and historical assignment, attendance, and payroll references. Do not simply change the route without updating the UI contract and tests; the current endpoint is named and exposed as delete.
+The Users page already supports deactivation through the existing edit form's `is_active` checkbox. Saving an inactive account revokes its login links and sessions. However, the page still exposes permanent-delete actions in both the account table and account-details modal, with a confirmation message that explicitly describes permanent deletion. The account list also displays inactive status. This means a safer user-facing workflow is partly present, but the destructive action remains easy to invoke.
+
+No dedicated account-administration route test command or matching route test was found in the inspected package scripts and repository code search. Before changing DELETE semantics, add route-level coverage for authorization, self/admin protection, session/link revocation, retained assignments/slots/group/student links, and reactivation. A UI-only change would not protect the API from direct DELETE requests.
+
+Before account cutover, define an explicit retention policy and replace hard deletion with a controlled deactivation/archive flow that preserves stable account IDs and historical assignment, attendance, and payroll references. Do not simply change the route without updating the UI contract and tests; the current endpoint is named and exposed as delete.
 
 ## Required migration approach
 

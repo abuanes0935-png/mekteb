@@ -156,3 +156,18 @@ The finance transaction API filters the requested inclusive date range using the
 ### Scope
 
 This follow-up is based on static source inspection only. No live payroll or ledger records were queried, and no runtime code, tests, schema, migration, database, or deployment were changed in this pass.
+
+
+## Implementation follow-up: Addis Ababa transaction report dates (2026-12-20)
+
+The finance transaction report UI now uses the shared `getStaffAttendanceDate` helper (timezone `Africa/Addis_Ababa`) for both:
+- daily/monthly/yearly grouping in the visible transaction report; and
+- the Date column in CSV export.
+
+This removes the previously confirmed UTC-prefix mismatch between the API's Addis Ababa date filtering and the UI/export date labels. The shared date-helper tests now also cover local month-end and year-end transitions.
+
+Changed files:
+- `src/pages/PayrollPage.tsx`
+- `src/shared/staffAttendanceDate.test.ts`
+
+Validation status: source and test changes are committed on the review branch, but no CI workflow run was returned for these latest commits at the time of this check. The test has not been represented as passing. No production deployment or live data changes were made.

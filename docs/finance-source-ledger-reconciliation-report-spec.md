@@ -120,14 +120,21 @@ The payroll payment handler and the SQL mirror path have different responsibilit
 - That handler does not directly call `upsertSqlFinanceTransaction` for the generated payroll expense. Therefore the SQL reconciliation endpoint can temporarily show the paid run without its ledger row.
 - This is not necessarily a permanently missing mirror: the authorized all-payroll `GET /api/payroll`, `GET /api/finance/transactions`, and `GET /api/finance/overview` paths call `syncFinanceSnapshotToSql`, which also iterates the JSON finance transactions. The SQL reconciliation endpoint deliberately does not invoke that synchronization, so it reports the SQL mirror as it currently exists.
 - The snapshot sync is sequential and fails on the first SQL write error; it is not one SQL transaction across all collections. Do not interpret a partially completed sync as a complete mirror. The Finance transactions and overview handlers have fallback/error handling, but the SQL reconciliation endpoint remains a read-only observer.
-- `finance_payroll_runs.month` is unique. `upsertSqlPayrollRun` currently uses `ON CONFLICT(month) DO UPDATE` and replaces `external_id` with the incoming run ID. If legacy JSON contains two runs for one month, a sync can overwrite the SQL identity of the earlier run instead of preserving both. The payroll preflight detects duplicate monthly runs and marks the snapshot unsafe, but the existing read-triggered sync does not yet enforce that preflight before writing.
-- A similar collision is possible for duplicate run IDs, although the SQL `external_id` uniqueness constraint will reject or redirect the conflicting write depending on the conflicting unique key.
+- `finance_payroll_runs.month` is unique. The current snapshot sync now runs an identity-only preflight before any SQL writes; malformed/duplicate run IDs or months stop the sync.
+- Both the direct payroll upsert and the transaction-scoped snapshot mirror prevent a month conflict from replacing a different run ID. The transaction-scoped SQL path verifies the returned identity.
+- Snapshot sync now writes each payroll run and its matching `PAYROLL:<run.id>` aggregate expense on the same PostgreSQL transaction. A mismatch or immutable-ledger conflict rolls back that pair. Multiple ledger rows referencing one payroll run stop the sync.
+- The remaining snapshot sync is still not one transaction across all collections. Settings, salaries, adjustments, tuition, exam payments, and unrelated ledger entries are written separately.
+- The legacy paid-run handler still persists JSON first and asynchronously mirrors the payroll run by itself. The matching aggregate ledger is paired atomically during a subsequent Finance snapshot sync; this does not yet make the JSON state transition and SQL mirror one atomic cross-store operation.
 
-Required follow-up before relying on SQL payroll reconciliation or migration:
-1. Make payroll SQL synchronization reject duplicate/invalid run IDs and duplicate/invalid months before it writes any finance rows.
-2. Change the payroll upsert conflict policy so a month conflict can update only the same external run ID; never replace one run's identity with another.
-3. Add integration tests for two distinct run IDs sharing one month, retries of the same run, and failure without partial payroll/ledger mirror updates.
-4. Consider moving the paid-run state transition and its aggregate finance transaction into one SQL transaction with an idempotency key before SQL becomes authoritative.
-5. Keep the JSON report and PostgreSQL report clearly distinguished until a fully consistent write path exists.
+Implemented follow-up:
+1. Identity-only payroll preflight is enforced before Finance snapshot SQL writes.
+2. Month conflict updates are restricted to the same external run ID.
+3. Added a disposable-PostgreSQL integration test for same-run retry, different-run/same-month rejection, immutable ledger conflict, and rollback of the paired payroll write.
+4. Added the integration test to the PostgreSQL CI job.
+
+Remaining before SQL becomes authoritative:
+1. Move the paid-run state transition and aggregate ledger creation into one SQL transaction with an idempotency key, then define a safe JSON/SQL cutover strategy.
+2. Consider transactionally syncing the entire finance snapshot or replacing snapshot mirroring with domain-specific write-through services.
+3. Keep JSON and PostgreSQL reconciliation reports clearly distinguished until the source-of-truth transition is complete.
 
 No production records were read or changed for this audit. No SQL migration or deployment was performed.

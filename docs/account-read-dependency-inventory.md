@@ -92,3 +92,16 @@ No source behavior was changed in this review step.
 - The payroll active-target issue identified above is already addressed in the current branch: `GET /api/payroll` returns both `staffUsers` (including inactive staff for historical salary review) and `activeStaffUsers` (active accounts only). `PayrollPage` uses `activeStaffUsers` to initialize and populate new salary/adjustment targets while retaining `staffUsers` for historical salary display. No additional payroll behavior change was made in this recheck.
 - The QR route remains guarded by `STAFF_ATTENDANCE_QR_SQL_ENABLED` and SQL account/session cutover checks. The remaining JSON account references mean that gate must not be enabled yet.
 - No live account snapshot, staging database, or production data was accessed or modified.
+
+
+## Correction from latest route/UI recheck (2026-12-20)
+
+The earlier hard-delete finding above is historical and is superseded by the current review-branch implementation:
+
+- `DELETE /api/users/:id` now calls `deactivateAccountRecord` and returns `{ ok: true, deactivated: true }`. It preserves the stable account row and operational history instead of deleting meeting assignments, Ustaz slots, group/student links, payroll, or attendance records.
+- The endpoint protects the current actor and exclusive admin account. Deactivation marks the account inactive, advances its session-revocation cutoff, revokes that user's portal login links, and removes recorded sessions.
+- `UsersPage` now labels the action as deactivation, uses a deactivation confirmation, and sends the compatibility DELETE request. The UI does not describe this action as permanent deletion.
+- Existing automated coverage verifies the deactivation primitive and PATCH-based deactivate/reactivate behavior, including retention of attendance, payroll, and meeting history. A dedicated HTTP test for the DELETE compatibility alias itself remains a useful small coverage addition.
+- The current branch scan count is 74 direct account references in `server.ts`; the previously reported 77/72 counts refer to earlier revisions and should not be treated as current.
+
+No live account records were read or changed. The remaining direct account reads continue to block SQL account/session cutover and QR enablement.

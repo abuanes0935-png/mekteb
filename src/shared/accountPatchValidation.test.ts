@@ -34,6 +34,7 @@ test('rejects malformed roles instead of silently filtering invalid values', () 
 });
 
 test('rejects weak or malformed password and student PIN values', () => {
+  assert.deepEqual(validateAccountPatchPayload({ student_pin: '123456' }), { ok: true });
   assert.deepEqual(validateAccountPatchPayload({ password: 'short' }), {
     ok: false,
     error: 'INVALID_PASSWORD',

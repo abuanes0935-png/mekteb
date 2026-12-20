@@ -64,3 +64,34 @@ Salary, adjustment, waiver, payroll settings, and payroll run operations save JS
 ## Explicit exclusions
 
 No code path was switched to SQL authority. No payroll payment, finance entry, database migration, or production deployment was performed.
+
+## Follow-up: SQL payroll mirror can drift from its immutable ledger entry (2026-12-20)
+
+### Confirmed high-severity mirror integrity gap
+
+`upsertSqlPayrollRunAndLedgerInTransaction` upserts the payroll run on month conflict when the external run ID matches. It overwrites status, actor/timestamp metadata, and `lines_json` without comparing the existing paid state or existing line snapshot. The optional payroll ledger row is handled separately: it is inserted with `ON CONFLICT (external_id) DO NOTHING`, then checked against the supplied immutable ledger values.
+
+This creates a concrete mismatch path when a paid run is synchronized again with changed lines:
+
+1. Existing SQL payroll run contains paid line net total ETB 1,000.00.
+2. Existing `PAYROLL:<runId>` ledger entry is immutable at ETB 1,000.00.
+3. A later stale or mutated snapshot supplies the same run ID/month but changes the paid line net to ETB 1,100.00.
+4. The payroll upsert overwrites `lines_json` with ETB 1,100.00; the existing ledger row is left unchanged at ETB 1,000.00.
+5. The helper verifies the ledger against the supplied ledger object, but does not recompute the ledger amount from the newly written payroll lines. The two records can therefore disagree while the helper returns successfully.
+
+The existing `payrollFinanceMirror.integration.test.ts` currently demonstrates this behavior rather than rejecting it: after initial paid run + ETB 1,000.00 ledger insertion, it retries with the same run ID/month and changed line base/net ETB 1,100.00, reuses the old ledger object, and asserts the updated `lines_json` contains 1100 while ledger count remains one. This test does not assert amount parity and currently codifies the unsafe overwrite.
+
+### Required invariant for a future correction
+
+- A paid payroll run and its linked `PAYROLL:<runId>` ledger entry must be treated as one immutable financial snapshot.
+- A repeated mirror of an identical paid snapshot may be an idempotent no-op after verifying both run and ledger fields.
+- A repeated mirror with any changed paid line, actor/time metadata, month, or aggregate total must fail closed and leave both records unchanged.
+- For a paid run with positive total, require exactly one linked payroll expense and verify its amount equals the sum of line `net` values using exact integer cents; verify the reference, type, category, and stable run identity too.
+- For a zero-total paid run, follow an explicit zero-settlement policy. Do not infer that absence of a cash ledger row means the paid run is invalid; record/verify a separate settlement event in the future canonical model.
+- Unpaid/prepared/approved mirror updates must not be allowed to mutate an already-paid canonical SQL snapshot. This requires a source-of-truth and version/locking design, not a standalone status check.
+
+### Safe implementation boundary
+
+No helper or test behavior was changed in this pass. A correction must first distinguish an authorized state transition from a stale snapshot projection, and must define how a paid run is reconciled if the legacy JSON snapshot conflicts with SQL. Until that transition design exists, do not add a superficial line-total guard that could reject legitimate historical corrections or conceal stale-source races. The existing integration test should be rewritten as a regression test only alongside the selected authority/transition contract.
+
+Static source and test inspection only. No live payroll or ledger data was read; no schema, runtime route, database, migration, or production state was changed.

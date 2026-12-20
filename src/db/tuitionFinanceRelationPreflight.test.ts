@@ -30,7 +30,8 @@ test('detects missing students, orphan payment/charge references and cross-stude
   assert.equal(result.totals.missingStudentLinks, 1);
   assert.equal(result.totals.missingPaymentLinks, 1);
   assert.equal(result.totals.missingChargeLinks, 1);
-  assert.equal(result.totals.crossStudentMismatches, 1);
+  // One mismatch is the allocation vs charge; another is the proof vs payment.
+  assert.equal(result.totals.crossStudentMismatches, 2);
 });
 
 test('detects duplicate primary IDs and malformed rows', () => {

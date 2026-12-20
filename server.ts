@@ -5,6 +5,7 @@ import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
+import { resolveStudentAccountLink } from './src/shared/studentAccountLink.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
@@ -3869,21 +3870,24 @@ async function startServer() {
     if (st.status === 'left' || st.status === 'cancelled') {
       return { ok: false, error: 'Cannot issue login link for a student who left or was cancelled' };
     }
-    let account = db.accounts.find(
-      (a) =>
-        ((st.user_id && a.id === st.user_id) || a.student_id === st.id) &&
-        a.roles.includes('student') &&
-        a.roles.every((r) => r === 'student')
-    );
+    const linkResolution = resolveStudentAccountLink(st.id, st.user_id, db.accounts);
+    if (!linkResolution.ok) {
+      return {
+        ok: false,
+        error: linkResolution.reason === 'missing_student_account'
+          ? 'Linked student account was not found; reconcile the account link first'
+          : 'Conflicting student account links; reconcile ownership before issuing a login link',
+      };
+    }
+    let account = linkResolution.accountId
+      ? db.accounts.find((a) => a.id === linkResolution.accountId)
+      : undefined;
 
-    if (!account && st.user_id) {
-      const linked = db.accounts.find((a) => a.id === st.user_id);
-      if (linked && linked.roles.some((r) => r !== 'student')) {
-        return {
-          ok: false,
-          error: 'Linked account holds staff roles; create a dedicated student account first',
-        };
-      }
+    if (account && account.roles.some((r) => r !== 'student')) {
+      return {
+        ok: false,
+        error: 'Linked account holds staff roles; create a dedicated student account first',
+      };
     }
 
     if (account) {

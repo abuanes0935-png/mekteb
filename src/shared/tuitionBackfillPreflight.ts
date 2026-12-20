@@ -20,7 +20,7 @@ export interface TuitionBackfillIssue {
   record_id: string;
   code:
     | 'invalid_id' | 'missing_student_id' | 'invalid_amount' | 'invalid_payment_method'
-    | 'invalid_receipt' | 'invalid_paid_at' | 'missing_received_by'
+    | 'invalid_receipt' | 'invalid_paid_at' | 'invalid_covered_month' | 'missing_received_by'
     | 'duplicate_id' | 'duplicate_receipt' | 'duplicate_student_period'
     | 'duplicate_provider_reference' | 'unsafe_amount_precision';
   detail: string;
@@ -86,7 +86,7 @@ export function buildTuitionBackfillPreflight(
     if (typeof payment?.id !== 'string' || !payment.id.trim() || payment.id.trim() !== payment.id) add(index, 'invalid_id', 'Payment ID must be a non-empty, trimmed string.');
     else if ((ids.get(payment.id) ?? 0) > 1) add(index, 'duplicate_id', 'The source contains this payment ID more than once.');
     if (typeof payment?.student_id !== 'string' || !payment.student_id.trim()) add(index, 'missing_student_id', 'Student ID is required; names are not used as identity.');
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(payment?.covered_month ?? '')) add(index, 'invalid_paid_at', 'Covered month must use YYYY-MM.');
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(payment?.covered_month ?? '')) add(index, 'invalid_covered_month', 'Covered month must use YYYY-MM.');
     const cents = amountToCents(payment?.amount_etb);
     if (cents === null) add(index, 'invalid_amount', 'Amount must be a positive finite ETB value with at most two decimal places.');
     else if (cents > 999999999999999999n) add(index, 'unsafe_amount_precision', 'Amount exceeds the normalized NUMERIC(18,2) range.');

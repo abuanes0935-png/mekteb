@@ -144,6 +144,8 @@ jobs:
         run: npm run test:staff-attendance-account-preflight
       - name: SQL account backfill preparation tests
         run: npm run test:account-backfill
+      - name: Read-only account snapshot reconciliation tests
+        run: npm run test:account-snapshot-reconciliation
       - name: Student/account identity reconciliation preflight tests
         run: npm run test:student-account-identity-preflight
       - name: Student-linked record migration preflight tests

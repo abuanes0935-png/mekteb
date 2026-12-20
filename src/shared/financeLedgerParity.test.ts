@@ -76,7 +76,10 @@ test('flags duplicate IDs on either side and does not call them matched', () => 
     jsonTransactions: [row, { ...row, description: 'duplicate' }],
     sqlTransactions: [row],
   });
-  assert.deepEqual(report.rows[0].flags, ['duplicate_id', 'description_mismatch']);
+  // Duplicate IDs make row-level field comparison ambiguous; report the duplicate only.
+  assert.deepEqual(report.rows[0].flags, ['duplicate_id']);
+  assert.equal(report.rows[0].json_count, 2);
+  assert.equal(report.rows[0].sql_count, 1);
   assert.equal(report.matched, 0);
 });
 

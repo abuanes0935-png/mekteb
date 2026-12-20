@@ -57,6 +57,32 @@ test('blocks duplicate IDs and normalized email collisions in either store', () 
   assert.equal(report.passed, false);
 });
 
+
+test('rejects empty email values and duplicate role entries even when both sides otherwise match', () => {
+  const emptyEmail = reconcileAccountSnapshots(
+    [source({ email: '  ' })],
+    [sql({ emailNormalized: '' })],
+    { fingerprintKey: key },
+  );
+  assert.equal(emptyEmail.passed, false);
+  assert.ok(emptyEmail.mismatches.some((item) => item.field === 'email'));
+
+  const duplicateRoles = reconcileAccountSnapshots(
+    [source({ roles: ['ustaz', 'ustaz'] })],
+    [sql({ roles: ['ustaz', 'ustaz'] })],
+    { fingerprintKey: key },
+  );
+  assert.equal(duplicateRoles.passed, false);
+  assert.ok(duplicateRoles.mismatches.some((item) => item.field === 'roles'));
+});
+
+test('rejects invalid SQL active-session counts', () => {
+  assert.throws(
+    () => reconcileAccountSnapshots([], [], { fingerprintKey: key, sqlActiveSessionsObserved: -1 }),
+    /non-negative safe integer/,
+  );
+});
+
 test('requires a sufficiently long keyed fingerprint secret', () => {
   assert.throws(() => reconcileAccountSnapshots([], [], { fingerprintKey: 'short' }), /at least 32/);
 });

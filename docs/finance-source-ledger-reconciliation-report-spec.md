@@ -176,6 +176,13 @@ Do not wire SQL idempotency into the current JSON-first route as a superficial p
 
 This assessment is documentation-only. No route behavior was changed because the current JSON-first source-of-truth boundary cannot safely be repaired by adding the SQL idempotency helper alone. The next implementation step is to design and test the selected authority/outbox boundary before wiring the pay endpoint. No migration, production database operation, deployment, or merge was performed.
 
+## Unavailable-source ledger classification — 2026-12-20
+
+- When a source collection is explicitly unavailable in a snapshot, ledger rows carrying that source prefix are classified as `review_required`, not `orphan_ledger`.
+- An orphan conclusion requires the corresponding source collection to have been successfully read. An unavailable source cannot establish that a source record does not exist.
+- This prevents incomplete PostgreSQL tuition coverage from generating false orphan findings for legacy `TUITION:` ledger rows.
+- Added a deterministic unit test covering unavailable Tuition, Exam, and Payroll sources. The report remains read-only.
+
 ## Reconciliation preflight hardening — 2026-12-20
 
 - Exact-reference collisions in the source collections are now surfaced as duplicate-source discrepancies instead of allowing multiple source rows to appear individually matched against one ledger row.

@@ -117,7 +117,7 @@ export function buildTuitionBackfillPreflight(
       amount_etb: Number(cents) / 100,
       currency: 'ETB',
       payment_method: payment.payment_method,
-      provider: payment.payment_method === 'telebirr' ? 'telebirr' : payment.payment_method === 'bank' ? 'bank' : null,
+      provider: null,
       provider_reference: payment.reference?.trim() || null,
       receipt_number: payment.receipt_no,
       paid_at: new Date(payment.paid_at).toISOString(),

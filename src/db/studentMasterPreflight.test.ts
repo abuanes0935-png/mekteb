@@ -115,3 +115,14 @@ test('reports aggregate counts only and never returns personal data', () => {
   assert.equal(serialized.includes('Private Student'), false);
   assert.equal(serialized.includes('5550100'), false);
 });
+
+
+test('rejects missing required profile fields and malformed nullable identity references', () => {
+  const result = inspectLegacyStudentMaster({
+    students: [{ ...validStudent, full_name: '', phone: 42, source: null, referrer_id: ' bad ' }],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidProfileFields, 1);
+  assert.equal(result.invalidNullableIdentityReferences, 1);
+  assert.equal(result.safeToApply, false);
+});

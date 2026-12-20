@@ -284,3 +284,43 @@ test('approved exam payment date comes from review timestamp, never submission t
   assert.deepEqual(report.rows[0].flags, ['matched']);
   assert.equal(report.rows[0].expected_date, '2026-12-18');
 });
+
+
+test('tuition sources require a positive exact-cent amount', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [
+      { id: 'zero', amount_etb: 0, paid_at: '2026-12-18T08:00:00.000Z' },
+      { id: 'sub-cent', amount_etb: 12.001, paid_at: '2026-12-18T08:00:00.000Z' },
+    ],
+    transactions: [
+      ledger('TUITION:zero', { amount_etb: 0 }),
+      ledger('TUITION:sub-cent', { amount_etb: 12 }),
+    ],
+  });
+  for (const id of ['zero', 'sub-cent']) {
+    const row = report.rows.find((item) => item.reference === `TUITION:${id}`);
+    assert.ok(row?.flags.includes('review_required'), id);
+    assert.ok(!row?.flags.includes('matched'), id);
+  }
+});
+
+test('invalid source date is review-required rather than missing-ledger', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [{ id: 'bad-date', amount_etb: 25, paid_at: 'not-a-date' }],
+  });
+  assert.ok(report.rows[0].flags.includes('review_required'));
+  assert.ok(!report.rows[0].flags.includes('missing_ledger'));
+});
+
+test('duplicate source reference without a ledger is ambiguous, not missing-ledger', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [tuition('same'), tuition('same')],
+  });
+  assert.equal(report.rows.length, 2);
+  assert.ok(report.rows.every((row) => row.flags.includes('duplicate')));
+  assert.ok(report.rows.every((row) => !row.flags.includes('missing_ledger')));
+  assert.equal(report.matched, 0);
+});

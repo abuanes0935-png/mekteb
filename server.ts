@@ -110,6 +110,7 @@ import {
   submissionTarget,
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
+import { buildFinanceLedgerParityReport } from './src/shared/financeLedgerParity.ts';
 import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
 import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
@@ -5361,6 +5362,41 @@ async function startServer() {
     } catch (error) {
       console.error('[finance:reconciliation-database-report]', error);
       res.status(503).json({ error: 'የዳታቤዙን ሪፖርት ማንበብ አልተቻለም። ምንም መዝገብ አልተቀየረም።' });
+    }
+  });
+
+  // Read-only comparison of the JSON and PostgreSQL finance-ledger projections.
+  // These are separate snapshots; the report never synchronizes or repairs either store.
+  app.get('/api/finance/reconciliation/ledger-parity', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const jsonSnapshot = loadDb();
+      const jsonSnapshotAt = new Date().toISOString();
+      const sqlSnapshot = await readSqlFinanceReconciliationSnapshot();
+      const report = buildFinanceLedgerParityReport({
+        jsonTransactions: jsonSnapshot.financeTransactions,
+        sqlTransactions: sqlSnapshot.transactions,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        report,
+        consistency: 'independent_json_and_postgresql_snapshots',
+        json_snapshot_at: jsonSnapshotAt,
+        postgresql_snapshot_at: sqlSnapshot.snapshotAt,
+        read_only: true,
+        limitations: [
+          'JSON and PostgreSQL are read in separate snapshots, not one cross-store atomic snapshot; differences may include mirror lag.',
+          'This endpoint compares finance ledger projections by immutable transaction ID only. It does not prove source-payment completeness or reconcile legacy JSON tuition payments to normalized SQL tuition payments.',
+          'No synchronization, backfill, repair, or mutation is performed.',
+        ],
+      });
+    } catch (error) {
+      console.error('[finance:ledger-parity-report]', error);
+      res.status(503).json({ error: 'የJSON እና PostgreSQL የፋይናንስ መዝገቦችን ማነጻጸር አልተቻለም። ምንም መዝገብ አልተቀየረም።' });
     }
   });
 

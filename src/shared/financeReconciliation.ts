@@ -80,6 +80,7 @@ export function buildFinanceReconciliation(input: {
   snapshotScope?: 'json_snapshot' | 'postgresql_snapshot';
   sourceAvailability?: { tuition: boolean; exam: boolean; payroll: boolean; ledger: boolean };
 }): FinanceReconciliationResult {
+  const sourceAvailability = input.sourceAvailability ?? { tuition: true, exam: true, payroll: true, ledger: true };
   const expected: ExpectedSource[] = [];
   let zeroValuePayrollExcluded = 0;
   const zeroValuePayrollReferences = new Set<string>();
@@ -211,6 +212,9 @@ export function buildFinanceReconciliation(input: {
         reference === `EXAM:${payment.id}` && payment.status !== 'approved'
       );
     const isZeroValuePayroll = zeroValuePayrollReferences.has(reference);
+    const sourceUnavailable = (reference.startsWith('TUITION:') && !sourceAvailability.tuition)
+      || (reference.startsWith('EXAM:') && !sourceAvailability.exam)
+      || (reference.startsWith('PAYROLL:') && !sourceAvailability.payroll);
     rows.push({
       source_type: 'ledger',
       source_id: null,
@@ -221,14 +225,14 @@ export function buildFinanceReconciliation(input: {
       ledger_type: transaction.type,
       expected_date: null,
       ledger_date: businessDate(transaction.occurred_at),
-      flags: [isExamNotApproved || isZeroValuePayroll ? 'review_required' : 'orphan_ledger'],
+      flags: [isExamNotApproved || isZeroValuePayroll || sourceUnavailable ? 'review_required' : 'orphan_ledger'],
     });
   }
 
   const matched = rows.filter((row) => row.flags.length === 1 && row.flags[0] === 'matched').length;
   return {
     snapshot_scope: input.snapshotScope ?? 'json_snapshot',
-    source_availability: input.sourceAvailability ?? { tuition: true, exam: true, payroll: true, ledger: true },
+    source_availability: sourceAvailability,
     currency: 'ETB',
     timezone: 'Africa/Addis_Ababa',
     generated_at: input.generatedAt ?? new Date().toISOString(),

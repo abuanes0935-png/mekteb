@@ -161,3 +161,49 @@ A pure validator and regression tests are included in CI. Omitted enrollment typ
 - Review all student-associated collections (Quran schedules, meeting assignments, leave requests, cases, support calls and tuition records) for FK and deletion/retention policy before schema freeze.
 - Add route-level tests proving invalid status/enrollment payloads cause no student, payroll, notification, schedule or SQL-mirror side effects.
 - Keep SQL cutover blocked until these side effects are represented transactionally; current JSON writes and asynchronous SQL finance mirroring are not an atomic dual-write.
+
+
+## Student-linked domain relationship inventory (2026-12-20)
+
+Reviewed the current `Student`, related domain interfaces, `DatabaseState`, SQL Drizzle schema, and student-linked route references.
+
+### Confirmed JSON relationships and migration requirements
+
+| Domain record | Current link shape | SQL design requirement |
+|---|---|---|
+| Student group | `Student.group_id`; group has `supervisor_id` and `ustaz_id` | Create/normalize groups and staff/account identity first; enforce student group FK and define reassignment history. |
+| Course | `Student.course_id` | Create/normalize courses before student cutover; preserve historical course association if course is later deactivated. |
+| Leave requests | `LeaveRequest.student_id`, `requested_by`, optional decision actor | Student FK plus account FKs for requester/decider; retain decisions as history. |
+| Student cases and notes | `StudentCase.student_id` nullable, `group_id` nullable; notes reference `case_id` and `author_id` | Preserve nullable historical/unknown student cases; FK case-to-student/group and notes-to-case/author. Do not silently discard unmatched cases. |
+| Meeting assignments | `student_id` nullable plus `student_user_id`, `ustaz_id`, `slot_id`; optional embedded history | Resolve both student and account links; FK staff/slot; consider separate assignment-history table rather than JSON history. |
+| Quran study schedules | `student_id` nullable, with duplicated `full_name` and optional `phone` | Link to canonical student when possible; preserve standalone schedules and historical display snapshots without name/phone matching. |
+| Quran bookmarks | keyed by `learner_key`, optional `student_name`; no student ID | Treat as learner-progress data, not safely student-linked today. Design an explicit account/student ownership mapping; never infer from display name. |
+| Tuition payments and proofs | `student_id` plus copied name/phone; proof may reference payment | Canonical student FK; retain copied identity as immutable receipt snapshot only where legally/operationally required; proof/payment/charge transaction consistency. |
+| Payroll adjustments | optional `student_id` (referral/penalty context) | Nullable FK to student with ON DELETE RESTRICT or archival policy; don't cascade-delete payroll evidence. |
+| Exam results | `ExamResult.student_id`, plus exam ID | Student and exam FKs; preserve results as academic history if student leaves. |
+| Study events, attempts, progress | `user_id` and copied full name; progress keyed by user | Account/learner ownership is primary; resolve student relation through the validated account link, not copied name. |
+| Student login links | nullable `student_id`, `user_id`, token hash, expiry/revocation | FK student and account; preserve revocation/usage audit; token hash only, never plaintext token. |
+
+### Important schema gap
+
+The inspected SQL `src/db/schema.ts` currently contains `users`, classroom/meeting/contact tables, finance tables and normalized tuition tables, but no canonical SQL tables for students, student groups, courses, leave requests, student cases, meeting assignments, Quran schedules, exam results or student login links. The SQL `users` table is an application-provider identity table (`uid`, email, display name), not the legacy app account table and not a student master. Do not attach student FKs to it until the actual application-account identity mapping is designed.
+
+### Deletion and retention rules
+
+A student deletion in the legacy JSON route currently removes the student and some active links/assignments, while finance and academic records have separate retention behavior. The SQL model must not use blanket cascading deletion from students. Recommended default:
+- Restrict deletion while financial, academic, payroll, case or audit records depend on the student.
+- Prefer lifecycle status / archived timestamp for operational departure.
+- Revoke login credentials and active meeting links separately.
+- Preserve tuition receipts, payment proofs, exam results and payroll evidence under explicit retention policy.
+- Allow nullable student references only for records whose current workflow genuinely supports unlinked/historical records, and emit reconciliation exceptions for unexpected nulls.
+
+### Cutover dependency order
+
+1. Establish the application account identity table and reconcile `Student.user_id` against account `student_id`.
+2. Normalize courses, groups, staff identities and Ustaz slots.
+3. Create canonical students preserving legacy IDs.
+4. Add dependent academic, schedule, leave/case and login-link tables with explicit FK/delete policy.
+5. Migrate tuition and payroll references only after student reconciliation and transaction policy are proven.
+6. Run read-parity, row-count, orphan, duplicate and ownership checks in staging before any feature flag can be enabled.
+
+This inventory is a source-level design review only. No production database was queried or changed, and no SQL migration was applied.

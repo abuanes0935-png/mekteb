@@ -110,7 +110,10 @@ export function buildFinanceReconciliation(input: {
       // An approved exam payment represents a reviewed cash claim. Do not
       // substitute submission time for missing approval metadata, and do not
       // treat a zero/negative fee as collected income.
-      amount: Number.isFinite(payment.amount) && payment.amount > 0 ? payment.amount : Number.NaN,
+      amount: (() => {
+        const paymentCents = cents(payment.amount);
+        return paymentCents !== null && paymentCents > 0 ? paymentCents / 100 : Number.NaN;
+      })(),
       type: 'income',
       category: 'Safinat exam',
       date: typeof payment.reviewed_by === 'string' && payment.reviewed_by.trim()

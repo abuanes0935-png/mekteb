@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import type { PayrollRun, FinanceTransaction } from '../shared/types.ts';
+import { pool } from './index.ts';
+import { upsertSqlPayrollRunAndLedgerInTransaction } from './financeStore.ts';
+
+const hasDatabase = Boolean(
+  process.env['SQL_HOST'] &&
+  (process.env['SQL_ADMIN_USER'] || process.env['SQL_USER']) &&
+  (process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD']) &&
+  process.env['SQL_DB_NAME']
+);
+
+after(async () => {
+  if (hasDatabase) await pool.end();
+});
+
+test('payroll run and aggregate ledger mirror commit or roll back together', { skip: !hasDatabase }, async () => {
+  const client = await pool.connect();
+  try {
+    await client.query(`CREATE TEMP TABLE finance_payroll_runs (
+      id BIGSERIAL PRIMARY KEY, external_id TEXT NOT NULL UNIQUE, month TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL, prepared_by TEXT NOT NULL, prepared_at TEXT NOT NULL,
+      approved_by TEXT, approved_at TEXT, paid_by TEXT, paid_at TEXT,
+      lines_json TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    await client.query(`CREATE TEMP TABLE finance_transactions (
+      id BIGSERIAL PRIMARY KEY, external_id TEXT NOT NULL UNIQUE, type TEXT NOT NULL,
+      category TEXT NOT NULL, amount_etb NUMERIC(14,2) NOT NULL, description TEXT NOT NULL,
+      payment_method TEXT NOT NULL, reference TEXT, occurred_at TEXT NOT NULL,
+      created_by TEXT NOT NULL, created_at TEXT NOT NULL
+    )`);
+
+    const run: PayrollRun = {
+      id: 'integration-run-a', month: '2026-12', status: 'paid',
+      prepared_by: 'admin', prepared_at: '2026-12-01T08:00:00.000Z',
+      approved_by: 'owner', approved_at: '2026-12-01T09:00:00.000Z',
+      paid_by: 'finance', paid_at: '2026-12-02T10:00:00.000Z',
+      lines: [{ user_id: 'staff-a', base: 1000, bonuses: 0, deductions: 0, net: 1000,
+        paid: true, paid_at: '2026-12-02T10:00:00.000Z' }],
+    };
+    const ledger: FinanceTransaction = {
+      id: 'integration-ledger-a', type: 'expense', category: 'Payroll',
+      amount_etb: 1000, description: 'Payroll payment — 2026-12',
+      payment_method: 'other', reference: 'PAYROLL:integration-run-a',
+      occurred_at: '2026-12-02T10:00:00.000Z', created_by: 'finance',
+      created_at: '2026-12-02T10:00:00.000Z',
+    };
+
+    await client.query('BEGIN');
+    await upsertSqlPayrollRunAndLedgerInTransaction(client, run, ledger);
+    await client.query('COMMIT');
+
+    await client.query('BEGIN');
+    await upsertSqlPayrollRunAndLedgerInTransaction(client, {
+      ...run, lines: [{ ...run.lines[0]!, base: 1100, net: 1100 }],
+    }, ledger);
+    await client.query('COMMIT');
+    const retry = await client.query(
+      'SELECT external_id, lines_json FROM finance_payroll_runs WHERE month = $1', [run.month]
+    );
+    assert.equal(retry.rows[0]?.external_id, run.id);
+    assert.match(retry.rows[0]?.lines_json ?? '', /1100/);
+    const ledgerCount = await client.query(
+      'SELECT count(*)::int AS count FROM finance_transactions WHERE external_id = $1', [ledger.id]
+    );
+    assert.equal(ledgerCount.rows[0]?.count, 1);
+
+    await client.query('BEGIN');
+    await assert.rejects(() => upsertSqlPayrollRunAndLedgerInTransaction(client, {
+      ...run, id: 'integration-run-b',
+    }), /different run ID/);
+    await client.query('ROLLBACK');
+    const monthOwner = await client.query(
+      'SELECT external_id FROM finance_payroll_runs WHERE month = $1', [run.month]
+    );
+    assert.equal(monthOwner.rows[0]?.external_id, run.id);
+
+    await client.query(
+      `INSERT INTO finance_transactions
+        (external_id,type,category,amount_etb,description,payment_method,reference,occurred_at,created_by,created_at)
+       VALUES ('conflicting-ledger','expense','Payroll',999,'Old entry','other','PAYROLL:integration-run-c',
+               '2026-12-03T10:00:00.000Z','finance','2026-12-03T10:00:00.000Z')`
+    );
+    const rollbackRun: PayrollRun = { ...run, id: 'integration-run-c', month: '2027-01' };
+    const conflictingLedger: FinanceTransaction = {
+      ...ledger, id: 'conflicting-ledger', reference: 'PAYROLL:integration-run-c',
+      amount_etb: 1000,
+    };
+    await client.query('BEGIN');
+    await assert.rejects(() =>
+      upsertSqlPayrollRunAndLedgerInTransaction(client, rollbackRun, conflictingLedger),
+      /identical immutable entry/
+    );
+    await client.query('ROLLBACK');
+    const rolledBack = await client.query(
+      'SELECT count(*)::int AS count FROM finance_payroll_runs WHERE external_id = $1',
+      [rollbackRun.id]
+    );
+    assert.equal(rolledBack.rows[0]?.count, 0);
+  } finally {
+    client.release();
+  }
+});

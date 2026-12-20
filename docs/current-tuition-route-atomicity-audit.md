@@ -248,3 +248,23 @@ This assessment is source-based; it does not prove whether a bucket or secret is
 - GitHub Actions run [50352764541](https://github.com/abuanes0935-png/mekteb/actions/runs/50352764541) passed the full verification job and both PostgreSQL service integration suites on commit `908c474638b6a3f2e9493bf01425333bb540ed2a`.
 - The integration database is disposable CI PostgreSQL. This does not test the production database, live proof storage, current JSON route, or deployment.
 
+
+## Follow-up route and student-identity boundary (2026-12-20)
+
+A fresh inspection of the current `server.ts`, SQL schema, session middleware, and tuition service confirms additional cutover blockers:
+
+- The live tuition endpoints are all still JSON-backed and use the legacy `requireAuth` middleware: student tuition summary, Finance tuition list, Finance direct payment creation, student proof submission, Finance proof-image streaming, Finance proof queue, and proof review. They read/write `loadDb()` collections and persist via `saveDb()`.
+- The SQL proof-review service is transaction-scoped and its reviewer permission (`perms.manageStudyPayments`) matches the intended Finance/Admin/Owner role set. However, its caller must first authenticate the request with the SQL session resolver and pass the authenticated SQL account ID; the current JSON route does neither.
+- The inspected Drizzle schema has no canonical relational `students` table. Student records and their IDs currently live in the JSON `db.students` collection; SQL `app_accounts.student_id` is only an account link, not a student master record. The tuition charge/proof/payment tables therefore use free-text student IDs and composite keys to keep their own records consistent, but cannot independently prove that a charge belongs to a real, approved, regular student.
+- The SQL service correctly requires a normalized proof row and a matching monthly charge, but it cannot safely accept a legacy JSON proof ID until a controlled identity mapping and proof backfill exist. A future student master migration must preserve existing student IDs or provide a one-to-one verified mapping, and enforce approved/regular eligibility at the SQL boundary.
+- Direct Finance payments are a separate JSON write path. Even after the proof-review endpoint is switched, leaving direct payments on JSON would permit split ledgers, duplicate receipt/reference races, and inconsistent arrears reporting. Both direct payment and proof submission/list/review/read paths need a coordinated cutover plan.
+
+### Required next sequence
+
+1. Design and test a canonical SQL student table and an explicit legacy-ID mapping/backfill report; do not infer identities from names or phone numbers alone.
+2. Define how student approval, trial/regular status, and account-to-student links are represented and transactionally enforced in SQL.
+3. Provision private proof storage and verify upload, MIME/size, ownership, private retrieval, and cleanup in staging.
+4. Build SQL proof submission and direct-payment services using the same transaction-scoped provider-reference lock, receipt sequence, charge lock, and idempotency policy.
+5. Cut over all tuition read/write endpoints together behind a disabled feature flag, with parity/reconciliation checks and rollback plan; only enable after staging rehearsal and explicit production approval.
+
+No code route was switched, no migration was applied, and no production records or credentials were accessed during this follow-up.

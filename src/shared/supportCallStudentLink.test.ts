@@ -33,3 +33,10 @@ testCase('does not link unknown references or insufficient phone numbers', () =>
     { studentId: null, referenceCode: null }
   );
 });
+
+testCase('only the caller or assigned staff member may end a call', async () => {
+  const { canEndSupportCall } = await import('./supportCallStudentLink.ts');
+  assert.equal(canEndSupportCall(true, false), true);
+  assert.equal(canEndSupportCall(false, true), true);
+  assert.equal(canEndSupportCall(false, false), false);
+});

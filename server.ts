@@ -108,7 +108,7 @@ import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.t
 import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
 import { createStaffAttendanceQrRouter } from './src/shared/staffAttendanceQrRouter.ts';
-import { resolveSupportCallStudentLink } from './src/shared/supportCallStudentLink.ts';
+import { canEndSupportCall, resolveSupportCallStudentLink } from './src/shared/supportCallStudentLink.ts';
 import { resolveSqlSessionFromToken } from './src/db/sqlSessionAuth.ts';
 import { withSqlTransaction } from './src/db/transaction.ts';
 import type {
@@ -12971,7 +12971,7 @@ async function startServer() {
         const callId = String(msg.callId ?? boundCallId ?? '');
         const active = supportActiveCalls.get(callId);
         if (!active) return;
-        if (active.callerWs === ws || active.staffWs === ws || (staffInfo && active.record.status === 'ringing')) {
+        if (canEndSupportCall(active.callerWs === ws, active.staffWs === ws)) {
           finalizeSupportCall(active, active.record.status === 'active' ? 'ended' : 'missed', 'hangup');
         }
         return;

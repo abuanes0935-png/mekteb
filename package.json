@@ -60,7 +60,8 @@
     "test:account-deactivation": "tsx --test src/shared/accountDeactivation.test.ts",
     "test:support-call-student-link": "tsx --test src/shared/supportCallStudentLink.test.ts",
     "test:payroll-eligibility": "tsx --test src/shared/payrollEligibility.test.ts",
-    "test:support-watch-ticket": "tsx --test src/shared/supportWatchTicket.test.ts"
+    "test:support-watch-ticket": "tsx --test src/shared/supportWatchTicket.test.ts",
+    "test:public-registration-input": "tsx --test src/shared/publicRegistrationInput.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

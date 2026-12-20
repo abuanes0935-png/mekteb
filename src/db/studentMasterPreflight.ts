@@ -32,7 +32,7 @@ function validDate(value: unknown): boolean {
   // Legacy start_date values are YYYY-MM-DD; created_at values are ISO timestamps.
   // Date.parse alone normalizes impossible dates such as February 31, so validate
   // the calendar portion before accepting the timestamp.
-  const match = /^(\\d{4})-(\\d{2})-(\\d{2})(?:T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:\\d{2})?)?$/.exec(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})?)?$/.exec(value);
   if (!match) return false;
   const [, yearText, monthText, dayText, hourText, minuteText, secondText] = match;
   const year = Number(yearText);

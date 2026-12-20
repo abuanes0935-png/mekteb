@@ -193,3 +193,23 @@ test('paid payroll with an empty line collection requires review', () => {
   assert.ok(report.rows[0].flags.includes('review_required'));
   assert.equal(report.source_counts.zero_value_payroll_excluded, 0);
 });
+
+test('tuition reconciliation rejects negative and sub-cent source amounts for review', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [
+      { id: 'fractional', amount_etb: 10.001, paid_at: '2026-12-18T08:00:00.000Z' },
+      { id: 'negative', amount_etb: -5, paid_at: '2026-12-18T08:00:00.000Z' },
+    ],
+    transactions: [
+      ledger('TUITION:fractional', { amount_etb: 10 }),
+      ledger('TUITION:negative', { amount_etb: -5 }),
+    ],
+  });
+  for (const id of ['fractional', 'negative']) {
+    const row = report.rows.find((item) => item.source_id === id);
+    assert.ok(row?.flags.includes('review_required'));
+    assert.ok(!row?.flags.includes('matched'));
+    assert.ok(!row?.flags.includes('missing_ledger'));
+  }
+});

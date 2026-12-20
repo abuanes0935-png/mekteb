@@ -113,13 +113,21 @@ export function inspectStudentParentDomains(
   checkRefs('ustazSlot.ustaz_id', snapshot.ustazSlots, 'ustaz_id', accounts.ids, { role: 'ustaz' });
   checkRefs('exam.course_id', snapshot.exams, 'course_id', courses.ids);
   checkRefs('exam.created_by', snapshot.exams, 'created_by', accounts.ids);
-  // Array references are expanded into synthetic rows without exposing their values.
-  const assignedGroups = snapshot.exams.flatMap((exam) =>
-    isRecord(exam) && Array.isArray(exam.assigned_group_ids)
-      ? exam.assigned_group_ids.map((id) => ({ id })) : []);
-  const assignedCourses = snapshot.exams.flatMap((exam) =>
-    isRecord(exam) && Array.isArray(exam.assigned_course_ids)
-      ? exam.assigned_course_ids.map((id) => ({ id })) : []);
+
+  // These arrays are required by the Exam interface. A missing/non-array field
+  // is a malformed row, not an empty assignment list; empty arrays are valid.
+  const assignedGroups = snapshot.exams.flatMap((exam) => {
+    if (!isRecord(exam)) return [];
+    return Array.isArray(exam.assigned_group_ids)
+      ? exam.assigned_group_ids.map((id) => ({ id }))
+      : [{ id: null }];
+  });
+  const assignedCourses = snapshot.exams.flatMap((exam) => {
+    if (!isRecord(exam)) return [];
+    return Array.isArray(exam.assigned_course_ids)
+      ? exam.assigned_course_ids.map((id) => ({ id }))
+      : [{ id: null }];
+  });
   checkRefs('exam.assigned_group_ids[]', assignedGroups, 'id', groups.ids);
   checkRefs('exam.assigned_course_ids[]', assignedCourses, 'id', courses.ids);
 

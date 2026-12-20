@@ -171,3 +171,45 @@ test('HTTP account patch rejects malformed status before any mutation', async ()
   assert.equal(db.studentLoginLinks[0].revoked, false);
   assert.equal(Object.keys(db.sessions).length, 1);
 });
+
+test('HTTP account patch rejects duplicate roles without mutating the account', async () => {
+  const { db, router } = makeFixture();
+  await withRouter(router, 'owner', async (baseUrl) => {
+    const response = await fetch(baseUrl + '/staff-1', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ roles: ['ustaz', 'ustaz'] }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'INVALID_ACCOUNT_ROLES' });
+  });
+  assert.deepEqual(db.accounts[0].roles, ['ustaz']);
+});
+
+test('HTTP account patch rejects a student PIN without a linked student account', async () => {
+  const { db, router } = makeFixture();
+  await withRouter(router, 'owner', async (baseUrl) => {
+    const response = await fetch(baseUrl + '/staff-1', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ roles: ['student'], student_pin: '12345' }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'A six-digit PIN requires a linked student account' });
+  });
+  assert.deepEqual(db.accounts[0].roles, ['ustaz']);
+  assert.equal(db.accounts[0].student_pin_hash, undefined);
+});
+
+test('HTTP account patch returns 404 for a missing account without saving', async () => {
+  const { router } = makeFixture();
+  await withRouter(router, 'owner', async (baseUrl) => {
+    const response = await fetch(baseUrl + '/missing-account', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ full_name: 'Changed Name' }),
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: 'Account not found' });
+  });
+});

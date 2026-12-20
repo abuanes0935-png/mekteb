@@ -447,6 +447,87 @@ export async function readSqlFinanceTransactions(): Promise<FinanceTransaction[]
   }
 }
 
+async function writePayrollRunAndLedgerInTransaction(
+  client: import('pg').PoolClient,
+  run: PayrollRun,
+  ledgerTransaction?: FinanceTransaction
+): Promise<void> {
+  const runResult = await client.query<{ external_id: string }>(
+    `INSERT INTO finance_payroll_runs
+      (external_id, month, status, prepared_by, prepared_at, approved_by, approved_at, paid_by, paid_at, lines_json, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())
+     ON CONFLICT (month) DO UPDATE SET
+       status = EXCLUDED.status,
+       prepared_by = EXCLUDED.prepared_by,
+       prepared_at = EXCLUDED.prepared_at,
+       approved_by = EXCLUDED.approved_by,
+       approved_at = EXCLUDED.approved_at,
+       paid_by = EXCLUDED.paid_by,
+       paid_at = EXCLUDED.paid_at,
+       lines_json = EXCLUDED.lines_json,
+       updated_at = now()
+     WHERE finance_payroll_runs.external_id = EXCLUDED.external_id
+     RETURNING external_id`,
+    [run.id, run.month, run.status, run.prepared_by, run.prepared_at,
+      run.approved_by ?? null, run.approved_at ?? null, run.paid_by ?? null,
+      run.paid_at ?? null, JSON.stringify(run.lines ?? [])]
+  );
+  if (runResult.rows[0]?.external_id !== run.id) {
+    throw new Error('Payroll month already belongs to a different run ID.');
+  }
+
+  if (!ledgerTransaction) return;
+  if (ledgerTransaction.reference !== `PAYROLL:${run.id}` ||
+      ledgerTransaction.type !== 'expense' || ledgerTransaction.category !== 'Payroll') {
+    throw new Error('Payroll ledger transaction does not match its payroll run.');
+  }
+  const amount = roundMoney(ledgerTransaction.amount_etb).toFixed(2);
+  await client.query(
+    `INSERT INTO finance_transactions
+      (external_id, type, category, amount_etb, description, payment_method, reference, occurred_at, created_by, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     ON CONFLICT (external_id) DO NOTHING`,
+    [ledgerTransaction.id, ledgerTransaction.type, ledgerTransaction.category, amount,
+      ledgerTransaction.description, ledgerTransaction.payment_method, ledgerTransaction.reference,
+      ledgerTransaction.occurred_at, ledgerTransaction.created_by, ledgerTransaction.created_at]
+  );
+  const ledgerResult = await client.query<{
+    type: string; category: string; amount_etb: string; description: string;
+    payment_method: string; reference: string | null; occurred_at: string;
+    created_by: string; created_at: string;
+  }>(
+    `SELECT type, category, amount_etb::text, description, payment_method, reference,
+            occurred_at, created_by, created_at
+       FROM finance_transactions WHERE external_id = $1 LIMIT 1`,
+    [ledgerTransaction.id]
+  );
+  const stored = ledgerResult.rows[0];
+  if (!stored || stored.type !== ledgerTransaction.type ||
+      stored.category !== ledgerTransaction.category ||
+      Number(stored.amount_etb) !== Number(amount) ||
+      stored.description !== ledgerTransaction.description ||
+      stored.payment_method !== ledgerTransaction.payment_method ||
+      stored.reference !== ledgerTransaction.reference ||
+      stored.occurred_at !== ledgerTransaction.occurred_at ||
+      stored.created_by !== ledgerTransaction.created_by ||
+      stored.created_at !== ledgerTransaction.created_at) {
+    throw new Error('Payroll ledger transaction could not be verified as an identical immutable entry.');
+  }
+}
+
+export async function syncSqlPayrollRunAndLedger(
+  run: PayrollRun,
+  ledgerTransaction?: FinanceTransaction
+): Promise<void> {
+  try {
+    await withSqlTransaction((client) =>
+      writePayrollRunAndLedgerInTransaction(client, run, ledgerTransaction)
+    );
+  } catch (error) {
+    sanitizeDbError('syncSqlPayrollRunAndLedger', error);
+  }
+}
+
 export async function syncFinanceSnapshotToSql(input: {
   salaries: SalaryRecord[];
   adjustments: PayrollAdjustment[];
@@ -469,8 +550,17 @@ export async function syncFinanceSnapshotToSql(input: {
     for (const adj of input.adjustments) {
       await upsertSqlAdjustment(adj);
     }
+    const payrollLedgerIds = new Set<string>();
     for (const run of input.runs) {
-      await upsertSqlPayrollRun(run);
+      const matchingLedger = input.transactions.filter(
+        (transaction) => transaction.reference === `PAYROLL:${run.id}`
+      );
+      if (matchingLedger.length > 1) {
+        throw new Error('Multiple Finance ledger entries reference the same payroll run.');
+      }
+      const payrollLedger = matchingLedger[0];
+      await syncSqlPayrollRunAndLedger(run, payrollLedger);
+      if (payrollLedger) payrollLedgerIds.add(payrollLedger.id);
     }
     for (const st of input.students) {
       await upsertSqlTuitionRecord(st, input.courses);
@@ -479,6 +569,7 @@ export async function syncFinanceSnapshotToSql(input: {
       await upsertSqlExamPayment(pay);
     }
     for (const transaction of input.transactions) {
+      if (payrollLedgerIds.has(transaction.id)) continue;
       await upsertSqlFinanceTransaction(transaction);
     }
   } catch (error) {

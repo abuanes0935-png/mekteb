@@ -22,6 +22,54 @@ function moneyInCents(value: unknown): number | null {
   if (!Number.isSafeInteger(cents) || Math.abs(value * 100 - cents) > 1e-7) return null;
   return cents;
 }
+/** Identity-only guard for the SQL mirror; intentionally independent of other legacy payroll metadata. */
+export interface PayrollRunIdentityPreflightResult {
+  rows: number;
+  invalidRunIds: number;
+  duplicateRunIds: number;
+  invalidMonths: number;
+  duplicateMonths: number;
+  safeToApply: boolean;
+}
+export function inspectPayrollRunIdentitySnapshot(
+  snapshot: PayrollRunPreflightSnapshot
+): PayrollRunIdentityPreflightResult {
+  const result: PayrollRunIdentityPreflightResult = {
+    rows: snapshot.payrollRuns.length,
+    invalidRunIds: 0,
+    duplicateRunIds: 0,
+    invalidMonths: 0,
+    duplicateMonths: 0,
+    safeToApply: false,
+  };
+  const runIds = new Set<string>();
+  const months = new Set<string>();
+  for (const value of snapshot.payrollRuns) {
+    if (!isRecord(value)) {
+      result.invalidRunIds++;
+      result.invalidMonths++;
+      continue;
+    }
+    if (typeof value.id !== 'string' || !value.id.trim() || value.id.trim() !== value.id || value.id.length > 256) {
+      result.invalidRunIds++;
+    } else if (runIds.has(value.id)) {
+      result.duplicateRunIds++;
+    } else {
+      runIds.add(value.id);
+    }
+    if (typeof value.month !== 'string' || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(value.month)) {
+      result.invalidMonths++;
+    } else if (months.has(value.month)) {
+      result.duplicateMonths++;
+    } else {
+      months.add(value.month);
+    }
+  }
+  result.safeToApply = result.invalidRunIds === 0 && result.duplicateRunIds === 0 &&
+    result.invalidMonths === 0 && result.duplicateMonths === 0;
+  return result;
+}
+
 /** Aggregate-only validation of legacy payroll runs; no identities or amounts are returned. */
 export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot): PayrollRunPreflightResult {
   const result: PayrollRunPreflightResult = {

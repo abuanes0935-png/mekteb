@@ -116,7 +116,7 @@ test('real PostgreSQL proof review is atomic, idempotent and reference-safe', { 
   assert.equal(ledgerState.rows.length, 1);
   assert.equal(ledgerState.rows[0]?.type, 'income');
   assert.equal(ledgerState.rows[0]?.amount, '100.00');
-  assert.equal(ledgerState.rows[0]?.reference, uniqueReference);
+  assert.equal(ledgerState.rows[0]?.reference, `TUITION:${proofState.rows[0].payment_id}`);
 
   const auditState = await pool.query(
     'SELECT action FROM tuition_payment_audit_events WHERE related_proof_id = $1 ORDER BY action',

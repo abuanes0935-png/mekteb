@@ -114,7 +114,17 @@ export function inspectLegacyStudentMaster(
         typeof student.phone !== 'string' || typeof student.source !== 'string') {
       result.invalidProfileFields++;
     }
-    for (const field of ['referrer_id', 'registered_by', 'ustaz_id', 'user_id']) {
+    // referrer_id and registered_by are required nullable fields in Student;
+    // ustaz_id and user_id are optional nullable fields.
+    for (const field of ['referrer_id', 'registered_by']) {
+      const reference = student[field];
+      if (reference === undefined ||
+          (reference !== null &&
+            (typeof reference !== 'string' || !reference.trim() || reference.trim() !== reference || reference.length > 256))) {
+        result.invalidNullableIdentityReferences++;
+      }
+    }
+    for (const field of ['ustaz_id', 'user_id']) {
       const reference = student[field];
       if (reference != null &&
           (typeof reference !== 'string' || !reference.trim() || reference.trim() !== reference || reference.length > 256)) {

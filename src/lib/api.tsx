@@ -98,6 +98,7 @@ export async function apiFetch<T>(
   } = {}
 ): Promise<T> {
   const { skipOfflineCache, disableOfflineQueue, offlineDedupeKey, ...fetchOpts } = options;
+  const token = getStoredToken();
   const method = (fetchOpts.method || 'GET').toUpperCase();
   const isGet = method === 'GET';
   const canCacheGet = isGet && !skipOfflineCache && shouldCacheApiGet(path);
@@ -110,7 +111,7 @@ export async function apiFetch<T>(
   const resolvedUrl = resolveApiUrl(path);
 
   const enqueueAndReturn = async (): Promise<T> => {
-    const authTokenFingerprint = await fingerprintOfflineAuthToken(getStoredToken());
+    const authTokenFingerprint = await fingerprintOfflineAuthToken(token);
     const queued = await enqueueOfflineMutation({
       url: resolvedUrl,
       method,
@@ -132,7 +133,6 @@ export async function apiFetch<T>(
     }
   }
 
-  const token = getStoredToken();
   const headers = new Headers(fetchOpts.headers);
   if (!headers.has('Content-Type') && fetchOpts.body) {
     headers.set('Content-Type', 'application/json');

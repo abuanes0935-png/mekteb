@@ -18,6 +18,7 @@ const flagLabels: Record<FinanceReconciliationFlag, string> = {
   missing_ledger: 'የገንዘብ መዝገብ ጎድሏል',
   duplicate: 'ተደጋጋሚ መዝገብ',
   amount_mismatch: 'የገንዘብ መጠን አልተዛመደም',
+  category_mismatch: 'የLedger ምድብ አልተዛመደም',
   type_mismatch: 'የገቢ/ወጪ አይነት አልተዛመደም',
   date_mismatch: 'ቀን አልተዛመደም',
   orphan_ledger: 'ምንጭ የሌለው የገንዘብ መዝገብ',
@@ -118,7 +119,7 @@ export function FinanceReconciliationPage() {
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[900px] text-left text-sm">
                   <thead><tr className="border-b border-border text-xs text-muted-foreground">
-                    <th className="px-2 py-2">ምንጭ</th><th className="px-2 py-2">የማጣቀሻ ቁጥር</th><th className="px-2 py-2 text-right">የሚጠበቅ መጠን</th><th className="px-2 py-2 text-right">የተመዘገበ መጠን</th><th className="px-2 py-2">የሚጠበቅ ቀን</th><th className="px-2 py-2">የመዝገብ ቀን</th><th className="px-2 py-2">ሁኔታ</th>
+                    <th className="px-2 py-2">ምንጭ</th><th className="px-2 py-2">የማጣቀሻ ቁጥር</th><th className="px-2 py-2 text-right">የሚጠበቅ መጠን</th><th className="px-2 py-2 text-right">የተመዘገበ መጠን</th><th className="px-2 py-2">የሚጠበቅ ቀን</th><th className="px-2 py-2">የመዝገብ ቀን</th><th className="px-2 py-2">የሚጠበቅ ምድብ</th><th className="px-2 py-2">የLedger ምድብ</th><th className="px-2 py-2">ሁኔታ</th>
                   </tr></thead>
                   <tbody>{report.rows.map((row, index) => (
                     <tr key={row.reference + ':' + index} className="border-b border-border/70 last:border-0">
@@ -128,6 +129,8 @@ export function FinanceReconciliationPage() {
                       <td className="px-2 py-3 text-right tabular-nums">{money(row.ledger_amount_etb)}</td>
                       <td className="px-2 py-3 whitespace-nowrap">{row.expected_date ?? '—'}</td>
                       <td className="px-2 py-3 whitespace-nowrap">{row.ledger_date ?? '—'}</td>
+                      <td className="px-2 py-3">{row.expected_category ?? '—'}</td>
+                      <td className="px-2 py-3">{row.ledger_category ?? '—'}</td>
                       <td className="px-2 py-3"><div className="flex flex-wrap gap-1">{row.flags.map((flag) => <StatusTag key={flag} status={flag} label={flagLabels[flag]} />)}</div></td>
                     </tr>
                   ))}</tbody>

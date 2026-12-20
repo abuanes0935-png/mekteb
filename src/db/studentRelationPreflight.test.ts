@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectStudentRelations } from './studentRelationPreflight.ts';
+import { inspectLegacyStudentRelationSnapshot, inspectStudentRelations } from './studentRelationPreflight.ts';
 
 const students = new Set(['s-1', 's-2']);
 
@@ -56,4 +56,23 @@ test('reports counts only and does not expose source row values', () => {
   assert.equal(serialized.includes('Private Name'), false);
   assert.equal(serialized.includes('555-0100'), false);
   assert.equal(serialized.includes('private-student-id'), false);
+});
+
+
+test('legacy collection adapter checks required and explicitly nullable student links', () => {
+  const result = inspectLegacyStudentRelationSnapshot({
+    students: [{ id: 's-1' }],
+    leaveRequests: [{ student_id: 's-1' }],
+    tuitionPayments: [{ student_id: 's-1' }],
+    tuitionProofs: [{ student_id: 's-1' }],
+    examResults: [{ student_id: 'orphan' }],
+    studentCases: [{ student_id: null }],
+    meetingAssignments: [{ student_id: null }],
+    quranStudySchedules: [{ student_id: 's-1' }],
+    payrollAdjustments: [{ student_id: null }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.totals.missingParents, 1);
+  assert.equal(result.totals.nullableRows, 3);
+  assert.equal(result.checks.find((item) => item.name === 'examResults')?.missingParents, 1);
 });

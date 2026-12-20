@@ -100,6 +100,14 @@ jobs:
           SQL_DB_NAME: al_falah_test
         run: npm run test:account-session-integration
 
+      - name: Run real PostgreSQL payroll and ledger mirror integration tests
+        env:
+          SQL_HOST: 127.0.0.1
+          SQL_ADMIN_USER: postgres
+          SQL_ADMIN_PASSWORD: test-only-password
+          SQL_DB_NAME: al_falah_test
+        run: npm run test:payroll-finance-mirror-integration
+
   verify:
     runs-on: ubuntu-latest
     steps:

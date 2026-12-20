@@ -96,7 +96,7 @@ test('rejects tokens when the SQL session is absent, revoked, or has mismatched 
   for (const session of [
     null,
     { user_id: 'other-user', active_role: 'ustaz', issued_at: new Date(issuedAt), expires_at: new Date(expiresAt) },
-    { user_id: 'staff-1', active_role: 'teacher', issued_at: new Date(issuedAt), expires_at: new Date(expiresAt) },
+    { user_id: 'staff-1', active_role: 'operator', issued_at: new Date(issuedAt), expires_at: new Date(expiresAt) },
     { user_id: 'staff-1', active_role: 'ustaz', issued_at: new Date(issuedAt + 1), expires_at: new Date(expiresAt) },
     { user_id: 'staff-1', active_role: 'ustaz', issued_at: new Date(issuedAt), expires_at: new Date(expiresAt + 1) },
   ]) {
@@ -118,7 +118,7 @@ test('rejects inactive accounts and accounts that no longer hold the signed role
     id: 'staff-1', email_normalized: 'staff@example.com', password_hash: password,
     full_name: 'Staff Member', phone: '0900000000', is_active: true,
     student_id: null, student_pin_hash: null, created_at: new Date(),
-    sessions_revoked_before: null, role: 'teacher',
+    sessions_revoked_before: null, role: 'operator',
   } });
   assert.equal(await resolveSqlSessionFromToken(roleRemoved.client, token(), secret, issuedAt + 1), null);
 });

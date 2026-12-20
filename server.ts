@@ -8110,9 +8110,13 @@ async function startServer() {
     }
     const { localTime, localDate } = req.body as { localTime?: string; localDate?: string };
     const timeInfo = getLocalTimeInfo(localTime, localDate);
-    deliverDueMeetingLinkIfTime(db, assignment, timeInfo, true);
+    const dispatched = deliverDueMeetingLinkIfTime(db, assignment, timeInfo, true);
+    if (!dispatched) {
+      res.status(409).json({ error: 'Meeting link could not be sent. Check that the student and Ustaz accounts are active and the meeting URL is valid.' });
+      return;
+    }
     saveDb();
-    res.json({ assignment });
+    res.json({ assignment, dispatched: true });
   });
 
   app.patch('/api/live-stream', requireAuth, (req: AuthedRequest, res) => {

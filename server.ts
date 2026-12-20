@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
@@ -3668,22 +3669,11 @@ async function startServer() {
       res.status(400).json({ error: 'CANNOT_DELETE_SELF' });
       return;
     }
-    revokeUserLinksAndSessions(db, { userId: acc.id, allRoles: true });
-    db.ustazSlots = db.ustazSlots.filter((s) => s.ustaz_id !== acc.id);
-    db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
-      (a) => a.student_user_id !== acc.id && a.ustaz_id !== acc.id
-    );
-    for (const st of db.students) {
-      if (st.user_id === acc.id) st.user_id = null;
-      if (st.ustaz_id === acc.id) st.ustaz_id = null;
-    }
-    for (const grp of db.groups) {
-      if (grp.supervisor_id === acc.id) grp.supervisor_id = null;
-      if (grp.ustaz_id === acc.id) grp.ustaz_id = null;
-    }
-    db.accounts = db.accounts.filter((a) => a.id !== acc.id);
+    // Keep the stable account ID and all operational history. DELETE is retained
+    // as a compatibility alias, but now performs a reversible deactivation.
+    deactivateAccountRecord(db, acc.id);
     saveDb();
-    res.json({ ok: true });
+    res.json({ ok: true, deactivated: true });
   });
 
   app.post('/api/users/:id/login-link', requireAuth, (req: AuthedRequest, res) => {

@@ -6,6 +6,7 @@ import { useI18n } from './i18n.tsx';
 import {
   buildApiCacheKey,
   enqueueOfflineMutation,
+  fingerprintOfflineAuthToken,
   flushOfflineOutbox,
   getCachedApiResponse,
   isBrowserOnline,
@@ -109,12 +110,14 @@ export async function apiFetch<T>(
   const resolvedUrl = resolveApiUrl(path);
 
   const enqueueAndReturn = async (): Promise<T> => {
+    const authTokenFingerprint = await fingerprintOfflineAuthToken(getStoredToken());
     const queued = await enqueueOfflineMutation({
       url: resolvedUrl,
       method,
       body: bodyStr,
       role: fetchOpts.role,
       dedupeKey: offlineDedupeKey,
+      authTokenFingerprint,
     });
     return { ok: true, offlineQueued: true, queuedId: queued.id } as unknown as T;
   };

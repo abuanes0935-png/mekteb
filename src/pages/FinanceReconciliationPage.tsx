@@ -10,6 +10,7 @@ interface ReconciliationResponse {
   report: FinanceReconciliationResult;
   consistency: 'single_json_snapshot' | 'single_postgresql_snapshot';
   read_only: true;
+  limitations?: string[];
 }
 
 const flagLabels: Record<FinanceReconciliationFlag, string> = {
@@ -38,6 +39,7 @@ export function FinanceReconciliationPage() {
   const activeRole = isValidRole(role) ? role : 'finance';
   const toast = useToast();
   const [report, setReport] = useState<FinanceReconciliationResult | null>(null);
+  const [limitations, setLimitations] = useState<string[]>([]);
   const [source, setSource] = useState<'json' | 'database'>('json');
   const [loading, setLoading] = useState(true);
 
@@ -51,10 +53,12 @@ export function FinanceReconciliationPage() {
         throw new Error('የሪፖርቱ የመረጃ ቅጂ ደህንነት አልተረጋገጠም።');
       }
       setReport(response.report);
+      setLimitations(response.limitations ?? []);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(message);
       setReport(null);
+      setLimitations([]);
     } finally {
       setLoading(false);
     }
@@ -77,11 +81,19 @@ export function FinanceReconciliationPage() {
       <Card className="mb-5">
         <div className="flex items-start gap-3 text-sm text-muted-foreground">
           <ShieldCheck className="mt-0.5 size-5 shrink-0 text-primary" />
-          <p>{source === 'database' ? 'ሪፖርቱ ከአንድ የዳታቤዝ ቅጂ ተዘጋጅቷል። የትምህርት ክፍያ ምንጭ መዝገቦች ግን በዳታቤዙ ውስጥ ገና ስለሌሉ አይካተቱም።' : 'ሪፖርቱ ከአንድ የስርዓቱ መረጃ ቅጂ ተዘጋጅቷል።'} ምንም መዝገብ አይፈጥርም፣ አይሰርዝም፣ አያስተካክልም። ልዩነቶች በኃላፊ ሰው ተመርምረው በተለየ ሂደት መፍታት አለባቸው።</p>
+          <p>{source === 'database' ? 'ሪፖርቱ ከአንድ የዳታቤዝ ቅጂ ተዘጋጅቷል።' : 'ሪፖርቱ ከአንድ የስርዓቱ መረጃ ቅጂ ተዘጋጅቷል።'} ምንም መዝገብ አይፈጥርም፣ አይሰርዝም፣ አያስተካክልም። ልዩነቶች በኃላፊ ሰው ተመርምረው በተለየ ሂደት መፍታት አለባቸው።</p>
         </div>
       </Card>
       {loading ? <Card><EmptyState message="ሪፖርቱ በመዘጋጀት ላይ ነው…" /></Card> : !report ? <Card><EmptyState message="ሪፖርቱን ማምጣት አልተቻለም። እንደገና ይሞክሩ።" /></Card> : (
         <div className="space-y-5">
+          {limitations.length > 0 && (
+            <Card className="border-amber-500/40">
+              <h2 className="mb-2 font-semibold text-amber-700">የሪፖርቱ ገደቦች</h2>
+              <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+                {limitations.map((item, index) => <li key={index}>{item}</li>)}
+              </ul>
+            </Card>
+          )}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard label="ተዛማጅ መዝገቦች" value={report.matched} />
             <StatCard label="ልዩነት ያላቸው" value={report.discrepancies} />

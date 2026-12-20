@@ -8,6 +8,7 @@ import {
   replaceSqlAppAccountRoles,
   setSqlAppAccountActive,
   softDeleteSqlAppAccount,
+  updateSqlAppAccountPassword,
 } from './appAccount.ts';
 import {
   createSqlAppSession,
@@ -83,6 +84,35 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   ));
   assert.equal((await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)))?.role, 'ustaz');
   assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken + 'x', secret)), null);
+
+  const passwordRotationJti = randomBytes(8).toString('hex');
+  const passwordRotationHash = hashSessionTokenId(passwordRotationJti);
+  const passwordRotationIssuedAt = new Date(now.getTime() + 2);
+  const passwordRotationExpiresAt = later;
+  await withSqlTransaction((client) => createSqlAppSession(client, {
+    tokenIdHash: passwordRotationHash,
+    userId,
+    activeRole: 'ustaz',
+    issuedAt: passwordRotationIssuedAt,
+    expiresAt: passwordRotationExpiresAt,
+  }));
+  const passwordRotationToken = signSignedSessionToken({
+    uid: userId, role: 'ustaz', pv: passwordVersionTag(passwordHash),
+    iat: passwordRotationIssuedAt.getTime(), exp: passwordRotationExpiresAt.getTime(),
+    jti: passwordRotationJti,
+  }, secret);
+  assert.equal((await withSqlTransaction((client) =>
+    resolveSqlSessionFromToken(client, passwordRotationToken, secret)))?.role, 'ustaz');
+  await withSqlTransaction((client) =>
+    updateSqlAppAccountPassword(client, userId, changedPasswordHash));
+  assert.equal(await withSqlTransaction((client) =>
+    findSqlAppSession(client, passwordRotationHash)), null);
+  assert.equal(await withSqlTransaction((client) =>
+    resolveSqlSessionFromToken(client, passwordRotationToken, secret)), null);
+  await withSqlTransaction((client) => client.query(
+    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    [userId, passwordHash]
+  ));
 
   await withSqlTransaction((client) => replaceSqlAppAccountRoles(client, userId, ['student']));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, firstTokenHash)), null);

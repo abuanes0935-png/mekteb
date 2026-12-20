@@ -542,3 +542,7 @@ No production data was queried or changed. No migration was created or applied.
 The parent-domain preflight now includes the canonical JSON `payrollRuns` collection. It checks exact account references for each run's required `prepared_by`, nullable `approved_by` and `paid_by`, and every nested `lines[].user_id`. A missing/non-array `lines` field or malformed line fails closed; an empty line array and explicitly null optional actors are valid. This preserves the identity trail for payroll preparation, approval, payment, and each staff payee without reconstructing payroll history from adjustment rows.
 
 The payroll preflight is aggregate-only and does not expose account IDs or compensation values. Payroll amount/status/date validation remains a separate domain audit; this check establishes only parent identity integrity. No production data was queried or changed and no migration was created or applied.
+
+## Student/account preflight regression coverage — 2026-12-21
+
+Expanded `src/db/studentAccountIdentityPreflight.test.ts` with synthetic fixtures for bidirectional disagreement (student `user_id` and account `student_id` point to different accounts), one account claimed by multiple students, one student claimed by multiple accounts, and whitespace-padded ownership identifiers. The preflight remains counts-only and read-only; no student or account identifiers are emitted. These tests strengthen the legacy-link exception detection but do not create a canonical SQL student table or establish production parity.

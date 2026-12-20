@@ -6,6 +6,11 @@ const groupIds = new Set(['g-1']);
 const courseIds = new Set(['c-1']);
 const validStudent = {
   id: 's-1',
+  full_name: 'Test Student',
+  phone: '0911000000',
+  source: 'staff',
+  referrer_id: null,
+  registered_by: null,
   status: 'approved',
   enrollment_type: 'regular',
   group_id: 'g-1',
@@ -77,6 +82,20 @@ test('allows nullable group/course/date workflow fields but validates supplied v
   assert.equal(result.safeToApply, true);
 });
 
+test('rejects impossible calendar dates instead of accepting Date.parse normalization', () => {
+  const result = inspectLegacyStudentMaster({
+    students: [{
+      ...validStudent,
+      created_at: '2026-02-31T03:04:05.000Z',
+      start_date: '2026-02-31',
+    }],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidCreatedAt, 1);
+  assert.equal(result.invalidStartDates, 1);
+  assert.equal(result.safeToApply, false);
+});
+
 test('rejects invalid dates and negative or non-finite finance values', () => {
   const result = inspectLegacyStudentMaster({
     students: [{
@@ -100,4 +119,32 @@ test('reports aggregate counts only and never returns personal data', () => {
   const serialized = JSON.stringify(result);
   assert.equal(serialized.includes('Private Student'), false);
   assert.equal(serialized.includes('5550100'), false);
+});
+
+
+test('rejects missing required profile fields and malformed nullable identity references', () => {
+  const result = inspectLegacyStudentMaster({
+    students: [{ ...validStudent, full_name: '', phone: 42, source: null, referrer_id: ' bad ' }],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidProfileFields, 1);
+  assert.equal(result.invalidNullableIdentityReferences, 1);
+  assert.equal(result.safeToApply, false);
+});
+
+test('requires nullable identity fields while allowing omitted optional identity fields', () => {
+  const { referrer_id: _referrer, registered_by: _registeredBy, ...withoutRequiredRefs } = validStudent;
+  const result = inspectLegacyStudentMaster({
+    students: [withoutRequiredRefs],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidNullableIdentityReferences, 2);
+  assert.equal(result.safeToApply, false);
+
+  const optionalFieldsOmitted = inspectLegacyStudentMaster({
+    students: [{ ...validStudent, ustaz_id: undefined, user_id: undefined }],
+    groupIds, courseIds,
+  });
+  assert.equal(optionalFieldsOmitted.invalidNullableIdentityReferences, 0);
+  assert.equal(optionalFieldsOmitted.safeToApply, true);
 });

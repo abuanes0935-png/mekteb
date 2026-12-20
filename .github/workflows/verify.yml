@@ -100,6 +100,14 @@ jobs:
           SQL_DB_NAME: al_falah_test
         run: npm run test:account-session-integration
 
+      - name: Run real PostgreSQL payroll and ledger mirror integration tests
+        env:
+          SQL_HOST: 127.0.0.1
+          SQL_ADMIN_USER: postgres
+          SQL_ADMIN_PASSWORD: test-only-password
+          SQL_DB_NAME: al_falah_test
+        run: npm run test:payroll-finance-mirror-integration
+
   verify:
     runs-on: ubuntu-latest
     steps:
@@ -142,6 +150,12 @@ jobs:
         run: npm run test:student-relations-preflight
       - name: Student master migration preflight tests
         run: npm run test:student-master-preflight
+      - name: Student parent-domain migration preflight tests
+        run: npm run test:student-parent-domain-preflight
+      - name: Payroll run migration preflight tests
+        run: npm run test:payroll-run-preflight
+      - name: Payroll payment command validation tests
+        run: npm run test:payroll-payment-command
       - name: Tuition finance relation preflight tests
         run: npm run test:tuition-finance-relation-preflight
       - name: Student lifecycle status validation tests

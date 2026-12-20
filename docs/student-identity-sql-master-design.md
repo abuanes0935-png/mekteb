@@ -312,3 +312,233 @@ Do not implement or expose a standalone SQL direct-payment or public proof-submi
 9. Keep all direct-payment, proof-submission, review, summary and reporting routes on the legacy JSON path until the full coordinated cutover has staging parity and explicit production approval.
 
 This is a deliberate safety gate, not an implementation omission: the current normalized tuition schema cannot yet enforce canonical student identity. No direct-payment route, public proof route, production data, migration or feature flag was changed by this review.
+
+
+## Verified Student and SQL account contract (2026-12-20)
+
+The exact `Student` interface in `src/shared/types.ts` confirms the following distinctions; the SQL schema must preserve them rather than infer nullability from current sample fixtures:
+
+- Required non-null identity/profile fields: `id`, `full_name`, `phone`, `group_id`, `course_id`, `status`, `referrer_id`, `registered_by`, `source`, and `created_at`.
+- `group_id`, `course_id`, `referrer_id`, and `registered_by` are required properties but explicitly nullable. Group/course references must resolve when non-null; the referrer/registrar targets still need their own verified parent-domain mapping before SQL FKs are chosen.
+- Optional nullable fields include `ustaz_id`, `start_date`, `paid_months`, `fee_amount_etb`, `user_id`, and workflow metadata. `enrollment_type` is optional and, when present, is exactly `trial | regular`.
+- `status` is exactly `pending | approved | left | cancelled`.
+- `created_at` is required; `start_date` is optional and nullable. The preflight's strict calendar validation is therefore appropriate for supplied values, while missing `start_date` remains valid.
+- The existing student-master preflight currently validates IDs, lifecycle/enrollment, nullable group/course references, dates, paid months and fee amounts. It is a focused preflight, not yet a complete validator for every required profile field or every optional workflow field; do not treat `safeToApply` as a complete Student-row schema certification.
+
+The draft `drizzle/0008_app_accounts_and_sessions.sql` confirms:
+
+- `app_accounts.id` is a text primary key; `app_accounts.student_id` is nullable text with no student FK or uniqueness constraint.
+- `app_account_roles.user_id` and `app_sessions.user_id` reference `app_accounts.id`; account roles are stored separately and at least one role is required at transaction commit.
+- The app account ID is the correct candidate target for a future `students.user_id` FK. The provider-identity `users` table is not interchangeable with `app_accounts`.
+- The account migration is explicitly draft/additive and must not be taken as evidence that it has been applied to production.
+
+### Schema decision still required
+
+Before authoring a student migration, decide whether the final model will keep both `students.user_id` and `app_accounts.student_id`. Preferred safer direction remains one canonical ownership edge (`students.user_id` unique nullable FK to `app_accounts.id`) and removal of the account-side mirror after all readers/writers are cut over. If compatibility requires keeping both, add a database-enforced consistency strategy and migration tests; application-only dual writes are insufficient.
+
+No migration was created or applied as part of this source-contract verification.
+
+
+## Canonical Student SQL column proposal — review draft (2026-12-20)
+
+This proposal is based on the exact `Student` TypeScript interface and the verified `app_accounts` schema. It is a design artifact only; it does not create or apply SQL.
+
+### Proposed core table shape
+
+| SQL column | Legacy source | Proposed nullability / rule |
+|---|---|---|
+| `id` | `Student.id` | TEXT primary key; preserve exact legacy ID; trimmed, 1–256 characters |
+| `full_name` | `full_name` | TEXT NOT NULL; non-empty after trim |
+| `phone` | `phone` | TEXT NOT NULL; preserve supplied value, no identity matching |
+| `group_id` | `group_id` | TEXT NULL; FK deferred until canonical groups table exists |
+| `ustaz_id` | `ustaz_id` | TEXT NULL; FK deferred until canonical staff identity is defined |
+| `course_id` | `course_id` | TEXT NULL; FK deferred until canonical courses table exists |
+| `status` | `status` | TEXT NOT NULL CHECK: pending / approved / left / cancelled |
+| `referrer_id` | `referrer_id` | TEXT NULL; target entity must be confirmed before adding FK |
+| `registered_by` | `registered_by` | TEXT NULL; target entity must be confirmed before adding FK |
+| `source` | `source` | TEXT NOT NULL |
+| `start_date` | `start_date` | DATE NULL |
+| `paid_months` | `paid_months` | INTEGER NULL CHECK >= 0; transitional legacy field, not payment ledger |
+| `enrollment_type` | `enrollment_type` | TEXT NULL CHECK: trial / regular; NULL retained until missing-value policy is approved |
+| `fee_amount_etb` | `fee_amount_etb` | NUMERIC NULL CHECK >= 0; do not use floating-point SQL type |
+| `website_reply`, `website_replied_at`, `website_replied_by`, `website_trial_link` | website workflow fields | Keep nullable during compatibility phase; review whether trial link is sensitive/expiring data before persistence |
+| `remaining_lessons` | `remaining_lessons` | TEXT NULL as legacy-compatible representation; normalize only after route semantics are confirmed |
+| `preferred_start_time`, `preferred_end_time`, `preferred_time_note` | preferred schedule fields | Nullable; validate HH:mm semantics and preserve note |
+| `leave_reason_id`, `leave_note`, `left_at` | leave metadata | Nullable; leave reason FK deferred until leave-reason table is normalized |
+| `approved_at` | `approved_at` | TIMESTAMPTZ NULL |
+| `user_id` | `user_id` | TEXT NULL UNIQUE FK to `app_accounts(id)`, ON DELETE RESTRICT; canonical account ownership edge |
+| `created_at` | `created_at` | TIMESTAMPTZ NOT NULL; preserve source timestamp |
+
+The proposed SQL types and constraints are subject to checking actual legacy value formats against a verified staging snapshot. In particular, do not convert `remaining_lessons` or `fee_amount_etb` until all route calculations and historical values have been inspected.
+
+### Account ownership decision
+
+Adopt one canonical ownership edge in the target model:
+
+- `students.user_id` is the canonical nullable, unique FK to `app_accounts.id`.
+- `app_accounts.student_id` remains a compatibility mirror only during transition and is reconciled against `students.user_id` in preflight.
+- Do not dual-write both columns as independent authorities after cutover.
+- Remove `app_accounts.student_id` only after every reader/writer is migrated and the rollback window is closed; until then, any mismatch blocks the rehearsal.
+- Use `ON DELETE RESTRICT` for the student-to-account FK. Account deactivation/soft deletion and session revocation remain account lifecycle operations; they must not erase student history.
+
+A unique nullable `students.user_id` prevents one account from owning multiple student rows. It does not by itself prevent an account-side mirror from pointing at a different student; that is why the mirror is transitional and must be checked by the migration gate.
+
+### Deliberately deferred columns and relations
+
+- Group, course, Ustaz, leave-reason, referrer and registrar FKs are not authored until their canonical parent tables and exact ID domains are verified.
+- Student status history, group reassignment history and approval actor audit should be separate append-only history/audit records rather than silently overwritten columns.
+- Tuition charges, payments, proofs, allocations, receipts and finance ledger entries stay outside the student master.
+- Student cases, meeting assignments, Quran schedules, exam results, login links and leave requests remain separate dependent tables with individually reviewed nullability and retention.
+- No cascade delete from `students` is permitted for financial, academic, payroll, case or audit evidence.
+
+### Preconditions before writing a migration
+
+1. Inspect all reads/writes of each proposed workflow field, especially `remaining_lessons`, website trial links, preferred times and leave metadata.
+2. Confirm legacy date/time formats and numeric precision using a verified staging copy; no production data access.
+3. Confirm the canonical ID domains for groups, courses, Ustaz, referrer and registrar.
+4. Decide the missing `enrollment_type` conversion policy explicitly; NULL is retained in this proposal rather than silently defaulted.
+5. Add disposable-PostgreSQL tests for constraints, account uniqueness, RESTRICT behavior and idempotent backfill.
+6. Only then author an additive migration on this review branch. Production remains untouched and any deployment requires separate explicit approval.
+
+
+## Student workflow-field route audit (2026-12-20)
+
+The branch source was inspected in `StudentsPage.tsx`, `WebsiteCmsPage.tsx`, `MeetingsPage.tsx`, `src/shared/types.ts` and `server/store.ts`. These are UI/source findings, not a live-data profile.
+
+### Confirmed field semantics
+
+- `remaining_lessons` is free-text curriculum/progress context (examples in seed fixtures include juz/lesson ranges and book chapter ranges). It is displayed in student lists, details, the website CMS reply context and meeting-related views. Keep as nullable TEXT for compatibility; it is not a numeric lesson counter.
+- `preferred_start_time` and `preferred_end_time` are user-editable time-of-day values; the UI uses time inputs and meeting slot matching. Seed values are HH:mm. Proposed SQL type is TIME NULL only after a staging audit confirms all historical values match HH:mm; otherwise preserve raw TEXT during initial backfill and normalize separately.
+- `preferred_time_note` is free text (seed examples include day/time preferences); retain nullable TEXT.
+- `website_reply` and `website_trial_link` are edited by staff in the student workflow and website CMS, then displayed as a response/reply state. Keep nullable TEXT; treat the trial link as a URL/reference, not as a login token. Validate scheme/host policy at the application boundary before rendering or redirecting.
+- `website_replied_at` and `website_replied_by` are workflow audit metadata. Keep nullable; replied_by should become an FK only after the canonical staff/account ID domain is proven.
+- `leave_reason_id` and `leave_note` are set when staff change a student to status `left`; the UI selects a leave reason from the configured leave-reasons collection. Keep nullable in the student master for legacy compatibility, but the normalized leave model should preserve the selected reason and note in a separate lifecycle event. Add FK only after the leave-reasons parent table is normalized.
+- `left_at` and `approved_at` are lifecycle timestamps; preserve source values and timezone semantics. Do not synthesize them during backfill.
+- `paid_months` is used by subscription/expiry calculations and UI display. It is not proof of payments and must not replace the normalized tuition ledger.
+- `fee_amount_etb` is used as a student-level fee/subscription amount and appears in website replies and student displays. It is not itself a posted payment; preserve as NUMERIC with explicit precision after inspecting historical values.
+
+### Identity references
+
+- `referrer_id` and `registered_by` are required nullable properties in the actual interface; they refer to account/staff identity in current UI display and reports. SQL FKs must target the verified canonical account identity (likely `app_accounts.id`) only after confirming every legacy ID maps to an app account or a documented null/exception.
+- `ustaz_id` is optional nullable and used for approved-student assignment and slot matching. Its FK target must be the canonical staff/Ustaz identity table, not assumed to be an app account without verifying ID equality.
+- `group_id` and `course_id` are required nullable properties. Their non-null values must resolve to canonical groups/courses in the staging preflight.
+- The seed data confirms free-text examples and several lifecycle combinations only; it does not establish full production data distributions.
+
+### Migration implications
+
+1. Preserve `remaining_lessons` as TEXT.
+2. For the first additive migration, prefer raw TEXT for preferred time values unless staging proves every non-null value is valid HH:mm; convert to SQL TIME in a later validated migration if useful.
+3. Keep all website response and leave workflow fields nullable during the compatibility phase.
+4. Add append-only student lifecycle events for status transitions and leave decisions before retiring the legacy inline leave metadata.
+5. Validate account/staff reference completeness with ID sets; never infer a match from display name or phone.
+6. Extend synthetic tests for these exact UI semantics, but do not claim staging parity until a consistent staging snapshot has actually been checked.
+
+No route was changed, no migration was created or applied, and no production data was accessed during this audit.
+
+
+## Parent-domain relationship audit: groups, courses, Ustaz and leave reasons (2026-12-20)
+
+Verified against `src/shared/types.ts`, student/group routes in `server.ts`, meeting-slot selection and the existing student relation preflight.
+
+### Canonical parent-domain inventory
+
+| Parent domain | Current interface | Student/group relation | SQL target decision |
+|---|---|---|---|
+| Groups | `StudentGroup { id, name, supervisor_id, ustaz_id, created_at }` | `Student.group_id` nullable; group supervisor and Ustaz IDs are nullable | Dedicated `student_groups` table; preserve group ID. Group-to-account FKs only after account role/identity checks are designed. |
+| Courses | `Course { id, title, level, description, monthly_fee_etb?, is_active, created_at }` | `Student.course_id` nullable | Dedicated `courses` table; preserve course ID. Keep inactive courses for historical student associations; do not delete referenced courses. |
+| Ustaz/staff | represented by `Account` records with roles | `Student.ustaz_id` optional; `StudentGroup.ustaz_id` nullable; `UstazSlot.ustaz_id` required | Canonical FK should target `app_accounts(id)` only after confirming that every legacy Ustaz ID is an account ID with the `ustaz` role. Do not create a duplicate Ustaz identity table without evidence of a separate identity domain. |
+| Leave reasons | `LeaveReason { id, name_en, name_am, counts_penalty }` | `Student.leave_reason_id` optional; used when status changes to `left` | Dedicated `leave_reasons` table; preserve IDs and penalty flag. Keep reason rows referenced by lifecycle history; deactivate rather than delete. |
+
+### Important verified runtime behavior
+
+- Student creation resolves supplied non-null `group_id` and `course_id` against the existing JSON collections; an unknown value is currently converted to `null`. A SQL backfill must not imitate this silent loss: it must report missing parent references and block cutover.
+- Student updates similarly normalize unknown group/course IDs to `null`; migration preflight must preserve the original value in diagnostics and require explicit remediation rather than silently nulling it.
+- Group creation/update accepts nullable `supervisor_id` and `ustaz_id`; the inspected route does not establish a complete role-aware parent validation contract. Before SQL FKs are enforced, audit all group writes and reconcile every non-null ID against `app_accounts` plus the required role.
+- Meeting slot selection filters active accounts with the `ustaz` role, and student assignment stores the slot's `ustaz_id`. This supports treating Ustaz as a role-bearing app account, subject to ID reconciliation.
+- A student leaving stores `leave_reason_id`, `leave_note`, and `left_at` on the student record; if the reason has `counts_penalty`, the route may also create a payroll adjustment. The SQL lifecycle-event design must preserve the reason and note and keep the payroll adjustment linked to the same student. Do not recreate penalties from historical status rows during backfill.
+- `Course.monthly_fee_etb` is optional and numeric; it is a course pricing attribute, not a posted tuition payment or a substitute for the student's `fee_amount_etb`.
+
+### Required migration gates
+
+1. Build complete parent ID sets for groups, courses, leave reasons and app accounts from one consistent staging snapshot.
+2. For every student non-null `group_id` and `course_id`, require an exact parent ID match; never auto-null an orphan.
+3. For every non-null `ustaz_id` on a student, group, or slot, require an exact app-account match and the `ustaz` role; report inactive accounts separately and decide whether historical inactive assignments remain valid.
+4. For every non-null group `supervisor_id`, require an exact app-account match and the `supervisor` role; do not infer from names.
+5. For every non-null student `leave_reason_id`, require an exact leave-reason ID match. Preserve `counts_penalty` as historical configuration, but do not retroactively create payroll deductions.
+6. Preserve inactive courses, groups and leave reasons when historical records still reference them; use archival/deactivation rather than cascade deletion.
+7. Add role-aware preflight tests for missing parents, malformed IDs, inactive accounts, wrong-role accounts and nullable relations before authoring FK migrations.
+
+### Scope boundary
+
+This audit is based on source types and route logic, not on a live or staging data snapshot. It does not prove that every deployed record satisfies these relationships. No production records were read or changed; no SQL migration was created or applied.
+
+
+## Parent-domain preflight implementation
+
+Added `src/db/studentParentDomainPreflight.ts` with aggregate-only checks and tests in `src/db/studentParentDomainPreflight.test.ts`. The preflight accepts a caller-supplied, consistent snapshot and validates exact IDs for:
+
+- student-to-group, course, Ustaz-account and leave-reason references;
+- group-to-supervisor and group-to-Ustaz account references;
+- Ustaz-slot-to-Ustaz account references;
+- exam-to-course and exam-to-creator account references;
+- exam assigned group/course ID arrays.
+
+Account references are checked against the expected role (`supervisor` or `ustaz`) where applicable. Inactive but role-correct accounts are counted separately as historical references; they are not treated as missing parents and do not alone block FK creation. Missing IDs, malformed/duplicate parent IDs, and wrong-role account references fail closed. Results contain aggregate counts only, never row IDs or personal data.
+
+The test script `test:student-parent-domain-preflight` is wired into `.github/workflows/verify.yml`. This is a pure read-only validator: it does not load production data, write records, or create/apply migrations. The caller and snapshot acquisition path remain intentionally separate and must be reviewed before any staging rehearsal.
+
+
+## Dependent student-domain relationship audit (2026-12-20)
+
+The source interfaces and existing student-relation preflight confirm that student-owned records span more than the immediate group/course parents:
+
+| Dependent collection | Student reference | Other important references / policy |
+|---|---|---|
+| Leave requests | Required `student_id` | `requested_by` and optional `decided_by` are account references; retain request status and decision timestamps as workflow history. |
+| Exam results | Required `student_id` | Required `exam_id` and `recorded_by`; preserve result history and do not cascade-delete academic evidence. |
+| Meeting assignments | Nullable `student_id` | Required `student_user_id`, `ustaz_id`, and `slot_id`; validate student/Ustaz account roles and exact slot IDs. Embedded assignment history needs a separate normalization decision. |
+| Payroll adjustments | Nullable `student_id` | Required staff `user_id`; penalty adjustments must remain tied to their original student and must not be regenerated from historical leave status. |
+| Student cases | Nullable `student_id` and `group_id` | Case notes reference the case and author; preserve unlinked/legacy cases rather than matching by name. |
+| Quran study schedules | Nullable `student_id` | Keep standalone schedules when no student link exists; do not use name/phone matching. |
+| Tuition payments/proofs | Required `student_id` | Existing tuition relation preflight checks exact student IDs; normalized finance tables remain non-canonical until the student master is cut over. |
+
+The existing `inspectLegacyStudentRelationSnapshot` already checks exact student IDs for leave requests, tuition payments/proofs, exam results, student cases, meeting assignments, Quran schedules and payroll adjustments. It allows null student links only for the explicitly nullable case, meeting, Quran schedule and payroll relations. This is a student-link check only; it does not certify all other foreign references in those records.
+
+The parent-domain preflight has now been tightened in two areas:
+
+- Exam `assigned_group_ids` and `assigned_course_ids` are required arrays according to the `Exam` interface. Missing or non-array values now fail closed; explicit empty arrays remain valid.
+- Meeting assignments now validate `student_user_id` against an account with the `student` role, `ustaz_id` against an account with the `ustaz` role, and `slot_id` against the exact Ustaz-slot ID set. Ustaz-slot IDs are also checked for malformed/duplicate parent IDs.
+
+The parent preflight remains aggregate-only and has no production snapshot loader. The separate student-relation preflight still needs to be paired with a consistent complete snapshot; it does not validate leave-request actors, exam-result exam/recorder references, payroll staff references, meeting assignment history, or case-note authors. These actor/parent links remain explicit audit items before any FK migration is designed.
+
+No production data was queried or changed. No migration was created or applied, and no route cutover occurred.
+
+
+### Dependent actor and secondary-parent checks
+
+The parent preflight also validates exact account/exam/group references on dependent records, without assuming unverified role policies:
+
+- Leave requests: required `requested_by`; nullable `decided_by`.
+- Exam results: required `exam_id` and `recorded_by`.
+- Payroll adjustments: required staff `user_id` and `created_by`; nullable `waived_by`; the separate Student relation preflight checks nullable `student_id`.
+- Student cases: nullable `group_id`, required `created_by`; Case notes require both `case_id` and `author_id`.
+- These checks establish that referenced parent IDs exist; they intentionally do not invent role restrictions for requesters, reviewers, note authors, or payroll creators. Authorization policy must be preserved from the live routes and audited separately.
+- Student cases may retain a null student link as legacy/unmatched history. Case notes are retained through their case; no name/phone matching or cascade deletion is permitted.
+
+These checks remain offline preflight logic. The caller must supply a consistent complete snapshot of every listed collection. No production loader, SQL migration, or live route cutover has been added.
+
+
+### Meeting assignment history integrity checks
+
+The parent-domain preflight now validates embedded StudentMeetingAssignment.history entries when present. Each historical row must reference an exact Ustaz account and Ustaz slot; a non-null changed_by must reference an existing account. An absent/null history remains compatible with legacy assignments, while a present non-array value or malformed history entry fails closed. These are exact-ID checks only and do not infer identity from names.
+
+Payroll run headers and nested payroll run lines are not yet included in the preflight snapshot. Before SQL migration design, the next audit must verify the live database-state collection name and validate prepared_by, optional approved_by/paid_by, and each line's user_id; payroll adjustment links alone do not certify payroll-run history.
+
+No production data was queried or changed. No migration was created or applied.
+
+
+### Payroll run identity and history integrity
+
+The parent-domain preflight now includes the canonical JSON `payrollRuns` collection. It checks exact account references for each run's required `prepared_by`, nullable `approved_by` and `paid_by`, and every nested `lines[].user_id`. A missing/non-array `lines` field or malformed line fails closed; an empty line array and explicitly null optional actors are valid. This preserves the identity trail for payroll preparation, approval, payment, and each staff payee without reconstructing payroll history from adjustment rows.
+
+The payroll preflight is aggregate-only and does not expose account IDs or compensation values. Payroll amount/status/date validation remains a separate domain audit; this check establishes only parent identity integrity. No production data was queried or changed and no migration was created or applied.

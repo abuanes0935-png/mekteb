@@ -399,3 +399,38 @@ A unique nullable `students.user_id` prevents one account from owning multiple s
 4. Decide the missing `enrollment_type` conversion policy explicitly; NULL is retained in this proposal rather than silently defaulted.
 5. Add disposable-PostgreSQL tests for constraints, account uniqueness, RESTRICT behavior and idempotent backfill.
 6. Only then author an additive migration on this review branch. Production remains untouched and any deployment requires separate explicit approval.
+
+
+## Student workflow-field route audit (2026-12-20)
+
+The branch source was inspected in `StudentsPage.tsx`, `WebsiteCmsPage.tsx`, `MeetingsPage.tsx`, `src/shared/types.ts` and `server/store.ts`. These are UI/source findings, not a live-data profile.
+
+### Confirmed field semantics
+
+- `remaining_lessons` is free-text curriculum/progress context (examples in seed fixtures include juz/lesson ranges and book chapter ranges). It is displayed in student lists, details, the website CMS reply context and meeting-related views. Keep as nullable TEXT for compatibility; it is not a numeric lesson counter.
+- `preferred_start_time` and `preferred_end_time` are user-editable time-of-day values; the UI uses time inputs and meeting slot matching. Seed values are HH:mm. Proposed SQL type is TIME NULL only after a staging audit confirms all historical values match HH:mm; otherwise preserve raw TEXT during initial backfill and normalize separately.
+- `preferred_time_note` is free text (seed examples include day/time preferences); retain nullable TEXT.
+- `website_reply` and `website_trial_link` are edited by staff in the student workflow and website CMS, then displayed as a response/reply state. Keep nullable TEXT; treat the trial link as a URL/reference, not as a login token. Validate scheme/host policy at the application boundary before rendering or redirecting.
+- `website_replied_at` and `website_replied_by` are workflow audit metadata. Keep nullable; replied_by should become an FK only after the canonical staff/account ID domain is proven.
+- `leave_reason_id` and `leave_note` are set when staff change a student to status `left`; the UI selects a leave reason from the configured leave-reasons collection. Keep nullable in the student master for legacy compatibility, but the normalized leave model should preserve the selected reason and note in a separate lifecycle event. Add FK only after the leave-reasons parent table is normalized.
+- `left_at` and `approved_at` are lifecycle timestamps; preserve source values and timezone semantics. Do not synthesize them during backfill.
+- `paid_months` is used by subscription/expiry calculations and UI display. It is not proof of payments and must not replace the normalized tuition ledger.
+- `fee_amount_etb` is used as a student-level fee/subscription amount and appears in website replies and student displays. It is not itself a posted payment; preserve as NUMERIC with explicit precision after inspecting historical values.
+
+### Identity references
+
+- `referrer_id` and `registered_by` are required nullable properties in the actual interface; they refer to account/staff identity in current UI display and reports. SQL FKs must target the verified canonical account identity (likely `app_accounts.id`) only after confirming every legacy ID maps to an app account or a documented null/exception.
+- `ustaz_id` is optional nullable and used for approved-student assignment and slot matching. Its FK target must be the canonical staff/Ustaz identity table, not assumed to be an app account without verifying ID equality.
+- `group_id` and `course_id` are required nullable properties. Their non-null values must resolve to canonical groups/courses in the staging preflight.
+- The seed data confirms free-text examples and several lifecycle combinations only; it does not establish full production data distributions.
+
+### Migration implications
+
+1. Preserve `remaining_lessons` as TEXT.
+2. For the first additive migration, prefer raw TEXT for preferred time values unless staging proves every non-null value is valid HH:mm; convert to SQL TIME in a later validated migration if useful.
+3. Keep all website response and leave workflow fields nullable during the compatibility phase.
+4. Add append-only student lifecycle events for status transitions and leave decisions before retiring the legacy inline leave metadata.
+5. Validate account/staff reference completeness with ID sets; never infer a match from display name or phone.
+6. Extend synthetic tests for these exact UI semantics, but do not claim staging parity until a consistent staging snapshot has actually been checked.
+
+No route was changed, no migration was created or applied, and no production data was accessed during this audit.

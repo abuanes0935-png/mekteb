@@ -135,6 +135,8 @@ test('approves a pending proof atomically against its one monthly charge', async
   assert.ok(fake.calls.some((call) => call.sql.includes('INSERT INTO tuition_payment_allocations')));
   assert.ok(fake.calls.some((call) => call.sql.includes("SET status = 'paid'")));
   assert.ok(fake.calls.some((call) => call.sql.includes('INSERT INTO finance_transactions')));
+  const ledgerInsert = fake.calls.find((call) => call.sql.includes('INSERT INTO finance_transactions'));
+  assert.equal(ledgerInsert?.values[6], `TUITION:${result.paymentId}`);
   assert.equal(fake.calls.filter((call) => call.sql.includes('INSERT INTO tuition_payment_audit_events')).length, 2);
   assert.ok(fake.calls.some((call) => call.sql.includes('UPDATE tuition_payment_proofs')));
   assert.ok(fake.calls.some((call) => call.sql.includes('UPDATE finance_idempotency_keys')));

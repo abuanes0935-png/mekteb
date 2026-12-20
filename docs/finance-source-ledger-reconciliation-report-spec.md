@@ -183,3 +183,6 @@ This assessment is documentation-only. No route behavior was changed because the
 - A paid payroll run with an empty line collection is review required; it is not silently treated as a zero-value payroll run.
 - Added deterministic tests for duplicate source references, unsafe payroll arithmetic, and empty paid payroll lines.
 - These changes are confined to the pure reconciliation engine and tests. They do not read or change production data, trigger synchronization, or repair ledger entries.
+
+- ETB amount validation now rejects sub-cent values rather than rounding them into a valid ledger amount. Negative tuition amounts are review-required as well; they are not treated as matched or missing-ledger records.
+- Added tests for tuition source amounts with fractional cents and negative values. These remain pure, read-only reconciliation checks.

@@ -57,7 +57,7 @@ export function inspectPayrollRunIdentitySnapshot(
     } else {
       runIds.add(value.id);
     }
-    if (typeof value.month !== 'string' || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(value.month)) {
+    if (typeof value.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value.month)) {
       result.invalidMonths++;
     } else if (months.has(value.month)) {
       result.duplicateMonths++;

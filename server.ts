@@ -7536,7 +7536,9 @@ async function startServer() {
       role === 'ustaz'
         ? enrichedSlots.filter((s) => s.ustaz_id === user.id)
         : canViewAllSchedule
-        ? enrichedSlots
+        ? role === 'operator'
+          ? enrichedSlots.map((slot) => ({ ...slot, meeting_link: '' }))
+          : enrichedSlots
         : [];
 
     const ownSupervisorGroupIds =

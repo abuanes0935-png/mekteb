@@ -282,7 +282,7 @@ export function UsersPage() {
       await apiFetch(`/api/users/${deleteTarget.id}`, {
         method: 'PATCH',
         role: activeRole,
-        body: { is_active: false },
+        body: JSON.stringify({ is_active: false }),
       });
       toast.success(t('accountDeactivated'));
       if (detailUser?.id === deleteTarget.id) setDetailUser(null);

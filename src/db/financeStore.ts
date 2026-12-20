@@ -345,6 +345,17 @@ export async function readSqlFinanceReconciliationSnapshot(): Promise<SqlFinance
       const snapshotResult = await client.query<{ snapshot_at: string }>(
         'SELECT transaction_timestamp()::text AS snapshot_at'
       );
+      // The normalized tuition schema was introduced separately from the finance mirror.
+      // Detect it inside this read-only snapshot so older deployments remain readable.
+      const tuitionTableResult = await client.query<{ tuition_table: string | null }>(
+        "SELECT to_regclass('public.tuition_payments')::text AS tuition_table"
+      );
+      const tuitionAvailable = Boolean(tuitionTableResult.rows[0]?.tuition_table);
+      const tuitionResult = tuitionAvailable
+        ? await client.query<Record<string, unknown>>(
+            "SELECT id, amount::text AS amount, paid_at::text AS paid_at FROM public.tuition_payments WHERE status = 'posted' AND currency = 'ETB' ORDER BY paid_at, id"
+          )
+        : { rows: [] as Record<string, unknown>[] };
       const examResult = await client.query<Record<string, unknown>>(
         'SELECT external_id, user_id, full_name, phone, transaction_ref, amount, status, reviewer_note, reviewed_by, reviewed_at, created_at FROM finance_exam_payments ORDER BY created_at, external_id'
       );

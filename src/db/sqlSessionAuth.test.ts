@@ -148,3 +148,15 @@ test('rejects a token after its signed expiry', async () => {
   assert.equal(await resolveSqlSessionFromToken(client, token(), secret, expiresAt + 1), null);
   assert.equal(calls.length, 0);
 });
+
+test('accepts a replacement token issued exactly at the account revocation cutoff', async () => {
+  const atCutoff = fakeClient({ account: {
+    id: 'staff-1', email_normalized: 'staff@example.com', password_hash: password,
+    full_name: 'Staff Member', phone: '0900000000', is_active: true,
+    student_id: null, student_pin_hash: null, created_at: new Date(),
+    sessions_revoked_before: new Date(issuedAt), role: 'ustaz',
+  } });
+  const result = await resolveSqlSessionFromToken(atCutoff.client, token(), secret, issuedAt + 1);
+  assert.equal(result?.user.id, 'staff-1');
+  assert.equal(result?.issuedAtMs, issuedAt);
+});

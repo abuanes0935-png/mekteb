@@ -14,6 +14,7 @@ import type {
 import { db } from './index.ts';
 import { inspectPayrollRunIdentitySnapshot } from './payrollRunPreflight.ts';
 import { withSqlTransaction } from './transaction.ts';
+import { sameExamPaymentIdentity } from '../shared/examPaymentIdentity.ts';
 import {
   financeAdjustments,
   financeTransactions,
@@ -259,16 +260,29 @@ export async function upsertSqlExamPayment(payment: StudyExamPayment): Promise<v
         createdAt: payment.created_at,
         updatedAt: new Date(),
       })
-      .onConflictDoUpdate({
-        target: financeExamPayments.externalId,
-        set: {
-          status: payment.status,
-          reviewerNote: payment.reviewer_note ?? null,
-          reviewedBy: payment.reviewed_by ?? null,
-          reviewedAt: payment.reviewed_at ?? null,
-          updatedAt: new Date(),
-        },
-      });
+      .onConflictDoNothing({ target: financeExamPayments.externalId });
+
+    const [stored] = await db
+      .select()
+      .from(financeExamPayments)
+      .where(eq(financeExamPayments.externalId, payment.id))
+      .limit(1);
+
+    if (!stored || !sameExamPaymentIdentity(stored, payment)) {
+      throw new Error('Exam payment ID already exists with different immutable source data.');
+    }
+
+    // Mutable review state is synchronized only after immutable identity is verified.
+    await db
+      .update(financeExamPayments)
+      .set({
+        status: payment.status,
+        reviewerNote: payment.reviewer_note ?? null,
+        reviewedBy: payment.reviewed_by ?? null,
+        reviewedAt: payment.reviewed_at ?? null,
+        updatedAt: new Date(),
+      })
+      .where(eq(financeExamPayments.externalId, payment.id));
   } catch (error) {
     sanitizeDbError('upsertSqlExamPayment', error);
   }

@@ -70,7 +70,8 @@
     "test:tuition-finance-relation-preflight": "tsx --test src/db/tuitionFinanceRelationPreflight.test.ts",
     "test:student-master-preflight": "tsx --test src/db/studentMasterPreflight.test.ts",
     "test:student-parent-domain-preflight": "tsx --test src/db/studentParentDomainPreflight.test.ts",
-    "test:payroll-run-preflight": "tsx --test src/db/payrollRunPreflight.test.ts"
+    "test:payroll-run-preflight": "tsx --test src/db/payrollRunPreflight.test.ts",
+    "test:payroll-finance-mirror-integration": "tsx --test src/db/payrollFinanceMirror.integration.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

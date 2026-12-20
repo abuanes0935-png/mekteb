@@ -1652,12 +1652,22 @@ function countSlotOccupancy(db: ReturnType<typeof loadDb>, slotId: string, exclu
       .filter((account) => account.is_active && account.roles.includes('student'))
       .map((account) => account.id)
   );
-  return db.studentMeetingAssignments.filter(
-    (assignment) =>
-      assignment.slot_id === slotId &&
-      activeStudentIds.has(assignment.student_user_id) &&
-      (!excludeUserId || assignment.student_user_id !== excludeUserId)
-  ).length;
+  return db.studentMeetingAssignments.filter((assignment) => {
+    if (
+      assignment.slot_id !== slotId ||
+      !activeStudentIds.has(assignment.student_user_id) ||
+      (excludeUserId && assignment.student_user_id === excludeUserId)
+    ) {
+      return false;
+    }
+    const studentRecord =
+      (assignment.student_id
+        ? db.students.find((student) => student.id === assignment.student_id)
+        : undefined) ??
+      db.students.find((student) => student.user_id === assignment.student_user_id);
+    // Keep historical assignments, but do not let departed/cancelled learners occupy live capacity.
+    return studentRecord?.status !== 'left' && studentRecord?.status !== 'cancelled';
+  });
 }
 
 function pickBestFreeUstazSlot(

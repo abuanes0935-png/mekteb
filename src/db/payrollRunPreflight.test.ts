@@ -88,3 +88,26 @@ test('identity-only payroll mirror preflight rejects malformed and duplicate run
   assert.equal(result.duplicateRunIds, 1);
   assert.equal(result.invalidRunIds, 1);
 });
+
+
+test('blocks empty payroll line collections before cutover', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun, lines: [] }] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.emptyLineCollections, 1);
+});
+
+test('reports and blocks lines where deductions exceed gross pay pending policy decision', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun, status: 'prepared',
+    approved_by: null, approved_at: null, paid_by: null, paid_at: null,
+    lines: [{ ...line, base: 100, bonuses: 0, deductions: 120, net: 0, paid: false, paid_at: null }] }] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.excessDeductionLines, 1);
+  assert.equal(result.inconsistentNetAmounts, 0);
+});
+
+test('blocks unsafe intermediate gross arithmetic even when component cents are individually valid', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun,
+    lines: [{ ...line, base: 90071992547409.91, bonuses: 0.01, deductions: 0, net: 90071992547409.91 }] }] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.unsafeArithmeticTotals, 1);
+});

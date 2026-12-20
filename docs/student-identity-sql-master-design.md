@@ -512,3 +512,17 @@ The parent-domain preflight has now been tightened in two areas:
 The parent preflight remains aggregate-only and has no production snapshot loader. The separate student-relation preflight still needs to be paired with a consistent complete snapshot; it does not validate leave-request actors, exam-result exam/recorder references, payroll staff references, meeting assignment history, or case-note authors. These actor/parent links remain explicit audit items before any FK migration is designed.
 
 No production data was queried or changed. No migration was created or applied, and no route cutover occurred.
+
+
+### Dependent actor and secondary-parent checks
+
+The parent preflight also validates exact account/exam/group references on dependent records, without assuming unverified role policies:
+
+- Leave requests: required `requested_by`; nullable `decided_by`.
+- Exam results: required `exam_id` and `recorded_by`.
+- Payroll adjustments: required staff `user_id` and `created_by`; nullable `waived_by`; the separate Student relation preflight checks nullable `student_id`.
+- Student cases: nullable `group_id`, required `created_by`; Case notes require both `case_id` and `author_id`.
+- These checks establish that referenced parent IDs exist; they intentionally do not invent role restrictions for requesters, reviewers, note authors, or payroll creators. Authorization policy must be preserved from the live routes and audited separately.
+- Student cases may retain a null student link as legacy/unmatched history. Case notes are retained through their case; no name/phone matching or cascade deletion is permitted.
+
+These checks remain offline preflight logic. The caller must supply a consistent complete snapshot of every listed collection. No production loader, SQL migration, or live route cutover has been added.

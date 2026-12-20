@@ -76,7 +76,8 @@
     "test:payroll-run-preflight": "tsx --test src/db/payrollRunPreflight.test.ts",
     "test:payroll-finance-mirror-integration": "tsx --test src/db/payrollFinanceMirror.integration.test.ts",
     "test:payroll-payment-command": "tsx --test src/shared/payrollPaymentCommand.test.ts",
-    "test:exam-payment-identity": "tsx --test src/shared/examPaymentIdentity.test.ts"
+    "test:exam-payment-identity": "tsx --test src/shared/examPaymentIdentity.test.ts",
+    "audit:account-lifecycle": "tsx scripts/audit-account-lifecycle.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

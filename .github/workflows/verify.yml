@@ -198,6 +198,8 @@ jobs:
         run: npm run test:finance-role-access
       - name: Finance reconciliation tests
         run: npm run test:finance-reconciliation
+      - name: Finance ledger parity tests
+        run: npm run test:finance-ledger-parity
       - name: Tuition allocation validation tests
         run: npm run test:tuition-validation
       - name: Transaction-scoped finance ledger tests

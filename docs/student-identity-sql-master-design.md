@@ -471,3 +471,18 @@ Verified against `src/shared/types.ts`, student/group routes in `server.ts`, mee
 ### Scope boundary
 
 This audit is based on source types and route logic, not on a live or staging data snapshot. It does not prove that every deployed record satisfies these relationships. No production records were read or changed; no SQL migration was created or applied.
+
+
+## Parent-domain preflight implementation
+
+Added `src/db/studentParentDomainPreflight.ts` with aggregate-only checks and tests in `src/db/studentParentDomainPreflight.test.ts`. The preflight accepts a caller-supplied, consistent snapshot and validates exact IDs for:
+
+- student-to-group, course, Ustaz-account and leave-reason references;
+- group-to-supervisor and group-to-Ustaz account references;
+- Ustaz-slot-to-Ustaz account references;
+- exam-to-course and exam-to-creator account references;
+- exam assigned group/course ID arrays.
+
+Account references are checked against the expected role (`supervisor` or `ustaz`) where applicable. Inactive but role-correct accounts are counted separately as historical references; they are not treated as missing parents and do not alone block FK creation. Missing IDs, malformed/duplicate parent IDs, and wrong-role account references fail closed. Results contain aggregate counts only, never row IDs or personal data.
+
+The test script `test:student-parent-domain-preflight` is wired into `.github/workflows/verify.yml`. This is a pure read-only validator: it does not load production data, write records, or create/apply migrations. The caller and snapshot acquisition path remain intentionally separate and must be reviewed before any staging rehearsal.

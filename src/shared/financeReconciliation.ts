@@ -177,7 +177,8 @@ export function buildFinanceReconciliation(input: {
     if (duplicateSourceReference) flags.push('duplicate');
     if (invalidExpectedAmount) flags.push('review_required');
     if (linked.length === 0) {
-      if (!invalidExpectedAmount && !invalidSourceReference) flags.push('missing_ledger');
+      if (!sourceAvailability.ledger) flags.push('review_required');
+      else if (!invalidExpectedAmount && !invalidSourceReference) flags.push('missing_ledger');
     } else {
       if (linked.length > 1) flags.push('duplicate');
       const ledger = linked[0];

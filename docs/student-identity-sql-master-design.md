@@ -207,3 +207,56 @@ A student deletion in the legacy JSON route currently removes the student and so
 6. Run read-parity, row-count, orphan, duplicate and ownership checks in staging before any feature flag can be enabled.
 
 This inventory is a source-level design review only. No production database was queried or changed, and no SQL migration was applied.
+
+
+## Staging migration rehearsal plan (no production execution)
+
+### Phase 0 — Freeze and evidence
+- Pin the exact source commit and schema migration directory used by the rehearsal.
+- Take a verified, encrypted snapshot of the legacy JSON source and a PostgreSQL backup; record checksums, byte sizes, timestamps and restore-test result.
+- Export read-only counts for students, accounts, courses, groups, tuition records/payments/proofs, leave requests, cases, meeting assignments, Quran schedules, exam results and payroll adjustments.
+- Keep production writes and migrations out of this rehearsal. Use a staging copy with access controls and synthetic/redacted test data where possible.
+
+### Phase 1 — Read-only preflight
+- Run `inspectStudentAccountIdentity` against the complete student/account snapshot; require `safeToApply === true`.
+- Add equivalent counters for every relationship inventory row: missing parent, duplicate source ID, malformed ID, ambiguous ownership, invalid enum, and unsupported nullable relationship.
+- Report counts and opaque IDs only where an operator needs to resolve a record; do not print names, phone numbers, payment references, image data or login tokens.
+- Fail closed on any unresolved orphan or ambiguous mapping. No automatic matching by name, phone, email or display text.
+
+### Phase 2 — Expand schema, no cutover
+- Apply additive SQL migrations only to an isolated staging database.
+- Create application accounts and staff/course/group/slot reference data before canonical students.
+- Create canonical students using the exact legacy student ID as the stable external key. Enforce uniqueness and lifecycle/enrollment checks.
+- Add dependent tables and foreign keys only after parent rows are loaded and validated.
+- Prefer `RESTRICT` for durable financial/academic evidence; use nullable references only for explicitly documented legacy/historical records. Never use blanket student cascade deletion.
+- Keep new tables behind disabled feature flags; legacy JSON remains the only active writer.
+
+### Phase 3 — Deterministic backfill
+- Use a versioned, repeatable migration manifest with source snapshot checksum, source counts, target counts and migration version.
+- Upsert by stable legacy ID; each batch must be idempotent and transaction-scoped.
+- Store an explicit legacy-to-SQL ID map only where an unavoidable surrogate key is introduced.
+- Preserve original timestamps, statuses and historical display snapshots; record any normalization in a separate audit table.
+- Quarantine invalid rows with reason codes instead of silently dropping, coercing or guessing.
+
+### Phase 4 — Reconciliation gates
+A rehearsal passes only if all of the following are true:
+1. Source and target counts match for every migrated entity, accounting for explicitly quarantined rows.
+2. Zero unexplained duplicate IDs, orphan FKs, conflicting student/account links or invalid enum values.
+3. Every student tuition payment/proof/charge resolves to exactly one canonical student and all allocation totals reconcile.
+4. All account-to-student links are one-to-one and match in both directions.
+5. Group/course/ustaz/slot references resolve or have an approved documented exception.
+6. Academic, leave, case and schedule records preserve their original student association and lifecycle.
+7. A second backfill run produces no additional rows or changed business values.
+8. Read-parity comparisons pass for representative student, group, schedule, case, academic and finance queries.
+9. Backup restore is demonstrated into a clean staging database and the restored dataset passes the same reconciliation suite.
+
+### Phase 5 — API shadow-read and rollback rehearsal
+- Add read-only SQL shadow queries behind a disabled flag; compare results with JSON without changing user-visible responses.
+- Log only aggregate mismatch counts and correlation IDs; avoid personal data in logs.
+- Exercise failure injection: interrupted batch, duplicate retry, missing parent, SQL outage, stale snapshot, and rollback to the JSON reader.
+- Do not enable dual writes until transaction/outbox semantics are proven; asynchronous JSON-to-SQL mirrors are not an acceptable cutover mechanism.
+- Cut over all student and tuition read/write routes as a coordinated release only after staging gates, security review, Finance/academic sign-off and explicit production approval.
+
+### Stop conditions
+Stop the rehearsal and do not proceed when a backup cannot be restored, any identity link is ambiguous, an orphan remains unexplained, row counts drift, a second run is not idempotent, or financial totals differ. Production migration, deployment, feature-flag enablement and PR merge remain separately approval-gated.
+

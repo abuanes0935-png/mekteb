@@ -61,7 +61,8 @@
     "test:support-call-student-link": "tsx --test src/shared/supportCallStudentLink.test.ts",
     "test:payroll-eligibility": "tsx --test src/shared/payrollEligibility.test.ts",
     "test:support-watch-ticket": "tsx --test src/shared/supportWatchTicket.test.ts",
-    "test:public-registration-input": "tsx --test src/shared/publicRegistrationInput.test.ts"
+    "test:public-registration-input": "tsx --test src/shared/publicRegistrationInput.test.ts",
+    "test:student-account-identity-preflight": "tsx --test src/db/studentAccountIdentityPreflight.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

@@ -60,3 +60,11 @@ Static source review of direct tuition payment entry, student payment-proof subm
 - No live payment was created or modified.
 - No production migration, database write, gateway integration, QR/verification endpoint, or deployment was performed.
 - ETB remains the current base currency. International card payment integration remains deferred.
+
+## Follow-up implementation check — 2026-12-20
+
+- The normalized SQL proof-review service had been writing the provider reference (or receipt number) into `finance_transactions.reference`. The existing source-to-ledger reconciliation contract expects the canonical internal key `TUITION:<payment-id>`.
+- Updated the normalized SQL proof-review service to write `TUITION:<payment-id>` as the ledger reference. The external provider reference remains stored in `tuition_payments.provider_reference`, where it belongs for duplicate-reference checks and audit.
+- Added unit and PostgreSQL integration assertions for the canonical source-to-ledger reference.
+- Important: the normalized SQL proof-review service is not currently called by the existing Express proof-review route. The live route still uses the JSON snapshot path. This code change prepares the SQL service contract but does not switch the application route or make SQL authoritative.
+- The PostgreSQL reconciliation snapshot still marks tuition unavailable because the normalized tuition migration/read path is not yet wired into that snapshot reader. Do not interpret the SQL reconciliation view as a complete tuition reconciliation until that is implemented and the schema is verified.

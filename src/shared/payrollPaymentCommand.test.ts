@@ -78,3 +78,13 @@ test('allows a zero-total approved run without inventing a ledger amount', () =>
       net: 0, paid: false }] }, actorId: 'finance-1', idempotencyKey: key });
   assert.equal(command.totalCents, 0);
 });
+
+test('rejects an empty payroll run and unsafe intermediate line totals', () => {
+  assert.throws(() => buildPayrollPayCommand({ run: { ...validRun, lines: [] },
+    actorId: 'finance-1', idempotencyKey: key }), /At least one payroll line/);
+  assert.throws(() => buildPayrollPayCommand({ run: { ...validRun, lines: [{
+    user_id: 'staff-overflow', base: Number.MAX_SAFE_INTEGER / 100,
+    bonuses: Number.MAX_SAFE_INTEGER / 100, deductions: Number.MAX_SAFE_INTEGER / 100,
+    net: Number.MAX_SAFE_INTEGER / 100, paid: false,
+  }] }, actorId: 'finance-1', idempotencyKey: key }), /reconcile|safe/);
+});

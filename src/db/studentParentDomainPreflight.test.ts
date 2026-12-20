@@ -86,3 +86,24 @@ test('reports aggregate diagnostics only', () => {
   assert.equal(serialized.includes('s-1'), false);
   assert.equal(serialized.includes('ust-1'), false);
 });
+
+test('blocks missing or non-array required exam assignment fields', () => {
+  const result = inspectStudentParentDomains({
+    ...base,
+    exams: [
+      { id: 'exam-missing-groups', course_id: 'c-1', created_by: 'admin-1', assigned_course_ids: ['c-1'] },
+      { id: 'exam-invalid-courses', course_id: 'c-1', created_by: 'admin-1', assigned_group_ids: ['g-1'], assigned_course_ids: null },
+    ],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.checks.find((c) => c.name === 'exam.assigned_group_ids[]')?.malformed, 1);
+  assert.equal(result.checks.find((c) => c.name === 'exam.assigned_course_ids[]')?.malformed, 1);
+});
+
+test('accepts explicitly empty exam assignment arrays', () => {
+  const result = inspectStudentParentDomains({
+    ...base,
+    exams: [{ id: 'exam-1', course_id: 'c-1', created_by: 'admin-1', assigned_group_ids: [], assigned_course_ids: [] }],
+  });
+  assert.equal(result.safeToApply, true);
+});

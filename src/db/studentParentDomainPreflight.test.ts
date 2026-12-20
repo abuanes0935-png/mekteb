@@ -33,7 +33,7 @@ const base = {
 test('accepts verified parent IDs and role-correct account references', () => {
   const result = inspectStudentParentDomains(base);
   assert.equal(result.safeToApply, true);
-  assert.equal(result.checks.length, 24);
+  assert.equal(result.checks.length, 25);
 });
 
 test('allows nullable student/group relations', () => {

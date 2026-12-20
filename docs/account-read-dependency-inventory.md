@@ -34,6 +34,12 @@ A partial cutover of login/session resolution while other routes continue readin
 - Historical payroll and attendance rows must continue to reference stable account IDs even after soft deletion.
 - Owner/Firebase bootstrap must not create a second identity when normalized email already exists.
 
+## Additional destructive behavior found during the 2026-12-20 review
+
+The current `DELETE /api/users/:id` handler is a hard delete in the JSON-backed application. Before removing the account it deletes that person's Ustaz slots and student meeting assignments, then clears student/group links. This also removes assignment records that carry the reassignment history described in the meeting workflow. The route should not be treated as a safe archival/deactivation path.
+
+Before account cutover, define an explicit retention policy and replace this behavior with a controlled deactivation/archive flow that preserves stable account IDs and historical assignment, attendance, and payroll references. Do not simply change the route without updating the UI contract and tests; the current endpoint is named and exposed as delete.
+
 ## Required migration approach
 
 1. Introduce one canonical asynchronous SQL account repository/read model with methods for lookup by ID, normalized email, role, active staff, and student linkage.

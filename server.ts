@@ -11043,10 +11043,16 @@ async function startServer() {
       rating?: number;
       message?: string;
     };
-    const cleanName = (author_name ?? '').trim().slice(0, 80);
-    const cleanMsg = (message ?? '').trim().slice(0, 800);
-    const cleanRole = (author_role_label ?? '').trim().slice(0, 80) || 'Community Visitor';
+    const cleanName = readBoundedPublicText(author_name, 80);
+    const cleanMsg = readBoundedPublicText(message, 800);
+    const cleanRoleInput = readBoundedPublicText(author_role_label, 80);
     const numRating = Math.min(5, Math.max(1, Math.trunc(Number(rating) || 5)));
+
+    if (cleanName === null || cleanMsg === null || cleanRoleInput === null) {
+      res.status(400).json({ error: 'Invalid comment field format.' });
+      return;
+    }
+    const cleanRole = cleanRoleInput || 'Community Visitor';
 
     if (cleanName.length < 2 || cleanMsg.length < 4) {
       res.status(400).json({ error: 'Name and comment message are required.' });
@@ -11490,8 +11496,13 @@ async function startServer() {
       reference_code?: string;
       phone?: string;
     };
-    const cleanRef = (reference_code ?? '').trim().toUpperCase();
-    const cleanPhone = (phone ?? '').trim();
+    const referenceInput = readBoundedPublicText(reference_code, 80);
+    const cleanPhone = readBoundedPublicText(phone, 40);
+    if (referenceInput === null || cleanPhone === null) {
+      res.status(400).json({ error: 'Invalid status lookup field format.' });
+      return;
+    }
+    const cleanRef = referenceInput.toUpperCase();
     if (cleanRef.length < 3 || cleanPhone.replace(/\D+/g, '').length < 6) {
       res.status(400).json({ error: 'Reference code and valid phone number are required.' });
       return;
@@ -11671,10 +11682,15 @@ async function startServer() {
       topic?: string;
       message?: string;
     };
-    const callerName = String(body.caller_name ?? '').trim().slice(0, 120);
-    const callerPhone = String(body.caller_phone ?? '').trim().slice(0, 40);
-    const refRaw = String(body.reference_code ?? '').trim().toUpperCase().slice(0, 40);
-    const messageText = String(body.message ?? body.topic ?? '').trim().slice(0, 800);
+    const callerName = readBoundedPublicText(body.caller_name, 120);
+    const callerPhone = readBoundedPublicText(body.caller_phone, 40);
+    const referenceInput = readBoundedPublicText(body.reference_code, 40);
+    const messageText = readBoundedPublicText(body.message ?? body.topic, 800);
+    if (callerName === null || callerPhone === null || referenceInput === null || messageText === null) {
+      res.status(400).json({ error: 'Invalid callback field format.' });
+      return;
+    }
+    const refRaw = referenceInput.toUpperCase();
     if (callerName.length < 2 || callerPhone.replace(/\D+/g, '').length < 6) {
       res.status(400).json({ error: 'Name and valid phone number are required.' });
       return;

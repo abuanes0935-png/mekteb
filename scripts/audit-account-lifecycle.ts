@@ -10,10 +10,22 @@ type Finding = {
 
 const targets = ['server.ts', 'server/store.ts'];
 const rules: Array<{ category: string; pattern: RegExp }> = [
-  { category: 'account-collection-write', pattern: /\b(?:db\.)?accounts\s*(?:\.\s*(?:push|pop|splice|shift|unshift)|=)/ },
-  { category: 'account-field-write', pattern: /\b(?:account|existing|target|user)\.(?:is_active|roles|password|student_id|student_pin_hash|sessions_revoked_before)\s*=/ },
-  { category: 'session-write', pattern: /\b(?:db\.)?sessions\s*(?:\[[^\]]+\]\s*=|=)|\bdelete\s+(?:db\.)?sessions\[/ },
-  { category: 'portal-link-write', pattern: /\bstudentLoginLinks\s*(?:\.\s*(?:push|splice|filter)|=)|\b(?:link|portalLink)\.(?:revoked|used_at|expires_at)\s*=/ },
+  {
+    category: 'account-collection-write',
+    pattern: /\b(?:db\.)?accounts\s*(?:\.\s*(?:push|pop|splice|shift|unshift)\s*\(|=)/,
+  },
+  {
+    category: 'account-field-write',
+    pattern: /\b[A-Za-z_$][\w$]*\.(?:is_active|roles|password|student_id|student_pin_hash|sessions_revoked_before|email)\s*(?:=|\.\s*(?:push|pop|splice|shift|unshift)\s*\()/,
+  },
+  {
+    category: 'session-write',
+    pattern: /\b(?:db\.)?sessions\s*(?:\[[^\]]+\]\s*=|=)|\bdelete\s+(?:db\.)?sessions\[/,
+  },
+  {
+    category: 'portal-link-write',
+    pattern: /\bstudentLoginLinks\s*(?:\.\s*(?:push|pop|splice|shift|unshift)\s*\(|=)|\b(?:link|portalLink)\.(?:revoked|used_at|last_used_at|expires_at|use_count)\s*=/,
+  },
 ];
 
 const findings: Finding[] = [];
@@ -43,7 +55,7 @@ const summary = Object.fromEntries(
   rules.map((rule) => [rule.category, findings.filter((item) => item.category === rule.category).length]),
 );
 console.log(JSON.stringify({
-  purpose: 'Diagnostic inventory of likely JSON account/session lifecycle writes; manual review is still required.',
+  purpose: 'Heuristic inventory of likely JSON account/session lifecycle writes; manual review remains required.',
   filesScanned: targets,
   totalFindings: findings.length,
   summary,

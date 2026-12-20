@@ -20,6 +20,14 @@ The Express `POST /api/payroll/runs/:id/pay` handler in `server.ts` remains JSON
 - `upsertSqlPayrollRunAndLedgerInTransaction` can mirror a payroll run and its aggregate ledger together when called inside a SQL transaction. It is a mirror helper, not a complete pay command: it does not lock/validate the approved SQL run, authorize the actor, claim idempotency, or write notifications/outbox events.
 - The disposable PostgreSQL integration test covers atomic mirroring and immutable ledger conflict behavior, not the complete pay endpoint or concurrent pay requests.
 
+## Additional SQL mirror race found
+
+The current JSON-to-SQL mirror is also invoked from read endpoints such as payroll listing, finance transactions, and finance overview. Those calls take a JSON snapshot and later write it into SQL.
+
+The payroll SQL upsert updates the row on month conflict whenever the external run ID matches; it does not enforce a monotonic status transition or compare an expected prior status/version. Therefore, a stale JSON snapshot captured while a run is still `approved` can race with a payment request that has already mirrored `paid` and later overwrite the SQL row back to `approved`. The mirror may also update lines and paid metadata from that stale snapshot.
+
+This is a second reason not to treat the current SQL mirror as an authoritative payroll command. Until the transition is redesigned, the read-endpoint snapshot sync must not be assumed safe under concurrent payroll writes. A safe future design should use SQL row locking plus optimistic version/expected-state checks, and should stop allowing a stale JSON projection to overwrite a newer SQL-authoritative state.
+
 ## Critical gap
 
 These pieces must not be wired together as a superficial patch. The existing live route commits JSON first and SQL later. Adding a SQL idempotency claim after the JSON write would leave a failure window in which payroll is paid in JSON but not in SQL, or vice versa. Likewise, calling the current mirror helper from the route would not make the JSON state transition atomic with SQL.

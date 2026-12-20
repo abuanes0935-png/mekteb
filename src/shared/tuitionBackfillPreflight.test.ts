@@ -62,3 +62,13 @@ test('uses integer cents for exact totals and blocks duplicate external referenc
   assert.equal(report.eligible_total_etb, '0.00');
   assert.equal(report.issues.filter((issue) => issue.code === 'duplicate_provider_reference').length, 2);
 });
+
+test('validates covered-month format independently from payment timestamps', () => {
+  const valid = buildTuitionBackfillPreflight([payment({ covered_month: '2027-01' })]);
+  assert.equal(valid.eligible_count, 1);
+  for (const month of ['2027-00', '2027-13', '27-01', '2027-1', '2027-02-extra']) {
+    const report = buildTuitionBackfillPreflight([payment({ covered_month: month })]);
+    assert.equal(report.eligible_count, 0, month);
+    assert.ok(report.issues.some((issue) => issue.code === 'invalid_covered_month'), month);
+  }
+});

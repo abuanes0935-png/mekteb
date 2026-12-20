@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reconcileAccountSnapshots, type SqlAccountReconciliationRow } from './accountSnapshotReconciliation.ts';
+import { reconcileAccountSnapshots, type SqlAccountReconciliationRow, type SourceAccount } from './accountSnapshotReconciliation.ts';
 
 const key = 'test-only-audit-fingerprint-key-32';
-function source(overrides: Record<string, unknown> = {}) {
+function source(overrides: Partial<SourceAccount> = {}): SourceAccount {
   return { id: 'u-1', email: ' STAFF@example.test ', is_active: true, roles: ['ustaz'], student_id: 's-1', ...overrides };
 }
 function sql(overrides: Partial<SqlAccountReconciliationRow> = {}): SqlAccountReconciliationRow {

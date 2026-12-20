@@ -7600,8 +7600,9 @@ async function startServer() {
       return {
         ...a,
         // Operators can schedule students and view assignment metadata, but must
-        // not receive private meeting URLs through the assignments API payload.
+        // not receive private meeting URLs or internal reassignment audit history.
         meeting_link: role === 'operator' ? '' : a.meeting_link,
+        history: role === 'operator' || role === 'student' ? undefined : a.history,
         student_name: stuAcc?.full_name || stuAcc?.email || stRec?.full_name || 'Student',
         ustaz_name: ustazAcc?.full_name || 'Ustaz',
         group_name: grp?.name ?? null,

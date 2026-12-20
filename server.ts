@@ -4,6 +4,7 @@ import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
 import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
+import { isStudentStatus } from './src/shared/studentStatus.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
@@ -4045,6 +4046,11 @@ async function startServer() {
       preferred_end_time,
       preferred_time_note,
     } = req.body as Partial<Student>;
+
+    if (status !== undefined && !isStudentStatus(status)) {
+      res.status(400).json({ error: 'Invalid student status' });
+      return;
+    }
 
     const ownSupervisorGroup =
       role === 'supervisor' &&

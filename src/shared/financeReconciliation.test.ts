@@ -249,7 +249,7 @@ test('approved exam payment requires a positive exact-cent amount and recorded r
   const report = buildFinanceReconciliation({
     ...empty,
     examPayments: [
-      exam('zero-fee', 'approved'),
+      { ...exam('zero-fee', 'approved'), amount: 0 },
       { ...exam('missing-reviewer', 'approved'), reviewed_by: null },
       { ...exam('missing-review-time', 'approved'), reviewed_at: null },
       { ...exam('sub-cent', 'approved'), amount: 50.001 },

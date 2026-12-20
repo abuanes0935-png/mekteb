@@ -146,6 +146,8 @@ jobs:
         run: npm run test:account-deactivation
       - name: Support call student identity-link tests
         run: npm run test:support-call-student-link
+      - name: Support watch ticket lifecycle tests
+        run: npm run test:support-watch-ticket
       - name: SQL app account eligibility tests
         run: npm run test:app-account-db
       - name: SQL app session tests

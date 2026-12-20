@@ -213,3 +213,40 @@ test('HTTP account patch returns 404 for a missing account without saving', asyn
     assert.deepEqual(await response.json(), { error: 'Account not found' });
   });
 });
+
+
+test('HTTP account patch prevents a manager from deactivating their own account', async () => {
+  const { db, router } = makeFixture();
+  const self = account('owner-1');
+  db.accounts.push(self);
+  await withRouter(router, 'owner', async (baseUrl) => {
+    const response = await fetch(baseUrl + '/owner-1', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ is_active: false }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'CANNOT_DEACTIVATE_PROTECTED_ACCOUNT' });
+  });
+  assert.equal(self.is_active, true);
+  assert.equal(Object.keys(db.sessions).length, 1);
+});
+
+test('HTTP account patch prevents deactivation of the exclusive admin account', async () => {
+  const { db, router } = makeFixture();
+  const exclusiveAdmin = account('exclusive-admin');
+  exclusiveAdmin.email = 'exclusive@example.test';
+  exclusiveAdmin.roles = ['admin'];
+  db.accounts.push(exclusiveAdmin);
+  await withRouter(router, 'owner', async (baseUrl) => {
+    const response = await fetch(baseUrl + '/exclusive-admin', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ is_active: false }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'CANNOT_DEACTIVATE_PROTECTED_ACCOUNT' });
+  });
+  assert.equal(exclusiveAdmin.is_active, true);
+  assert.equal(Object.keys(db.sessions).length, 1);
+});

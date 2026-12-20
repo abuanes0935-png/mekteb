@@ -76,3 +76,31 @@ test('legacy collection adapter checks required and explicitly nullable student 
   assert.equal(result.totals.nullableRows, 3);
   assert.equal(result.checks.find((item) => item.name === 'examResults')?.missingParents, 1);
 });
+
+
+test('legacy student master IDs fail closed when missing, malformed or duplicated', () => {
+  const result = inspectLegacyStudentRelationSnapshot({
+    students: [
+      { id: 's-1' },
+      { id: 's-1' },
+      { id: '  s-2' },
+      {},
+      null,
+    ],
+    leaveRequests: [],
+    tuitionPayments: [],
+    tuitionProofs: [],
+    examResults: [],
+    studentCases: [],
+    meetingAssignments: [],
+    quranStudySchedules: [],
+    payrollAdjustments: [],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.deepEqual(result.studentIdentity, {
+    rowCount: 5,
+    validIds: 1,
+    duplicateIds: 1,
+    invalidIds: 3,
+  });
+});

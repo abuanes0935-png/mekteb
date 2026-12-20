@@ -179,7 +179,9 @@ export async function reviewTuitionPaymentProof(
   if (approvedReceiptYear !== paidAtReceiptYear) throw new Error('TUITION_RECEIPT_YEAR_MISMATCH');
   const amountCents = parseEtbCents(proof.amount);
   if (amountCents <= 0n) throw new Error('TUITION_PAYMENT_AMOUNT_MUST_BE_POSITIVE');
-  if (amountCents > BigInt(Number.MAX_SAFE_INTEGER)) {
+  if (amountCents > BigInt(Number.MAX_SAFE_INTEGER) || Number(formatEtbCents(amountCents)).toFixed(2) !== formatEtbCents(amountCents)) {
+    // FinanceTransaction currently carries ETB as a JavaScript number. Reject
+    // values that cannot survive that conversion without changing a cent.
     throw new Error('TUITION_AMOUNT_EXCEEDS_SAFE_LEDGER_PRECISION');
   }
 

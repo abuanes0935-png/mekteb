@@ -94,3 +94,10 @@ No production or live data was read or changed. No route, schema, migration, dat
 - For duplicate source identities, expected values are withheld on the additional ledger rows because a unique source cannot safely be selected.
 - Added tests for duplicate linked ledger rows and duplicate orphan ledger rows.
 - This is a read-only reporting change; no financial records are changed or deduplicated automatically.
+
+
+## Exam payment SQL identity hardening
+
+The SQL mirror now treats `external_id` as an immutable source identity. A repeated ID first performs an insert-if-absent, reads the stored row, and compares user ID, full name, phone, transaction reference, exact-cent amount, and original creation timestamp. A mismatch is rejected rather than silently retaining or overwriting conflicting source data. Only after identity verification are mutable review fields (status, reviewer note, reviewer ID, and review timestamp) synchronized.
+
+This preserves legitimate approval/rejection updates and identical retries while preventing a reused payment ID from being rebound to a different student, receipt reference, amount, or submission time. The check is application-level and does not introduce a database migration. Unit tests cover identical retries, each immutable-field mismatch, and invalid monetary precision. The change has not been run against production data.

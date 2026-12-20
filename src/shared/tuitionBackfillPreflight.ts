@@ -78,7 +78,7 @@ export function buildTuitionBackfillPreflight(
   const studentPeriods = counts(rows.map(({ payment }) => {
     const student = payment?.student_id;
     const period = payment?.covered_month;
-    return typeof student === 'string' && typeof period === 'string' ? student + '\\u0000' + period : '';
+    return typeof student === 'string' && typeof period === 'string' ? student + '\u0000' + period : '';
   }).filter(Boolean));
   const providerRefs = counts(rows.map(({ payment }) => payment?.reference?.trim().toLowerCase()).filter((v): v is string => !!v));
 
@@ -86,7 +86,7 @@ export function buildTuitionBackfillPreflight(
     if (typeof payment?.id !== 'string' || !payment.id.trim() || payment.id.trim() !== payment.id) add(index, 'invalid_id', 'Payment ID must be a non-empty, trimmed string.');
     else if ((ids.get(payment.id) ?? 0) > 1) add(index, 'duplicate_id', 'The source contains this payment ID more than once.');
     if (typeof payment?.student_id !== 'string' || !payment.student_id.trim()) add(index, 'missing_student_id', 'Student ID is required; names are not used as identity.');
-    if (!/^\\d{4}-(0[1-9]|1[0-2])$/.test(payment?.covered_month ?? '')) add(index, 'invalid_paid_at', 'Covered month must use YYYY-MM.');
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(payment?.covered_month ?? '')) add(index, 'invalid_paid_at', 'Covered month must use YYYY-MM.');
     const cents = amountToCents(payment?.amount_etb);
     if (cents === null) add(index, 'invalid_amount', 'Amount must be a positive finite ETB value with at most two decimal places.');
     else if (cents > 999999999999999999n) add(index, 'unsafe_amount_precision', 'Amount exceeds the normalized NUMERIC(18,2) range.');
@@ -97,7 +97,7 @@ export function buildTuitionBackfillPreflight(
     if (typeof payment?.received_by !== 'string' || !payment.received_by.trim()) add(index, 'missing_received_by', 'Receiving staff ID is required.');
     if (typeof payment?.created_at !== 'string' || !validDate(payment.created_at)) add(index, 'invalid_paid_at', 'Created timestamp is invalid.');
     if (typeof payment?.student_id === 'string' && typeof payment?.covered_month === 'string' &&
-        (studentPeriods.get(payment.student_id + '\\u0000' + payment.covered_month) ?? 0) > 1) {
+        (studentPeriods.get(payment.student_id + '\u0000' + payment.covered_month) ?? 0) > 1) {
       add(index, 'duplicate_student_period', 'More than one legacy payment exists for this student and covered month; current SQL charge policy requires review.');
     }
     const ref = payment?.reference?.trim().toLowerCase();

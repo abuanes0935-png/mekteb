@@ -138,6 +138,8 @@ jobs:
         run: npm run test:account-backfill
       - name: SQL account backfill CLI safety tests
         run: npm run test:account-backfill-cli
+      - name: Account PATCH payload validation tests
+        run: npm run test:account-patch-validation
       - name: SQL app account eligibility tests
         run: npm run test:app-account-db
       - name: SQL app session tests

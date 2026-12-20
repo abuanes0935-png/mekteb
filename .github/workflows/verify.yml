@@ -142,6 +142,8 @@ jobs:
         run: npm run test:student-relations-preflight
       - name: Student master migration preflight tests
         run: npm run test:student-master-preflight
+      - name: Student parent-domain migration preflight tests
+        run: npm run test:student-parent-domain-preflight
       - name: Tuition finance relation preflight tests
         run: npm run test:tuition-finance-relation-preflight
       - name: Student lifecycle status validation tests

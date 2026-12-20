@@ -1,0 +1,92 @@
+# Payroll master-data and normalized line-model audit
+
+Date: 2026-12-20
+Status: read-only audit and design proposal; no runtime, schema, or database changes.
+
+## Verified current model
+
+The current application types define a payroll line as:
+
+- `user_id`: staff account identifier;
+- `base`, `bonuses`, `deductions`, `net`: JavaScript numbers;
+- `paid`: boolean;
+- `paid_at`: optional timestamp.
+
+A payroll run contains an ID, unique business month (`YYYY-MM`), status (`prepared | approved | paid`), prepared/approved/paid actor and timestamp fields, and an array of these lines.
+
+The current SQL mirror `finance_payroll_runs` stores run identity, month, status, actor/timestamp fields, and the complete line array as text in `lines_json`. Its month and external ID are unique. The inspected Drizzle schema contains no normalized payroll-line table and no direct payroll-line foreign key to a canonical staff account.
+
+The current prepare route derives lines from active staff accounts with payroll-eligible roles, effective salary records, and non-waived monthly adjustments. It stores the account ID in `user_id`, computes bonuses and deductions by summing adjustment amounts, and sets:
+
+```ts
+net: Math.max(0, base + bonuses - deductions)
+```
+
+The current approval route changes the run status and records approver metadata in the JSON snapshot, then starts a best-effort SQL mirror upsert. The pay route also changes JSON first and starts the SQL mirror upsert after saving.
+
+## Confirmed compatibility risks
+
+1. **Over-deduction rule is undefined.** The prepare route clamps negative calculated net pay to zero. The new pure payment-command validator requires gross minus deductions to equal net exactly. A line where deductions exceed base plus bonuses therefore has net zero in the existing system but fails the strict reconciliation rule. Do not silently change either rule. Finance must decide whether such a line is invalid, requires a capped deduction, or is a valid zero-net line with an explicit excess-deduction treatment.
+2. **Money is calculated with JavaScript numbers.** Base, bonuses, deductions, and net are derived using floating-point addition and subtraction. The new command validator requires exact two-decimal money. Existing prepared runs need a read-only precision and reconciliation preflight before they can be accepted by a future SQL command.
+3. **No stable line identity exists.** The current line key is effectively the staff account ID. A normalized model should preserve that identity and enforce one line per run/account unless Finance explicitly confirms multiple lines per staff member are a real requirement.
+4. **Line payment state is duplicated.** Each line has `paid` and `paid_at`, while the run has an overall paid status and timestamp. A future model must define whether payment is a whole-run event or supports partial payments. Do not infer partial-payment support from the per-line flags.
+5. **Staff identity must be canonical.** The current `user_id` is an application account ID. A future SQL foreign key should reference the canonical account table only after the account/session cutover and account backfill are verified. Never reconcile staff using names, phone numbers, or mutable role labels.
+6. **Historical line snapshots matter.** A payroll line is a financial snapshot, not a live view of current salary or role. Later changes to salary, role, or account status must not rewrite previously approved line amounts.
+
+## Proposed normalized target (design only)
+
+### payroll_runs
+
+Retain the existing stable run identity and month ownership:
+
+- `id`: stable text primary key or immutable external ID;
+- `month`: validated `YYYY-MM`, unique;
+- `status`: constrained to the supported state machine;
+- `prepared_by`, `prepared_at`, `approved_by`, `approved_at`, `paid_by`, `paid_at`;
+- `created_at`, `updated_at`, and optionally a version for optimistic concurrency.
+
+### payroll_run_lines
+
+- `id`: stable line ID;
+- `payroll_run_id`: foreign key to the canonical run;
+- `staff_account_id`: foreign key to canonical `app_accounts(id)` after account cutover;
+- `base_etb`, `bonuses_etb`, `deductions_etb`, `net_etb`: exact `NUMERIC(18,2)` (or integer cents) values;
+- payment state only if partial line payment is an approved business requirement;
+- `created_at` and `updated_at`.
+
+Default uniqueness: `UNIQUE(payroll_run_id, staff_account_id)`. Add a database check for nonnegative component amounts only after Finance confirms the allowed domain rules. Do not add a check that assumes excess deductions are impossible until the over-deduction policy is decided.
+
+### Master-data relationships
+
+- Salary history remains effective-dated; payroll preparation selects the applicable salary for the payroll month and copies the resulting amount into the immutable payroll line.
+- Adjustments remain separately auditable source records; preparation copies the included, non-waived bonus/deduction totals into the line snapshot.
+- Staff account role eligibility is evaluated at preparation time. The resulting line must not disappear or change when the account's role later changes.
+- Prepared/approved run snapshots must retain actor IDs and timestamps. Approval should lock the exact prepared amounts; editing after approval requires an explicit controlled reversal/re-preparation process.
+
+## Required read-only preflight before schema/cutover work
+
+For every historical payroll run, report:
+
+- invalid or duplicate run IDs and months;
+- missing or duplicate staff account references;
+- empty lines, duplicate staff members within a run, and malformed line fields;
+- non-finite, negative, or more-than-two-decimal money values;
+- rows where `base + bonuses - deductions` differs from stored `net`;
+- rows where deductions exceed gross and stored net was clamped to zero;
+- run/line paid-state mismatches and missing or conflicting `PAYROLL:<runId>` ledger references;
+- approved or paid lines whose source salary/adjustment records have since changed (report only; never rewrite snapshots).
+
+The preflight must be read-only and must not emit personal data beyond stable internal IDs and aggregate counts in ordinary logs.
+
+## Gates before implementation
+
+1. Finance decides the excess-deduction and partial-payment rules.
+2. Run the read-only preflight against a controlled, authorized snapshot; no production database access is assumed by this audit.
+3. Review exact SQL types, constraints, indexes, foreign keys, and backfill mapping.
+4. Rehearse migration and rollback against disposable/staging data.
+5. Confirm canonical account/session migration and route authorization are complete in the controlled environment.
+6. Only then propose a separate migration and SQL payroll prepare/approve/pay service. Keep the existing JSON route unchanged until a separately reviewed cutover is approved.
+
+## Explicit boundary
+
+This audit made no schema migration, no route change, no production database query or write, no deployment, and no merge.

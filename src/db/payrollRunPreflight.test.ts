@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectPayrollRunSnapshot } from './payrollRunPreflight.ts';
+import { inspectPayrollRunIdentitySnapshot, inspectPayrollRunSnapshot } from './payrollRunPreflight.ts';
 const paidAt = '2026-12-02T10:00:00.000Z';
 const line = { user_id: 'staff-1', base: 1000, bonuses: 100, deductions: 50, net: 1050, paid: true, paid_at: paidAt };
 const baseRun = { id: 'run-1', month: '2026-12', status: 'paid', prepared_by: 'admin-1',
@@ -60,4 +60,31 @@ test('blocks duplicate staff payees within one payroll run', () => {
   }] });
   assert.equal(result.safeToApply, false);
   assert.equal(result.duplicateLinePayees, 1);
+});
+
+test('identity-only payroll mirror preflight blocks duplicate month before any SQL sync', () => {
+  const result = inspectPayrollRunIdentitySnapshot({ payrollRuns: [
+    { id: 'run-a', month: '2026-12' },
+    { id: 'run-b', month: '2026-12' },
+  ] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.duplicateMonths, 1);
+  assert.equal(result.invalidRunIds, 0);
+});
+test('identity-only payroll mirror preflight allows retries of the same run identity', () => {
+  const result = inspectPayrollRunIdentitySnapshot({ payrollRuns: [
+    { id: 'run-a', month: '2026-12' },
+  ] });
+  assert.equal(result.safeToApply, true);
+  assert.equal(result.rows, 1);
+});
+test('identity-only payroll mirror preflight rejects malformed and duplicate run IDs', () => {
+  const result = inspectPayrollRunIdentitySnapshot({ payrollRuns: [
+    { id: 'run-a', month: '2026-12' },
+    { id: 'run-a', month: '2027-01' },
+    { id: ' ', month: '2027-02' },
+  ] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.duplicateRunIds, 1);
+  assert.equal(result.invalidRunIds, 1);
 });

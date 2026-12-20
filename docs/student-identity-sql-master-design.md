@@ -95,3 +95,41 @@ The current finance summary mirror remains a reconciliation input only. It must 
 - No SQL student table or migration has been created or applied.
 - No application route has been switched to SQL.
 - The existing PR remains draft and targets `main`; do not merge or deploy without explicit approval.
+
+
+## Source-level student route audit (2026-12-20)
+
+Reviewed the current branch's `src/shared/types.ts` and student routes in `server.ts`.
+
+### Confirmed legacy student shape
+
+The current `Student` interface includes:
+
+- identity and ownership: `id`, optional `user_id`;
+- profile and organization: `full_name`, `phone`, `group_id`, optional `ustaz_id`, `course_id`, `referrer_id`, `registered_by`, `source`;
+- lifecycle and enrollment: `status`, optional `enrollment_type`, `start_date`, `paid_months`, `fee_amount_etb`;
+- workflow fields: website reply/trial-link fields, preferred schedule fields, remaining lessons, leave metadata, approval timestamp;
+- `created_at`.
+
+This is a minimum shape inventory, not yet a claim that every field should become a normalized SQL column. Workflow/history fields need separate usage and retention review.
+
+### Live student routes still use JSON
+
+- `GET /api/students` reads `db.students` and applies role-based filtering in memory.
+- `POST /api/students` generates `makeId('st')`, inserts into `db.students`, persists JSON, then asynchronously mirrors a finance summary with `upsertSqlTuitionRecord`.
+- `PATCH /api/students/:id` mutates the JSON student, handles status transitions and related payroll/meeting/login-link effects, persists JSON, then asynchronously mirrors the finance summary.
+- `DELETE /api/students/:id` revokes login links/sessions, removes meeting assignments, clears matching account-side `student_id` values, removes the JSON student, then asynchronously deletes the finance summary row.
+- Public registration also creates the JSON student first and asynchronously mirrors the finance summary.
+- Login-link issuance calls `ensureStudentAccount` and persists both student `user_id` and account `student_id` in the JSON store.
+
+### Identity conflict requiring a fail-closed fix before SQL cutover
+
+The current `ensureStudentAccount` lookup accepts either side of the legacy relationship in one `.find()` predicate: a matching `Student.user_id` OR an `Account.student_id` matching the student ID. It then writes both sides to whichever account was found. If the two directions point to different accounts, the function can select one according to account-array order and overwrite the other link instead of reporting a conflict. This path must first inspect both links independently, reject conflicting ownership, and require an explicit reconciliation decision. Add regression tests for: both sides agree; only student-side link exists; only account-side link exists; and each direction points to a different account.
+
+### Student status API validation gap
+
+The authenticated `PATCH /api/students/:id` route casts the request body to `Partial<Student>` at compile time, then assigns a changed `status` value without an explicit runtime allowlist check in that route. TypeScript types do not validate JSON requests. Add a runtime check for exactly `pending | approved | left | cancelled` before any mutation, and tests proving unsupported strings are rejected without changing the student or creating payroll side effects. The snapshot preflight can detect already-stored invalid values, but does not prevent this API from writing one.
+
+### Migration implication
+
+The SQL student repository must not reproduce either behavior. It should resolve both legacy link directions explicitly, reject mismatches, enforce the approved ownership invariant at the database boundary, and validate lifecycle/enrollment values at the API/service boundary before any writes. These findings are source-review results only; no runtime code or production data was changed in this audit.

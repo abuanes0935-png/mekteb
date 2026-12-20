@@ -32,7 +32,7 @@ function usePublicSiteBundle() {
 
 export function EmbedLivePage() {
   return (
-    <div className="min-h-screen bg-background p-3 sm:p-4">
+    <div className="min-h-[100dvh] w-full bg-black p-0">
       <PublicLivePlayer />
     </div>
   );

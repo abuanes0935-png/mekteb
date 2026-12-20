@@ -247,6 +247,7 @@ export function AdhkarReminderScheduler() {
                 text: copy.voiceScript,
                 lang: effectiveLang,
                 voice: 'Charon',
+                stylePreset: 'madinah_adhkar',
               }),
             }
           );

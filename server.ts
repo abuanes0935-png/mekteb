@@ -18,6 +18,7 @@ import {
   parseNooraniyaTimingMode,
   prioritizeFollowupCases,
   startLiveTranscriptionSession,
+  verifyAdhkarRecitationAudio,
   verifyNooraniyaRecitationAudio,
   verifyQuranRecitationAudio,
   warmInitialNooraniyaLessonsOnIdle,
@@ -139,6 +140,8 @@ import type {
   StudyExamAttempt,
   StudyExamPayment,
   Submission,
+  SupportCallMessage,
+  SupportCallRecord,
   UstazSlot,
 } from './src/shared/types.ts';
 
@@ -1366,11 +1369,33 @@ function sendWsJson(ws: WebSocket, data: unknown): boolean {
   }
 }
 
-function broadcastToLiveViewers(room: LiveRoomState, data: unknown, opts?: { avOnly?: boolean }): void {
+function broadcastToLiveViewers(
+  room: LiveRoomState,
+  data: unknown,
+  opts?: { avOnly?: boolean; fallbackAudioOnlyData?: unknown }
+): void {
+  const serialized = JSON.stringify(data);
+  const serializedFallback =
+    opts?.fallbackAudioOnlyData !== undefined ? JSON.stringify(opts.fallbackAudioOnlyData) : null;
   for (const client of room.wsClients) {
     if (client.isHost) continue;
     if (opts?.avOnly && !client.avSubscribed) continue;
-    sendWsJson(client.ws, data);
+    if (client.ws.readyState !== WebSocket.OPEN) continue;
+    const queued = client.ws.bufferedAmount ?? 0;
+    try {
+      if (serializedFallback !== null && queued > 220_000) {
+        if (queued < 1_500_000) {
+          client.ws.send(serializedFallback);
+        }
+        continue;
+      }
+      if (opts?.avOnly && queued > 1_500_000) {
+        continue;
+      }
+      client.ws.send(serialized);
+    } catch {
+      // ignore transient socket send failure
+    }
   }
 }
 
@@ -1532,20 +1557,44 @@ function notifyHostRelayNeedKeyframe(room: LiveRoomState): void {
 function pushRelayChunkToWsViewers(room: LiveRoomState, sessionId: string, seq: number, chunkBuf: Buffer): void {
   const chunkB64 = chunkBuf.toString('base64');
   const initB64 = room.relay.initChunk ? room.relay.initChunk.toString('base64') : '';
+  let cachedDeltaMsg: string | null = null;
+  let cachedInitMsg: string | null = null;
   for (const client of room.wsClients) {
-    if (client.isHost) continue;
+    if (client.isHost || client.ws.readyState !== WebSocket.OPEN) continue;
     const needsInit = seq === 0 || client.lastRelayEpoch !== room.relay.epoch;
     if (needsInit && !initB64) continue;
+    if (!needsInit && (client.ws.bufferedAmount ?? 0) > 2_500_000) continue;
     client.lastRelayEpoch = room.relay.epoch;
-    sendWsJson(client.ws, {
-      type: 'relay-chunk',
-      sessionId,
-      epoch: room.relay.epoch,
-      mimeType: room.relay.mimeType,
-      seq,
-      ...(needsInit ? { initB64 } : {}),
-      ...(seq > 0 ? { b64: chunkB64 } : {}),
-    });
+    try {
+      if (needsInit) {
+        if (cachedInitMsg === null) {
+          cachedInitMsg = JSON.stringify({
+            type: 'relay-chunk',
+            sessionId,
+            epoch: room.relay.epoch,
+            mimeType: room.relay.mimeType,
+            seq,
+            initB64,
+            ...(seq > 0 ? { b64: chunkB64 } : {}),
+          });
+        }
+        client.ws.send(cachedInitMsg);
+      } else {
+        if (cachedDeltaMsg === null) {
+          cachedDeltaMsg = JSON.stringify({
+            type: 'relay-chunk',
+            sessionId,
+            epoch: room.relay.epoch,
+            mimeType: room.relay.mimeType,
+            seq,
+            ...(seq > 0 ? { b64: chunkB64 } : {}),
+          });
+        }
+        client.ws.send(cachedDeltaMsg);
+      }
+    } catch {
+      // ignore transient socket error
+    }
   }
 }
 
@@ -1558,10 +1607,28 @@ function enqueueLiveSignal(room: LiveRoomState, toId: string, msg: Omit<LiveSign
   const targetSockets = room.wsByPeerId.get(toId);
   let deliveredOverWs = 0;
   if (targetSockets && targetSockets.size > 0) {
+    const staleSockets: WebSocket[] = [];
     for (const sock of targetSockets) {
+      if (sock.readyState !== WebSocket.OPEN) {
+        staleSockets.push(sock);
+        continue;
+      }
       if (sendWsJson(sock, { type: 'signal', signal: full })) {
         deliveredOverWs += 1;
+      } else {
+        staleSockets.push(sock);
       }
+    }
+    for (const dead of staleSockets) {
+      targetSockets.delete(dead);
+      const client = wsLiveClients.get(dead);
+      if (client) {
+        room.wsClients.delete(client);
+      }
+      wsLiveClients.delete(dead);
+    }
+    if (targetSockets.size === 0) {
+      room.wsByPeerId.delete(toId);
     }
   }
   if (deliveredOverWs > 0) {
@@ -1632,7 +1699,9 @@ function pruneAllLiveRooms(): void {
 }
 
 function isRoomLiveFlagActive(db: ReturnType<typeof loadDb>, room: LiveRoomState): boolean {
-  return room.roomId === 'main' ? Boolean(db.liveStream.is_live) : Boolean(room.broadcast.active);
+  return room.roomId === 'main'
+    ? Boolean(db.liveStream.is_live || room.broadcast.active)
+    : Boolean(room.broadcast.active);
 }
 
 
@@ -2054,6 +2123,7 @@ async function startServer() {
   const HIGH_LIMIT_BODY_PATHS = new Set([
     '/api/quran/check-recitation',
     '/api/nooraniya/check-recitation',
+    '/api/adhkar/check-recitation',
     '/api/live/relay/av',
   ]);
   const defaultJsonParser = express.json({ limit: '10mb' });
@@ -8301,16 +8371,24 @@ async function startServer() {
       }
       room.broadcast.hostHeartbeat = Date.now();
       if (roomId === 'main') {
+        const hadEmbedUrl = Boolean(db.liveStream.embed_url?.trim());
+        if (hadEmbedUrl) {
+          db.liveStream.embed_url = '';
+          db.liveStream.updated_by = user.id;
+          db.liveStream.updated_at = new Date().toISOString();
+        }
         if (!wasLiveFlag) {
           activateLiveStreamForManager(db, user, role);
           saveDb();
-        } else if (!wasHostActive) {
-          pushNotification(db, {
-            target_role: null,
-            title_en: `Live broadcast started now (${room.broadcast.mode}): ${db.liveStream.title_en}`,
-            title_am: `ቀጥታ ስርጭት አሁን ተጀምሯል፦ ${db.liveStream.title_am}`,
-            link: '/live',
-          });
+        } else if (!wasHostActive || hadEmbedUrl) {
+          if (!wasHostActive) {
+            pushNotification(db, {
+              target_role: null,
+              title_en: `Live broadcast started now (${room.broadcast.mode}): ${db.liveStream.title_en}`,
+              title_am: `ቀጥታ ስርጭት አሁን ተጀምሯል፦ ${db.liveStream.title_am}`,
+              link: '/live',
+            });
+          }
           saveDb();
         }
       }
@@ -8327,6 +8405,12 @@ async function startServer() {
       });
     } else {
       stopNativeBroadcast(room);
+      if (roomId === 'main' && !db.liveStream.embed_url?.trim() && db.liveStream.is_live) {
+        db.liveStream.is_live = false;
+        db.liveStream.updated_by = user.id;
+        db.liveStream.updated_at = new Date().toISOString();
+        saveDb();
+      }
     }
     pruneLiveBroadcastState(room);
     const roster = getUniqueViewerRoster(room);
@@ -9697,6 +9781,101 @@ async function startServer() {
     });
   });
 
+  app.post('/api/live/public/relay/av', express.json({ limit: '4mb' }), (req, res) => {
+    const {
+      roomId: bodyRoomId,
+      hostKey,
+      sessionId,
+      frameB64,
+      frameMime,
+      audioPcmB64,
+      sampleRate,
+    } = (req.body ?? {}) as {
+      roomId?: unknown;
+      hostKey?: unknown;
+      sessionId?: unknown;
+      frameB64?: unknown;
+      frameMime?: unknown;
+      audioPcmB64?: unknown;
+      sampleRate?: unknown;
+    };
+    const roomId = normalizeLiveRoomId(bodyRoomId ?? req.query.roomId);
+    if (roomId === 'main' || !verifyLiveHostKey(roomId, hostKey)) {
+      res.status(403).json({ error: 'Invalid class host key' });
+      return;
+    }
+    const room = getLiveRoom(roomId);
+    if (!room.broadcast.active) {
+      res.status(409).json({ error: 'Broadcast is not active' });
+      return;
+    }
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!sid || sid !== room.broadcast.sessionId) {
+      res.status(409).json({ error: 'Stale AV relay session' });
+      return;
+    }
+    if (room.universalRelay.sessionId !== sid) {
+      room.universalRelay.sessionId = sid;
+      room.universalRelay.frameSeq = 0;
+      room.universalRelay.frameB64 = '';
+      room.universalRelay.frameMime = 'image/jpeg';
+      room.universalRelay.frameTs = 0;
+      room.universalRelay.audioSeq = 0;
+      room.universalRelay.audioChunks = [];
+    }
+    room.broadcast.hostHeartbeat = Date.now();
+    const b64Regex = /^[A-Za-z0-9+/=]+$/;
+    if (typeof frameB64 === 'string' && frameB64.length > 0 && frameB64.length <= 750_000 && b64Regex.test(frameB64)) {
+      const allowedMime =
+        frameMime === 'image/webp' || frameMime === 'image/png' ? frameMime : 'image/jpeg';
+      room.universalRelay.frameSeq += 1;
+      room.universalRelay.frameB64 = frameB64;
+      room.universalRelay.frameMime = allowedMime;
+      room.universalRelay.frameTs = Date.now();
+    }
+    let latestAudio: { seq: number; sampleRate: number; b64: string } | undefined;
+    if (
+      typeof audioPcmB64 === 'string' &&
+      audioPcmB64.length > 0 &&
+      audioPcmB64.length <= 140_000 &&
+      b64Regex.test(audioPcmB64)
+    ) {
+      const srNum = Number(sampleRate);
+      const safeRate =
+        Number.isFinite(srNum) && srNum >= 8000 && srNum <= 48000 ? Math.round(srNum) : 16000;
+      room.universalRelay.audioSeq += 1;
+      room.universalRelay.audioChunks.push({
+        seq: room.universalRelay.audioSeq,
+        sampleRate: safeRate,
+        b64: audioPcmB64,
+        ts: Date.now(),
+      });
+      if (room.universalRelay.audioChunks.length > 10) {
+        room.universalRelay.audioChunks.splice(0, room.universalRelay.audioChunks.length - 10);
+      }
+      latestAudio = {
+        seq: room.universalRelay.audioSeq,
+        sampleRate: safeRate,
+        b64: audioPcmB64,
+      };
+    }
+    broadcastToLiveViewers(
+      room,
+      {
+        type: 'av-frame',
+        sessionId: sid,
+        mode: room.broadcast.mode,
+        frameSeq: room.universalRelay.frameSeq,
+        frameMime: room.universalRelay.frameMime,
+        ...(typeof frameB64 === 'string' && frameB64.length > 0 ? { frameB64 } : {}),
+        latestAudioSeq: room.universalRelay.audioSeq,
+        ...(latestAudio ? { audioChunk: latestAudio } : {}),
+      },
+      { avOnly: true }
+    );
+    res.json({ ok: true });
+  });
+
   app.get('/api/live/public/relay/av', (req, res) => {
     const roomId = normalizeLiveRoomId(req.query.roomId);
     const room = getLiveRoom(roomId);
@@ -10233,6 +10412,155 @@ async function startServer() {
     res.status(201).json({ ok: true, reminder: created });
   });
 
+  // Direct uninterrupted Adhkar MP3 stream with local disk cache & HTTP 206 byte-range support
+  const ADHKAR_STREAM_SOURCES: Record<string, { morning: string; evening: string }> = {
+    afasy: {
+      morning: 'https://archive.org/download/adkar_up_by_ayoub-islam/athkar_03.mp3',
+      evening: 'https://archive.org/download/adkar_up_by_ayoub-islam/athkar_04.mp3',
+    },
+    ghamdi: {
+      morning:
+        'https://archive.org/download/adhkar-alsabah-walmasa/%D8%A3%D8%B0%D9%83%D8%A7%D8%B1%20%D8%A7%D9%84%D8%B5%D8%A8%D8%A7%D8%AD%20%D9%88%D8%A7%D9%84%D9%85%D8%B3%D8%A7%D8%A1%20%D8%A8%D8%B5%D9%88%D8%AA%20%D8%A7%D9%84%D8%B4%D9%8A%D8%AE%20%D8%B3%D8%B9%D8%AF%20%D8%A7%D9%84%D8%BA%D8%A7%D9%85%D8%AF%D9%8A.mp3',
+      evening:
+        'https://archive.org/download/adhkar-alsabah-walmasa/%D8%A3%D8%B0%D9%83%D8%A7%D8%B1%20%D8%A7%D9%84%D8%B5%D8%A8%D8%A7%D8%AD%20%D9%88%D8%A7%D9%84%D9%85%D8%B3%D8%A7%D8%A1%20%D8%A8%D8%B5%D9%88%D8%AA%20%D8%A7%D9%84%D8%B4%D9%8A%D8%AE%20%D8%B3%D8%B9%D8%AF%20%D8%A7%D9%84%D8%BA%D8%A7%D9%85%D8%AF%D9%8A.mp3',
+    },
+    muaiqly: {
+      morning:
+        'https://archive.org/download/adkar-sabah-maher-moaiqly/%D8%A3%D8%B0%D9%83%D8%A7%D8%B1%20%D8%A7%D9%84%D8%B5%D8%A8%D8%A7%D8%AD%20%D8%A8%D8%B5%D9%88%D8%AA%20%D8%A7%D9%84%D8%B4%D9%8A%D8%AE%20%D9%85%D8%A7%D9%87%D8%B1%20%D8%A7%D9%84%D9%85%D8%B9%D9%8A%D9%82%D9%84%D9%8A%20Adkar%20sabah%20Maher%20Moaiqly.mp3',
+      evening: 'https://archive.org/download/adkar_up_by_ayoub-islam/athkar_06.mp3',
+    },
+    abbad: {
+      morning: 'https://archive.org/download/adkar_up_by_ayoub-islam/athkar_05.mp3',
+      evening: 'https://archive.org/download/adkar_up_by_ayoub-islam/athkar_06.mp3',
+    },
+    jibril: {
+      morning: 'https://archive.org/download/adkar_up_by_ayoub-islam/athkar_07.mp3',
+      evening: 'https://archive.org/download/adkar_up_by_ayoub-islam/athkar_08.mp3',
+    },
+  };
+  const ADHKAR_MP3_CACHE_DIR = path.resolve(process.cwd(), 'data', 'adhkar-mp3-cache');
+  const ADHKAR_ITEM_AUDIO_DIR = path.resolve(process.cwd(), 'data', 'adhkar-item-audio');
+  const ADHKAR_ITEM_AUDIO_SOURCES: Record<string, string> = {
+    'ayat-kursi': '75',
+    'ikhlas-falaq-nas': '76',
+    'asbahna-amsayna': '77',
+    'allahumma-bika': '78',
+    'sayyid-istighfar': '79',
+    'allahumma-ushhiduka': '80',
+    'allahumma-ma-asbaha': '81',
+    'allahumma-afini': '82',
+    'hasbiyallahu': '83',
+    'allahumma-afwa-afiyah': '84',
+    'alimul-ghayb': '85',
+    'bismillah-la-yadurru': '86',
+    'raditu-billahi': '87',
+    'ya-hayyu-ya-qayyum': '88',
+    'asbahna-rabbi-alamin': '89',
+    'fitratil-islam': '90',
+    'tasbih-100': '91',
+    'tahlil-10': '92',
+    'tahlil-100': '93',
+    'subhanallahi-adada-khalqihi': '94',
+    'ilman-nafian': '95',
+    'istighfar-100': '96',
+    'audhu-bikalimatillah': '97',
+    'salawat-10': '98',
+  };
+  const adhkarCacheDownloads = new Set<string>();
+
+  function warmAdhkarMp3InBackground(
+    key: string,
+    url: string,
+    targetDir: string,
+    targetPath: string,
+    minBytes = 100_000
+  ): void {
+    if (adhkarCacheDownloads.has(key)) return;
+    adhkarCacheDownloads.add(key);
+    void (async () => {
+      try {
+        fs.mkdirSync(targetDir, { recursive: true });
+        const resp = await fetch(url, { redirect: 'follow' });
+        if (!resp.ok || !resp.body) return;
+        const arr = Buffer.from(await resp.arrayBuffer());
+        if (arr.length < minBytes) return;
+        const tmp = `${targetPath}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, arr);
+        fs.renameSync(tmp, targetPath);
+      } catch {
+        // leave uncached; client will still stream directly on next try
+      } finally {
+        adhkarCacheDownloads.delete(key);
+      }
+    })();
+  }
+
+  function sendLocalMp3WithRange(
+    req: express.Request,
+    res: express.Response,
+    filePath: string,
+    minBytes = 10_000
+  ): boolean {
+    if (!fs.existsSync(filePath)) return false;
+    const stat = fs.statSync(filePath);
+    if (stat.size <= minBytes) return false;
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    const range = req.headers.range;
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      const start = match && match[1] ? Number(match[1]) : 0;
+      const end = match && match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= stat.size) {
+        res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
+        return true;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fs.createReadStream(filePath, { start, end }).pipe(res);
+      return true;
+    }
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(filePath).pipe(res);
+    return true;
+  }
+
+  app.get('/api/adhkar/stream/:reciter/:period', (req, res) => {
+    const reciter = String(req.params.reciter || '').trim().toLowerCase();
+    const period = req.params.period === 'evening' ? 'evening' : req.params.period === 'morning' ? 'morning' : '';
+    const entry = ADHKAR_STREAM_SOURCES[reciter];
+    if (!entry || !period) {
+      res.status(404).json({ error: 'Unknown Adhkar audio track' });
+      return;
+    }
+
+    const cacheKey = `${reciter}-${period}`;
+    const filePath = path.join(ADHKAR_MP3_CACHE_DIR, `${cacheKey}.mp3`);
+    if (sendLocalMp3WithRange(req, res, filePath, 100_000)) return;
+
+    // Not cached yet: trigger background disk cache and immediately redirect to live stream
+    const remoteUrl = entry[period];
+    warmAdhkarMp3InBackground(cacheKey, remoteUrl, ADHKAR_MP3_CACHE_DIR, filePath, 100_000);
+    res.redirect(302, remoteUrl);
+  });
+
+  app.get('/api/adhkar/item-audio/:itemId', (req, res) => {
+    const itemId = String(req.params.itemId || '').trim().toLowerCase();
+    const clipId = ADHKAR_ITEM_AUDIO_SOURCES[itemId];
+    if (!clipId) {
+      res.status(404).json({ error: 'Unknown Adhkar item audio' });
+      return;
+    }
+    const filePath = path.join(ADHKAR_ITEM_AUDIO_DIR, `${clipId}.mp3`);
+    if (sendLocalMp3WithRange(req, res, filePath, 10_000)) return;
+
+    const remoteUrl = `https://www.hisnmuslim.com/audio/ar/${clipId}.mp3`;
+    warmAdhkarMp3InBackground(`item-${clipId}`, remoteUrl, ADHKAR_ITEM_AUDIO_DIR, filePath, 10_000);
+    res.redirect(302, remoteUrl);
+  });
+
   app.post('/api/adhkar/reminders/mark-sent', (req, res) => {
     const body = (req.body ?? {}) as { id?: string; period?: string; localDate?: string };
     const id = (body.id ?? '').trim();
@@ -10319,7 +10647,7 @@ async function startServer() {
       res.status(429).json({ error: 'Too many voice coach requests. Please wait a moment.' });
       return;
     }
-    const body = (req.body ?? {}) as { text?: string; lang?: string; voice?: string };
+    const body = (req.body ?? {}) as { text?: string; lang?: string; voice?: string; stylePreset?: string };
     const text = typeof body.text === 'string' ? body.text.trim().slice(0, 750) : '';
     if (!text) {
       res.status(400).json({ error: 'text is required' });
@@ -10330,8 +10658,9 @@ async function startServer() {
       body.voice === 'Fenrir' || body.voice === 'Kore' || body.voice === 'Charon'
         ? body.voice
         : 'Charon';
+    const stylePreset = body.stylePreset === 'madinah_adhkar' ? 'madinah_adhkar' : 'coach';
     try {
-      const audio = await generateQuranCoachSpeech({ text, lang, voice });
+      const audio = await generateQuranCoachSpeech({ text, lang, voice, stylePreset });
       res.json(audio);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -10597,6 +10926,42 @@ async function startServer() {
     }
   });
 
+  app.post('/api/adhkar/check-recitation', express.json({ limit: '16mb' }), async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`adhkar-rec:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many recitation checks. Please wait a moment.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      audioBase64?: string;
+      mimeType?: string;
+      expectedArabic?: string;
+      title?: string;
+      lang?: string;
+    };
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const expectedArabic = typeof body.expectedArabic === 'string' ? body.expectedArabic.trim().slice(0, 4000) : '';
+    if (!audioBase64 || !expectedArabic) {
+      res.status(400).json({ error: 'audioBase64 and expectedArabic are required' });
+      return;
+    }
+    const lang = body.lang === 'ar' || body.lang === 'en' || body.lang === 'am' ? body.lang : 'am';
+    try {
+      const result = await verifyAdhkarRecitationAudio({
+        audioBase64,
+        mimeType: body.mimeType || 'audio/wav',
+        expectedArabic,
+        title: typeof body.title === 'string' ? body.title.trim().slice(0, 140) : undefined,
+        lang,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = safeAiHttpStatus((err as Error & { status?: number }).status);
+      res.status(status).json({ error: msg });
+    }
+  });
+
   app.get('/api/public/blog', (req, res) => {
     const db = loadDb();
     const slug = typeof req.query.slug === 'string' ? req.query.slug.trim() : '';
@@ -10675,6 +11040,228 @@ async function startServer() {
     saveDb();
     res.status(201).json({ ok: true, id: comment.id, status: comment.status });
   });
+
+  // =========================================================================
+  // Direct Website-to-Staff Voice Calling & Live Registration Reply Hub
+  // =========================================================================
+  const SUPPORT_STAFF_ROLES: Role[] = ['owner', 'admin', 'operator', 'supervisor', 'finance'];
+
+  interface SupportStaffClient {
+    ws: WebSocket;
+    userId: string;
+    name: string;
+    role: Role;
+  }
+
+  interface SupportActiveCall {
+    id: string;
+    callerWs: WebSocket | null;
+    callerIp: string;
+    staffWs: WebSocket | null;
+    staffUserId: string | null;
+    staffName: string | null;
+    declinedBy: Set<string>;
+    ringTimer: ReturnType<typeof setTimeout> | null;
+    record: SupportCallRecord;
+  }
+
+  const supportStaffClients = new Map<WebSocket, SupportStaffClient>();
+  const supportPublicSockets = new Set<WebSocket>();
+  const supportActiveCalls = new Map<string, SupportActiveCall>();
+  const supportStudentWatchers = new Map<string, Set<{ ws: WebSocket; phone: string }>>();
+
+  function sendSupportWsJson(ws: WebSocket | null | undefined, payload: unknown): boolean {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function getOnlineSupportStaffCount(): number {
+    const distinctIds = new Set<string>();
+    for (const [ws, info] of supportStaffClients.entries()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        distinctIds.add(info.userId);
+      } else {
+        supportStaffClients.delete(ws);
+      }
+    }
+    return distinctIds.size;
+  }
+
+  function broadcastSupportPresence() {
+    const onlineStaffCount = getOnlineSupportStaffCount();
+    const msg = { type: 'presence', onlineStaffCount };
+    for (const ws of supportStaffClients.keys()) sendSupportWsJson(ws, msg);
+    for (const ws of supportPublicSockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        sendSupportWsJson(ws, msg);
+      } else {
+        supportPublicSockets.delete(ws);
+      }
+    }
+    for (const [ref, set] of supportStudentWatchers.entries()) {
+      for (const entry of set) {
+        if (entry.ws.readyState === WebSocket.OPEN) {
+          sendSupportWsJson(entry.ws, msg);
+        } else {
+          set.delete(entry);
+        }
+      }
+      if (set.size === 0) supportStudentWatchers.delete(ref);
+    }
+  }
+
+  function broadcastSupportStaff(payload: unknown) {
+    for (const ws of supportStaffClients.keys()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        sendSupportWsJson(ws, payload);
+      } else {
+        supportStaffClients.delete(ws);
+      }
+    }
+  }
+
+  function persistSupportCallRecord(db: ReturnType<typeof loadDb>, record: SupportCallRecord) {
+    if (!Array.isArray(db.supportCalls)) db.supportCalls = [];
+    const idx = db.supportCalls.findIndex((c) => c.id === record.id);
+    const snapshot: SupportCallRecord = {
+      ...record,
+      messages: [...record.messages].slice(-80),
+    };
+    if (idx >= 0) {
+      db.supportCalls[idx] = snapshot;
+    } else {
+      db.supportCalls.unshift(snapshot);
+      if (db.supportCalls.length > 200) db.supportCalls.length = 200;
+    }
+  }
+
+  function broadcastStudentReplyUpdate(student: Student) {
+    const refKey = student.id.toUpperCase();
+    const watchers = supportStudentWatchers.get(refKey);
+    if (!watchers || watchers.size === 0) return;
+    const payload = {
+      type: 'student:reply',
+      referenceCode: refKey,
+      status: student.status,
+      websiteReply: student.website_reply ?? null,
+      websiteRepliedAt: student.website_replied_at ?? null,
+      websiteTrialLink: student.website_trial_link ?? null,
+    };
+    for (const entry of watchers) {
+      if (entry.ws.readyState === WebSocket.OPEN) {
+        sendSupportWsJson(entry.ws, payload);
+      } else {
+        watchers.delete(entry);
+      }
+    }
+    if (watchers.size === 0) supportStudentWatchers.delete(refKey);
+  }
+
+  function notifyStaffForSupportCall(
+    db: ReturnType<typeof loadDb>,
+    record: SupportCallRecord,
+    kind: 'incoming' | 'callback'
+  ) {
+    const refTag = record.reference_code ? ` (${record.reference_code})` : '';
+    const titleEn =
+      kind === 'incoming'
+        ? `Incoming website call: ${record.caller_name}${refTag}`
+        : `Callback request: ${record.caller_name}${refTag}`;
+    const titleAm =
+      kind === 'incoming'
+        ? `ከድረ-ገጽ የቀጥታ ጥሪ፦ ${record.caller_name}${refTag}`
+        : `የመልስ ጥሪ / መልዕክት፦ ${record.caller_name}${refTag}`;
+    for (const targetRole of SUPPORT_STAFF_ROLES) {
+      pushNotification(db, {
+        target_role: targetRole,
+        title_en: titleEn,
+        title_am: titleAm,
+        link: record.student_id ? '/students?status=pending' : '/website',
+      });
+    }
+    const staffUserIds = new Set(
+      db.accounts
+        .filter((a) => a.is_active && a.roles.some((r) => SUPPORT_STAFF_ROLES.includes(r)))
+        .map((a) => a.id)
+    );
+    const targets = (db.pushSubscriptions ?? []).filter(
+      (s) =>
+        (s.user_id && staffUserIds.has(s.user_id)) ||
+        (s.role && SUPPORT_STAFF_ROLES.includes(s.role as Role))
+    );
+    if (targets.length > 0) {
+      void sendWebPushToTargets(db, targets, {
+        title_am: titleAm,
+        title_en: titleEn,
+        title_ar:
+          kind === 'incoming'
+            ? `مكالمة واردة من الموقع: ${record.caller_name}${refTag}`
+            : `طلب معاودة اتصال: ${record.caller_name}${refTag}`,
+        body_am: `${record.caller_phone}${record.topic ? ` — ${record.topic}` : ''}`,
+        body_en: `${record.caller_phone}${record.topic ? ` — ${record.topic}` : ''}`,
+        body_ar: `${record.caller_phone}${record.topic ? ` — ${record.topic}` : ''}`,
+        url: record.student_id ? '/app/admin/students' : '/app/admin/website',
+        tag: `support-call-${record.id}`,
+        urgent: kind === 'incoming',
+      });
+    }
+  }
+
+  function finalizeSupportCall(
+    call: SupportActiveCall,
+    nextStatus: SupportCallRecord['status'],
+    reason?: string
+  ) {
+    if (call.ringTimer) {
+      clearTimeout(call.ringTimer);
+      call.ringTimer = null;
+    }
+    if (call.record.status === 'ended' || call.record.status === 'declined') {
+      supportActiveCalls.delete(call.id);
+      return;
+    }
+    call.record.status = nextStatus;
+    call.record.ended_at = new Date().toISOString();
+    const db = loadDb();
+    persistSupportCallRecord(db, call.record);
+    saveDb();
+    supportActiveCalls.delete(call.id);
+    broadcastSupportStaff({
+      type: 'call:log-updated',
+      call: call.record,
+    });
+    if (nextStatus === 'missed') {
+      sendSupportWsJson(call.callerWs, {
+        type: 'call:timeout',
+        callId: call.id,
+        call: call.record,
+      });
+      broadcastSupportStaff({
+        type: 'call:ended',
+        callId: call.id,
+        status: nextStatus,
+        reason: reason || 'timeout',
+      });
+    } else {
+      sendSupportWsJson(call.callerWs, {
+        type: 'call:ended',
+        callId: call.id,
+        status: nextStatus,
+        reason: reason || 'hangup',
+      });
+      sendSupportWsJson(call.staffWs, {
+        type: 'call:ended',
+        callId: call.id,
+        status: nextStatus,
+        reason: reason || 'hangup',
+      });
+    }
+  }
 
   app.post('/api/public/students/register', (req, res) => {
     const ipKey = req.ip || 'unknown';
@@ -10970,10 +11557,167 @@ async function startServer() {
     st.website_replied_at = new Date().toISOString();
     st.website_replied_by = user.id;
     saveDb();
+    broadcastStudentReplyUpdate(st);
     void upsertSqlTuitionRecord(st, db.courses, user.id).catch((err) =>
       console.error('[cloudsql:finance:website-student-reply]', err)
     );
     res.json({ student: st, issuedLoginPath, issuedLoginUrl, publicAppUrl });
+  });
+
+  // Public & Staff Direct Support Call REST endpoints
+  app.get('/api/public/support-call/status', (_req, res) => {
+    res.json({
+      ok: true,
+      onlineStaffCount: getOnlineSupportStaffCount(),
+    });
+  });
+
+  app.post('/api/public/support-call/callback', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`cb:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many requests. Please try again shortly.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      caller_name?: string;
+      caller_phone?: string;
+      reference_code?: string;
+      topic?: string;
+      message?: string;
+    };
+    const callerName = String(body.caller_name ?? '').trim().slice(0, 120);
+    const callerPhone = String(body.caller_phone ?? '').trim().slice(0, 40);
+    const refRaw = String(body.reference_code ?? '').trim().toUpperCase().slice(0, 40);
+    const messageText = String(body.message ?? body.topic ?? '').trim().slice(0, 800);
+    if (callerName.length < 2 || callerPhone.replace(/\D+/g, '').length < 6) {
+      res.status(400).json({ error: 'Name and valid phone number are required.' });
+      return;
+    }
+    const db = loadDb();
+    const matchedStudent =
+      refRaw
+        ? db.students.find(
+            (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, callerPhone)
+          )
+        : undefined;
+    const nowIso = new Date().toISOString();
+    const record: SupportCallRecord = {
+      id: makeId('call'),
+      caller_name: callerName,
+      caller_phone: callerPhone,
+      reference_code: matchedStudent ? matchedStudent.id.toUpperCase() : refRaw || null,
+      student_id: matchedStudent?.id ?? null,
+      topic: messageText,
+      status: 'callback',
+      answered_by: null,
+      answered_by_name: null,
+      reply_message: null,
+      replied_at: null,
+      replied_by_name: null,
+      messages: messageText
+        ? [
+            {
+              id: makeId('cmsg'),
+              sender: 'student',
+              sender_name: callerName,
+              text: messageText,
+              ts: Date.now(),
+            },
+          ]
+        : [],
+      created_at: nowIso,
+      ended_at: null,
+    };
+    persistSupportCallRecord(db, record);
+    notifyStaffForSupportCall(db, record, 'callback');
+    saveDb();
+    broadcastSupportStaff({ type: 'call:log-updated', call: record });
+    res.status(201).json({ ok: true, call: record });
+  });
+
+  app.get('/api/support-calls', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!SUPPORT_STAFF_ROLES.includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const db = loadDb();
+    const calls = (db.supportCalls ?? []).slice(0, 60);
+    const activeCalls = Array.from(supportActiveCalls.values()).map((c) => c.record);
+    res.json({
+      ok: true,
+      onlineStaffCount: getOnlineSupportStaffCount(),
+      activeCalls,
+      calls,
+    });
+  });
+
+  app.post('/api/support-calls/:id/reply', requireAuth, (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    const user = req.authUser!;
+    if (!SUPPORT_STAFF_ROLES.includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const replyText = String((req.body as { reply_message?: string })?.reply_message ?? '')
+      .trim()
+      .slice(0, 1000);
+    if (!replyText) {
+      res.status(400).json({ error: 'Reply message is required.' });
+      return;
+    }
+    const db = loadDb();
+    if (!Array.isArray(db.supportCalls)) db.supportCalls = [];
+    const callId = String(req.params.id ?? '');
+    const record = db.supportCalls.find((c) => c.id === callId);
+    const active = supportActiveCalls.get(callId);
+    if (!record && !active) {
+      res.status(404).json({ error: 'Call record not found' });
+      return;
+    }
+    const target = record ?? active!.record;
+    const nowIso = new Date().toISOString();
+    const msgEntry: SupportCallMessage = {
+      id: makeId('cmsg'),
+      sender: 'staff',
+      sender_name: user.full_name || user.email,
+      text: replyText,
+      ts: Date.now(),
+    };
+    target.reply_message = replyText;
+    target.replied_at = nowIso;
+    target.replied_by_name = user.full_name || user.email;
+    target.messages = [...(target.messages ?? []), msgEntry].slice(-80);
+    if (active) {
+      active.record = target;
+      sendSupportWsJson(active.callerWs, {
+        type: 'chat:message',
+        callId: active.id,
+        message: msgEntry,
+      });
+    }
+    persistSupportCallRecord(db, target);
+
+    let updatedStudent: Student | null = null;
+    if (target.student_id || target.reference_code) {
+      const st = db.students.find(
+        (s) =>
+          (target.student_id && s.id === target.student_id) ||
+          (target.reference_code && s.id.toUpperCase() === target.reference_code.toUpperCase())
+      );
+      if (st) {
+        st.website_reply = replyText;
+        st.website_replied_at = nowIso;
+        st.website_replied_by = user.id;
+        updatedStudent = st;
+      }
+    }
+    saveDb();
+    if (updatedStudent) {
+      broadcastStudentReplyUpdate(updatedStudent);
+    }
+    broadcastSupportStaff({ type: 'call:log-updated', call: target });
+    res.json({ ok: true, call: target, studentUpdated: Boolean(updatedStudent) });
   });
 
   app.put('/api/website/profile', requireAuth, (req: AuthedRequest, res) => {
@@ -11891,6 +12635,11 @@ async function startServer() {
     maxPayload: 512 * 1024,
   });
 
+  const wssSupportCall = new WebSocketServer({
+    noServer: true,
+    maxPayload: 512 * 1024,
+  });
+
   httpServer.on('upgrade', (req, socket, head) => {
     try {
       const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -11906,9 +12655,379 @@ async function startServer() {
         });
         return;
       }
+      if (reqUrl.pathname === '/ws/support-call') {
+        wssSupportCall.handleUpgrade(req, socket, head, (ws) => {
+          wssSupportCall.emit('connection', ws, req);
+        });
+        return;
+      }
     } catch {
       socket.destroy();
     }
+  });
+
+  wssSupportCall.on('connection', (ws, req) => {
+    const reqUrl = new URL(req.url || '/ws/support-call', `http://${req.headers.host || 'localhost'}`);
+    const mode = (reqUrl.searchParams.get('mode') ?? 'caller').trim();
+    const ipKey = req.socket.remoteAddress || 'unknown';
+    let boundCallId: string | null = null;
+    let staffInfo: SupportStaffClient | null = null;
+    let watchedRef: string | null = null;
+    let watchedEntry: { ws: WebSocket; phone: string } | null = null;
+
+    if (mode === 'staff') {
+      const token = (reqUrl.searchParams.get('token') ?? '').trim();
+      const roleParam = (reqUrl.searchParams.get('role') ?? '').trim();
+      const db = loadDb();
+      const resolved = token ? resolveSessionFromToken(db, token) : null;
+      const user = resolved?.user;
+      if (!resolved || !user) {
+        ws.close(1008, 'Unauthorized');
+        return;
+      }
+      const resolvedRole: Role =
+        isValidRole(roleParam) && user.roles.includes(roleParam)
+          ? roleParam
+          : resolved.role && user.roles.includes(resolved.role)
+            ? resolved.role
+            : user.roles[0];
+      if (!SUPPORT_STAFF_ROLES.includes(resolvedRole)) {
+        ws.close(1008, 'Forbidden');
+        return;
+      }
+      if (isAdminOrOwnerRole(resolvedRole) && !isExclusiveAdminEmail(user.email)) {
+        ws.close(1008, 'Forbidden');
+        return;
+      }
+      staffInfo = {
+        ws,
+        userId: user.id,
+        name: user.full_name || user.email,
+        role: resolvedRole,
+      };
+      supportStaffClients.set(ws, staffInfo);
+      sendSupportWsJson(ws, {
+        type: 'staff:init',
+        onlineStaffCount: getOnlineSupportStaffCount(),
+        calls: (db.supportCalls ?? []).slice(0, 60),
+        activeCalls: Array.from(supportActiveCalls.values())
+          .filter((c) => c.record.status === 'ringing' || c.record.status === 'active')
+          .map((c) => c.record),
+      });
+      broadcastSupportPresence();
+    } else if (mode === 'student') {
+      const refRaw = (reqUrl.searchParams.get('ref') ?? '').trim().toUpperCase();
+      const phoneRaw = (reqUrl.searchParams.get('phone') ?? '').trim();
+      supportPublicSockets.add(ws);
+      if (refRaw.length >= 3 && phoneRaw.replace(/\D+/g, '').length >= 6) {
+        const db = loadDb();
+        const student = db.students.find(
+          (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, phoneRaw)
+        );
+        if (student) {
+          watchedRef = student.id.toUpperCase();
+          watchedEntry = { ws, phone: phoneRaw };
+          let set = supportStudentWatchers.get(watchedRef);
+          if (!set) {
+            set = new Set();
+            supportStudentWatchers.set(watchedRef, set);
+          }
+          set.add(watchedEntry);
+          sendSupportWsJson(ws, {
+            type: 'student:reply',
+            referenceCode: watchedRef,
+            status: student.status,
+            websiteReply: student.website_reply ?? null,
+            websiteRepliedAt: student.website_replied_at ?? null,
+            websiteTrialLink: student.website_trial_link ?? null,
+          });
+        }
+      }
+      sendSupportWsJson(ws, {
+        type: 'presence',
+        onlineStaffCount: getOnlineSupportStaffCount(),
+      });
+    } else {
+      supportPublicSockets.add(ws);
+      sendSupportWsJson(ws, {
+        type: 'presence',
+        onlineStaffCount: getOnlineSupportStaffCount(),
+      });
+    }
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown> | null = null;
+      try {
+        msg = JSON.parse(String(raw)) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg.type !== 'string') return;
+
+      if (msg.type === 'ping') {
+        sendSupportWsJson(ws, { type: 'pong', onlineStaffCount: getOnlineSupportStaffCount() });
+        return;
+      }
+
+      if (msg.type === 'call:start' && !staffInfo) {
+        if (!checkPublicSubmissionRateLimit(`ws-call:${ipKey}`)) {
+          sendSupportWsJson(ws, {
+            type: 'call:error',
+            error: 'Too many call attempts. Please wait a moment.',
+          });
+          return;
+        }
+        if (boundCallId && supportActiveCalls.has(boundCallId)) {
+          const existing = supportActiveCalls.get(boundCallId)!;
+          sendSupportWsJson(ws, {
+            type: 'call:ringing',
+            callId: existing.id,
+            call: existing.record,
+            onlineStaffCount: getOnlineSupportStaffCount(),
+          });
+          return;
+        }
+        const callerName = String(msg.callerName ?? '').trim().slice(0, 120);
+        const callerPhone = String(msg.callerPhone ?? '').trim().slice(0, 40);
+        const refRaw = String(msg.referenceCode ?? '').trim().toUpperCase().slice(0, 40);
+        const topic = String(msg.topic ?? '').trim().slice(0, 500);
+        if (callerName.length < 2 || callerPhone.replace(/\D+/g, '').length < 6) {
+          sendSupportWsJson(ws, {
+            type: 'call:error',
+            error: 'Please provide your name and phone number.',
+          });
+          return;
+        }
+        const db = loadDb();
+        const matchedStudent = refRaw
+          ? db.students.find(
+              (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, callerPhone)
+            )
+          : undefined;
+        const callId = makeId('call');
+        const record: SupportCallRecord = {
+          id: callId,
+          caller_name: callerName,
+          caller_phone: callerPhone,
+          reference_code: matchedStudent ? matchedStudent.id.toUpperCase() : refRaw || null,
+          student_id: matchedStudent?.id ?? null,
+          topic,
+          status: 'ringing',
+          answered_by: null,
+          answered_by_name: null,
+          reply_message: null,
+          replied_at: null,
+          replied_by_name: null,
+          messages: topic
+            ? [
+                {
+                  id: makeId('cmsg'),
+                  sender: 'student',
+                  sender_name: callerName,
+                  text: topic,
+                  ts: Date.now(),
+                },
+              ]
+            : [],
+          created_at: new Date().toISOString(),
+          ended_at: null,
+        };
+        const activeCall: SupportActiveCall = {
+          id: callId,
+          callerWs: ws,
+          callerIp: ipKey,
+          staffWs: null,
+          staffUserId: null,
+          staffName: null,
+          declinedBy: new Set(),
+          ringTimer: null,
+          record,
+        };
+        activeCall.ringTimer = setTimeout(() => {
+          const cur = supportActiveCalls.get(callId);
+          if (cur && cur.record.status === 'ringing') {
+            finalizeSupportCall(cur, 'missed', 'no_answer');
+          }
+        }, 60_000);
+        supportActiveCalls.set(callId, activeCall);
+        boundCallId = callId;
+        persistSupportCallRecord(db, record);
+        notifyStaffForSupportCall(db, record, 'incoming');
+        saveDb();
+        const onlineStaffCount = getOnlineSupportStaffCount();
+        sendSupportWsJson(ws, {
+          type: 'call:ringing',
+          callId,
+          call: record,
+          onlineStaffCount,
+        });
+        broadcastSupportStaff({
+          type: 'call:incoming',
+          call: record,
+          onlineStaffCount,
+        });
+        broadcastSupportStaff({ type: 'call:log-updated', call: record });
+        return;
+      }
+
+      if (msg.type === 'call:answer' && staffInfo) {
+        const callId = String(msg.callId ?? '');
+        const active = supportActiveCalls.get(callId);
+        if (!active) {
+          sendSupportWsJson(ws, { type: 'call:ended', callId, status: 'ended', reason: 'not_found' });
+          return;
+        }
+        if (active.record.status === 'active' && active.staffWs !== ws) {
+          sendSupportWsJson(ws, {
+            type: 'call:claimed',
+            callId,
+            answeredByName: active.staffName || 'Staff',
+          });
+          return;
+        }
+        if (active.ringTimer) {
+          clearTimeout(active.ringTimer);
+          active.ringTimer = null;
+        }
+        active.staffWs = ws;
+        active.staffUserId = staffInfo.userId;
+        active.staffName = staffInfo.name;
+        active.record.status = 'active';
+        active.record.answered_by = staffInfo.userId;
+        active.record.answered_by_name = staffInfo.name;
+        boundCallId = callId;
+        const db = loadDb();
+        persistSupportCallRecord(db, active.record);
+        saveDb();
+        sendSupportWsJson(ws, { type: 'call:connected', callId, call: active.record });
+        sendSupportWsJson(active.callerWs, {
+          type: 'call:accepted',
+          callId,
+          staffName: staffInfo.name,
+          call: active.record,
+        });
+        for (const [sWs] of supportStaffClients.entries()) {
+          if (sWs !== ws) {
+            sendSupportWsJson(sWs, {
+              type: 'call:claimed',
+              callId,
+              answeredByName: staffInfo.name,
+            });
+          }
+        }
+        broadcastSupportStaff({ type: 'call:log-updated', call: active.record });
+        return;
+      }
+
+      if (msg.type === 'call:decline' && staffInfo) {
+        const callId = String(msg.callId ?? '');
+        const active = supportActiveCalls.get(callId);
+        if (!active || active.record.status !== 'ringing') return;
+        active.declinedBy.add(staffInfo.userId);
+        const remaining = Array.from(supportStaffClients.values()).filter(
+          (s) => s.ws.readyState === WebSocket.OPEN && !active.declinedBy.has(s.userId)
+        );
+        if (remaining.length === 0) {
+          finalizeSupportCall(active, 'declined', 'busy');
+        }
+        return;
+      }
+
+      if (msg.type === 'call:end') {
+        const callId = String(msg.callId ?? boundCallId ?? '');
+        const active = supportActiveCalls.get(callId);
+        if (!active) return;
+        if (active.callerWs === ws || active.staffWs === ws || (staffInfo && active.record.status === 'ringing')) {
+          finalizeSupportCall(active, active.record.status === 'active' ? 'ended' : 'missed', 'hangup');
+        }
+        return;
+      }
+
+      if (msg.type === 'rtc:offer' || msg.type === 'rtc:answer' || msg.type === 'rtc:ice' || msg.type === 'audio:pcm') {
+        const callId = String(msg.callId ?? boundCallId ?? '');
+        const active = supportActiveCalls.get(callId);
+        if (!active || active.record.status !== 'active') return;
+        const target = ws === active.callerWs ? active.staffWs : ws === active.staffWs ? active.callerWs : null;
+        if (target) {
+          sendSupportWsJson(target, msg);
+        }
+        return;
+      }
+
+      if (msg.type === 'chat:send') {
+        const callId = String(msg.callId ?? boundCallId ?? '');
+        const text = String(msg.text ?? '').trim().slice(0, 1000);
+        if (!text) return;
+        const active = supportActiveCalls.get(callId);
+        if (!active) return;
+        const isStaffSender = Boolean(staffInfo && ws === active.staffWs);
+        const isCallerSender = ws === active.callerWs;
+        if (!isStaffSender && !isCallerSender) return;
+        const chatMsg: SupportCallMessage = {
+          id: makeId('cmsg'),
+          sender: isStaffSender ? 'staff' : 'student',
+          sender_name: isStaffSender ? staffInfo!.name : active.record.caller_name,
+          text,
+          ts: Date.now(),
+        };
+        active.record.messages = [...active.record.messages, chatMsg].slice(-80);
+        const db = loadDb();
+        let updatedStudent: Student | null = null;
+        if (isStaffSender) {
+          const nowIso = new Date().toISOString();
+          active.record.reply_message = text;
+          active.record.replied_at = nowIso;
+          active.record.replied_by_name = staffInfo!.name;
+          if (active.record.student_id || active.record.reference_code) {
+            const st = db.students.find(
+              (s) =>
+                (active.record.student_id && s.id === active.record.student_id) ||
+                (active.record.reference_code &&
+                  s.id.toUpperCase() === active.record.reference_code.toUpperCase())
+            );
+            if (st) {
+              st.website_reply = text;
+              st.website_replied_at = nowIso;
+              st.website_replied_by = staffInfo!.userId;
+              updatedStudent = st;
+            }
+          }
+        }
+        persistSupportCallRecord(db, active.record);
+        saveDb();
+        if (updatedStudent) {
+          broadcastStudentReplyUpdate(updatedStudent);
+        }
+        sendSupportWsJson(active.callerWs, { type: 'chat:message', callId, message: chatMsg });
+        sendSupportWsJson(active.staffWs, { type: 'chat:message', callId, message: chatMsg });
+        broadcastSupportStaff({ type: 'call:log-updated', call: active.record });
+      }
+    });
+
+    ws.on('close', () => {
+      if (staffInfo) {
+        supportStaffClients.delete(ws);
+        broadcastSupportPresence();
+      }
+      supportPublicSockets.delete(ws);
+      if (watchedRef && watchedEntry) {
+        const set = supportStudentWatchers.get(watchedRef);
+        if (set) {
+          set.delete(watchedEntry);
+          if (set.size === 0) supportStudentWatchers.delete(watchedRef);
+        }
+      }
+      if (boundCallId) {
+        const active = supportActiveCalls.get(boundCallId);
+        if (active && (active.callerWs === ws || active.staffWs === ws)) {
+          finalizeSupportCall(
+            active,
+            active.record.status === 'active' ? 'ended' : 'missed',
+            'disconnect'
+          );
+        }
+      }
+    });
   });
 
   wssLive.on('connection', (ws, req) => {
@@ -12023,9 +13142,16 @@ async function startServer() {
 
     const queued = room.signals.get(client.peerId) ?? [];
     if (queued.length > 0) {
-      room.signals.set(client.peerId, []);
+      const unsent: LiveSignalMsg[] = [];
       for (const sig of queued) {
-        sendWsJson(ws, { type: 'signal', signal: sig });
+        if (!sendWsJson(ws, { type: 'signal', signal: sig })) {
+          unsent.push(sig);
+        }
+      }
+      if (unsent.length > 0) {
+        room.signals.set(client.peerId, unsent);
+      } else {
+        room.signals.delete(client.peerId);
       }
     }
 
@@ -12221,8 +13347,8 @@ async function startServer() {
             b64: audioPcmB64,
             ts: Date.now(),
           });
-          if (room.universalRelay.audioChunks.length > 10) {
-            room.universalRelay.audioChunks.splice(0, room.universalRelay.audioChunks.length - 10);
+          if (room.universalRelay.audioChunks.length > 24) {
+            room.universalRelay.audioChunks.splice(0, room.universalRelay.audioChunks.length - 24);
           }
           latestAudio = {
             seq: room.universalRelay.audioSeq,
@@ -12230,20 +13356,32 @@ async function startServer() {
             b64: audioPcmB64,
           };
         }
-        broadcastToLiveViewers(
-          room,
-          {
-            type: 'av-frame',
-            sessionId: sid,
-            mode: room.broadcast.mode,
-            frameSeq: room.universalRelay.frameSeq,
-            frameMime: room.universalRelay.frameMime,
-            ...(frameB64 ? { frameB64 } : {}),
-            latestAudioSeq: room.universalRelay.audioSeq,
-            ...(latestAudio ? { audioChunk: latestAudio } : {}),
-          },
-          { avOnly: true }
-        );
+        const avPayload = {
+          type: 'av-frame',
+          sessionId: sid,
+          mode: room.broadcast.mode,
+          frameSeq: room.universalRelay.frameSeq,
+          frameMime: room.universalRelay.frameMime,
+          ...(frameB64 ? { frameB64 } : {}),
+          latestAudioSeq: room.universalRelay.audioSeq,
+          ...(latestAudio ? { audioChunk: latestAudio } : {}),
+        };
+        const audioOnlyFallback =
+          frameB64 && latestAudio
+            ? {
+                type: 'av-frame',
+                sessionId: sid,
+                mode: room.broadcast.mode,
+                frameSeq: room.universalRelay.frameSeq,
+                frameMime: room.universalRelay.frameMime,
+                latestAudioSeq: room.universalRelay.audioSeq,
+                audioChunk: latestAudio,
+              }
+            : undefined;
+        broadcastToLiveViewers(room, avPayload, {
+          avOnly: true,
+          ...(audioOnlyFallback ? { fallbackAudioOnlyData: audioOnlyFallback } : {}),
+        });
         return;
       }
 
@@ -13246,7 +14384,30 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     }
   };
 
-  setInterval(runBackgroundQuranStudyPushCheck, 45_000);
+  const pushCheckTimer = setInterval(runBackgroundQuranStudyPushCheck, 45_000);
+  pushCheckTimer.unref();
+
+  httpServer.on('error', (err) => {
+    console.error('[httpServer:error]', err);
+  });
+
+  const shutdownGracefully = () => {
+    try {
+      clearInterval(pushCheckTimer);
+      httpServer.close(() => {
+        process.exit(0);
+      });
+      const forceExit = setTimeout(() => process.exit(0), 2000);
+      forceExit.unref();
+    } catch {
+      process.exit(0);
+    }
+  };
+  process.once('SIGTERM', shutdownGracefully);
+  process.once('SIGINT', shutdownGracefully);
+  process.on('unhandledRejection', (reason) => {
+    console.error('[server:unhandledRejection]', reason);
+  });
 
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${port}`);
@@ -13254,4 +14415,7 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[server:startup-error]', err);
+  process.exit(1);
+});

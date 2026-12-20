@@ -224,7 +224,9 @@ export function CenterVoiceAssistantBot() {
         return;
       }
 
-      setLoadingTtsId(msgId);
+      if (force) {
+        setLoadingTtsId(msgId);
+      }
       try {
         const ttsReq = apiFetch<{ audioBase64?: string; mimeType?: string }>(
           '/api/quran/coach-tts',
@@ -239,7 +241,7 @@ export function CenterVoiceAssistantBot() {
         );
         const res = await Promise.race([
           ttsReq,
-          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3200)),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), force ? 8500 : 7000)),
         ]);
         if (speechSeqRef.current !== mySeq) return;
         if (res?.audioBase64) {
@@ -247,6 +249,7 @@ export function CenterVoiceAssistantBot() {
           ttsCacheRef.current.set(cacheKey, dataUri);
           setLoadingTtsId(null);
           setSpeakingMsgId(msgId);
+          audio.preload = 'auto';
           audio.src = dataUri;
           audio.onended = () => {
             if (speechSeqRef.current === mySeq) setSpeakingMsgId(null);
@@ -257,18 +260,17 @@ export function CenterVoiceAssistantBot() {
           await audio.play().catch(() => {
             if (speechSeqRef.current === mySeq) {
               setSpeakingMsgId(null);
-              speakBrowserFallback(clean, ttsLang);
             }
           });
           return;
         }
       } catch {
-        // fall back below
+        // fall back only on explicit user listen click
       } finally {
         if (speechSeqRef.current === mySeq) setLoadingTtsId(null);
       }
 
-      if (speechSeqRef.current === mySeq) {
+      if (force && speechSeqRef.current === mySeq) {
         setSpeakingMsgId(msgId);
         speakBrowserFallback(clean, ttsLang, () => {
           if (speechSeqRef.current === mySeq) setSpeakingMsgId(null);
@@ -286,12 +288,15 @@ export function CenterVoiceAssistantBot() {
 
       if (
         t.includes('ገንቢ') ||
+        t.includes('የሰራ') ||
         t.includes('developer') ||
         t.includes('designer') ||
-        t.includes('የሰራው') ||
         t.includes('alfelah.ai.studio') ||
         t.includes('المطور') ||
-        t.includes('ቴሌግራም ቦት')
+        t.includes('ቴሌግራም ቦት') ||
+        t.includes('ቦት') ||
+        t.includes('ዌብሳይት') ||
+        t.includes('website')
       ) {
         const text =
           lang === 'en'
@@ -312,10 +317,23 @@ export function CenterVoiceAssistantBot() {
         t.includes('ምዝገባ') ||
         t.includes('መመዝገብ') ||
         t.includes('ክፍያ') ||
+        t.includes('ዋጋ') ||
+        t.includes('ስንት') ||
         t.includes('ብር') ||
+        t.includes('ነፃ') ||
+        t.includes('ነጻ') ||
+        t.includes('ሙከራ') ||
+        t.includes('ሰዓት') ||
+        t.includes('ኡስታዝ') ||
         t.includes('enroll') ||
         t.includes('register') ||
         t.includes('fee') ||
+        t.includes('price') ||
+        t.includes('cost') ||
+        t.includes('trial') ||
+        t.includes('free') ||
+        t.includes('schedule') ||
+        t.includes('ustaz') ||
         t.includes('تسجيل')
       ) {
         const text =
@@ -483,6 +501,88 @@ export function CenterVoiceAssistantBot() {
         return { text, spokenText: text };
       }
 
+      if (
+        t.includes('ቦታ') ||
+        t.includes('የት') ||
+        t.includes('አዲስ አበባ') ||
+        t.includes('ኦንላይን') ||
+        t.includes('በአካል') ||
+        t.includes('location') ||
+        t.includes('where') ||
+        t.includes('online')
+      ) {
+        const text =
+          lang === 'en'
+            ? `Al-Falah Center teaches both in-person in Addis Ababa and live online 1-on-1 worldwide at your preferred time. Contact: ${phone}`
+            : `አል-ፈላህ ማዕከል በአዲስ አበባ በአካልና ከየትኛውም ቦታ በኦንላይን 1-ለ-1 በመረጡት ሰዓት ያስተምራል። ስልክ/ዋትስአፕ፦ ${phone}`;
+        return {
+          text,
+          spokenText: text,
+          route: '/#register',
+          actionLabel: lang === 'en' ? 'Register Now' : 'አሁን ይመዝገቡ',
+        };
+      }
+
+      if (
+        t.includes('ልጅ') ||
+        t.includes('ህፃን') ||
+        t.includes('ሴት') ||
+        t.includes('እህት') ||
+        t.includes('kid') ||
+        t.includes('women') ||
+        t.includes('female')
+      ) {
+        const text =
+          lang === 'en'
+            ? 'Yes! We offer dedicated 1-on-1 classes for children, youth, and sisters with certified male and female Ustazs at flexible schedules.'
+            : 'አዎ! ለልጆች፣ ለወጣቶችና ለእህቶች በልምድ ያላቸው ወንድና ሴት ኡስታዞች በሚመችዎት ሰዓት 1-ለ-1 ትምህርት እንሰጣለን።';
+        return {
+          text,
+          spokenText: text,
+          route: '/#register',
+          actionLabel: lang === 'en' ? 'Book Free Trial' : 'ነፃ ሙከራ ይያዙ',
+        };
+      }
+
+      if (
+        t.includes('እንዴት') ||
+        t.includes('እገዛ') ||
+        t.includes('help') ||
+        t.includes('start') ||
+        t.includes('ጀምር')
+      ) {
+        const text =
+          lang === 'en'
+            ? 'To start: 1) Try Quran (/quran), Nooraniya (/nooraniya), Kitab (/kitab), or Adhkar (/adhkar) free right now. 2) Tap Register (/#register) to book a free live trial class.'
+            : 'ለመጀመር፦ 1) ቁርዓን (/quran)፣ ኑራንያ (/nooraniya)፣ ኪታብ (/kitab) ወይም አዝካር (/adhkar) በነፃ አሁኑኑ ይጠቀሙ። 2) የቀጥታ ነፃ ሙከራ ክላስ ለመያዝ ምዝገባ (/#register) ይጫኑ።';
+        return {
+          text,
+          spokenText: text,
+          route: '/#register',
+          actionLabel: lang === 'en' ? 'Open Registration' : 'ወደ ምዝገባ ሂድ',
+        };
+      }
+
+      if (
+        t.includes('አስተማሪ') ||
+        t.includes('መምህር') ||
+        t.includes('teacher') ||
+        t.includes('ኮርስ') ||
+        t.includes('ትምህርት') ||
+        t.includes('course')
+      ) {
+        const text =
+          lang === 'en'
+            ? `Al-Falah offers 1-on-1 & group classes with qualified male and female Ustazs (${activeCourseList}). You can choose your schedule & Ustaz and switch anytime.`
+            : `በአል-ፈላህ ማዕከል ልምድ ያላቸው ወንድና ሴት ኡስታዞች ${activeCourseList} ያስተምራሉ። በመረጡት ሰዓትና ኡስታዝ መማርና ካልተመችዎትም መቀየር ይችላሉ።`;
+        return {
+          text,
+          spokenText: text,
+          route: '/#register',
+          actionLabel: lang === 'en' ? 'Open Registration' : 'ወደ ምዝገባ ሂድ',
+        };
+      }
+
       return null;
     },
     [activeCourseList, email, lang, phone, telegramUrl, whatsapp]
@@ -528,7 +628,7 @@ export function CenterVoiceAssistantBot() {
 
       setBusy(true);
       try {
-        const res = await apiFetch<{
+        const assistantReq = apiFetch<{
           answer: string;
           spokenSummary?: string;
           route?: string;
@@ -538,12 +638,18 @@ export function CenterVoiceAssistantBot() {
           body: JSON.stringify({
             question: clean,
             language: lang,
-            history: nextHistory.slice(-6).map((m) => ({
+            history: nextHistory.slice(-4).map((m) => ({
               role: m.sender === 'user' ? 'user' : 'assistant',
               text: m.text,
             })),
           }),
         });
+        const res = await Promise.race([
+          assistantReq,
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error('ASSISTANT_TIMEOUT')), 4000)
+          ),
+        ]);
         const botId = `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const answerText = res.answer || '';
         const spokenText = res.spokenSummary || answerText;
@@ -664,7 +770,7 @@ export function CenterVoiceAssistantBot() {
           aria-label="የቁርአን ማዕከል ድምፅ ረዳት ቦት"
           className={cn(
             'fixed end-4 z-50 inline-flex min-h-[46px] items-center gap-2 rounded-full bg-[#14532d] px-4 py-2.5 text-sm font-semibold text-white shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition-transform hover:scale-[1.03] hover:bg-[#166534] active:scale-[0.98]',
-            hasMobileBottomBar ? 'bottom-[74px] md:bottom-5' : 'bottom-5'
+            hasMobileBottomBar ? 'bottom-4 md:bottom-5' : 'bottom-5'
           )}
         >
           <Volume2 className="size-4 shrink-0 text-[#86EFAC]" />
@@ -679,7 +785,7 @@ export function CenterVoiceAssistantBot() {
           aria-label="የቁርአን ማዕከል ረዳት"
           className={cn(
             'fixed end-3 start-3 z-50 flex max-h-[78vh] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-[0_14px_38px_rgba(0,0,0,0.26)] sm:start-auto sm:end-5 sm:w-[360px]',
-            hasMobileBottomBar ? 'bottom-[74px] md:bottom-5' : 'bottom-4 md:bottom-5'
+            hasMobileBottomBar ? 'bottom-4 md:bottom-5' : 'bottom-4 md:bottom-5'
           )}
         >
           {/* Header */}

@@ -3,6 +3,18 @@ import { isAdminOrOwnerRole } from '../shared/roles.ts';
 import { EFFECTIVE_FIREBASE_PROJECT_ID } from './firebase.ts';
 import { useFirebase } from './firebaseProvider.tsx';
 import { useI18n } from './i18n.tsx';
+import {
+  buildApiCacheKey,
+  enqueueOfflineMutation,
+  flushOfflineOutbox,
+  getCachedApiResponse,
+  isBrowserOnline,
+  isNetworkLikeError,
+  onOfflineSyncComplete,
+  setCachedApiResponse,
+  shouldCacheApiGet,
+  shouldQueueApiMutation,
+} from './offlineStore.ts';
 import type {
   Course,
   LeaveReason,
@@ -77,26 +89,77 @@ export function resolveApiUrl(path: string): string {
 
 export async function apiFetch<T>(
   path: string,
-  options: RequestInit & { role?: Role } = {}
+  options: RequestInit & {
+    role?: Role;
+    skipOfflineCache?: boolean;
+    disableOfflineQueue?: boolean;
+    offlineDedupeKey?: string;
+  } = {}
 ): Promise<T> {
+  const { skipOfflineCache, disableOfflineQueue, offlineDedupeKey, ...fetchOpts } = options;
+  const method = (fetchOpts.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const canCacheGet = isGet && !skipOfflineCache && shouldCacheApiGet(path);
+  const canQueueWrite =
+    !isGet &&
+    !disableOfflineQueue &&
+    shouldQueueApiMutation(path, method, fetchOpts.body);
+  const cacheKey = buildApiCacheKey(path, fetchOpts.role);
+  const bodyStr = typeof fetchOpts.body === 'string' ? fetchOpts.body : undefined;
+  const resolvedUrl = resolveApiUrl(path);
+
+  const enqueueAndReturn = async (): Promise<T> => {
+    const queued = await enqueueOfflineMutation({
+      url: resolvedUrl,
+      method,
+      body: bodyStr,
+      role: fetchOpts.role,
+      dedupeKey: offlineDedupeKey,
+    });
+    return { ok: true, offlineQueued: true, queuedId: queued.id } as unknown as T;
+  };
+
+  if (!isBrowserOnline()) {
+    if (canCacheGet) {
+      const cached = await getCachedApiResponse<T>(cacheKey);
+      if (cached !== null) return cached;
+    }
+    if (canQueueWrite) {
+      return enqueueAndReturn();
+    }
+  }
+
   const token = getStoredToken();
-  const headers = new Headers(options.headers);
-  if (!headers.has('Content-Type') && options.body) {
+  const headers = new Headers(fetchOpts.headers);
+  if (!headers.has('Content-Type') && fetchOpts.body) {
     headers.set('Content-Type', 'application/json');
   }
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  if (options.role) headers.set('x-active-role', options.role);
+  if (fetchOpts.role) headers.set('x-active-role', fetchOpts.role);
 
-  const res = await fetch(resolveApiUrl(path), { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(resolvedUrl, { ...fetchOpts, headers });
+  } catch (networkErr) {
+    if (canCacheGet) {
+      const cached = await getCachedApiResponse<T>(cacheKey);
+      if (cached !== null) return cached;
+    }
+    if (canQueueWrite && isNetworkLikeError(networkErr)) {
+      return enqueueAndReturn();
+    }
+    throw new ApiError('OFFLINE_UNAVAILABLE', 0);
+  }
+
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const rawText = await res.text();
-  let data: { error?: string; allowedRoles?: Role[]; detailCode?: string } = {};
+  let data: { error?: string; allowedRoles?: Role[]; detailCode?: string; offline?: boolean } = {};
   let parsedJson = false;
   if (rawText.trim()) {
     try {
       const parsed = JSON.parse(rawText);
       if (parsed && typeof parsed === 'object') {
-        data = parsed as { error?: string; allowedRoles?: Role[]; detailCode?: string };
+        data = parsed as typeof data;
         parsedJson = true;
       }
     } catch {
@@ -108,6 +171,17 @@ export async function apiFetch<T>(
     if (res.status === 401 && path.startsWith('/api/bootstrap')) {
       setStoredToken(null);
     }
+    const isOfflineFallbackStatus =
+      data.offline === true || res.status === 502 || res.status === 503 || res.status === 504;
+    if (isOfflineFallbackStatus) {
+      if (canCacheGet) {
+        const cached = await getCachedApiResponse<T>(cacheKey);
+        if (cached !== null) return cached;
+      }
+      if (canQueueWrite) {
+        return enqueueAndReturn();
+      }
+    }
     throw new ApiError(
       data.error || (!parsedJson && contentType.includes('text/html') ? 'API_UNAVAILABLE' : `Request failed (${res.status})`),
       res.status,
@@ -117,7 +191,15 @@ export async function apiFetch<T>(
   }
 
   if (!parsedJson || contentType.includes('text/html')) {
+    if (canCacheGet) {
+      const cached = await getCachedApiResponse<T>(cacheKey);
+      if (cached !== null) return cached;
+    }
     throw new ApiError('API_UNAVAILABLE', res.status || 502);
+  }
+
+  if (canCacheGet) {
+    void setCachedApiResponse(cacheKey, data);
   }
   return data as T;
 }
@@ -285,8 +367,22 @@ export function AppDataProvider({
   );
 
   const refresh = useCallback(async () => {
+    const cacheKey = buildApiCacheKey(`/api/bootstrap?role=${role}`, role);
     const needsFirebaseWait = !getStoredToken() && isAdminOrOwnerRole(role) && !authReady;
     try {
+      const cachedBootstrap = await getCachedApiResponse<BootstrapData>(cacheKey);
+      if (cachedBootstrap && cachedBootstrap.user && Array.isArray(cachedBootstrap.notifications)) {
+        setData((prev) => prev ?? normalizeBootstrap(cachedBootstrap));
+        setLoading(false);
+      }
+
+      if (!isBrowserOnline()) {
+        if (cachedBootstrap) {
+          setError(null);
+        }
+        return;
+      }
+
       if (!getStoredToken()) {
         if (needsFirebaseWait) return;
         if (firebaseUser && isAdminOrOwnerRole(role)) {
@@ -314,6 +410,14 @@ export function AppDataProvider({
       setData(normalizeBootstrap(res));
       setError(null);
     } catch (err) {
+      if (isNetworkLikeError(err)) {
+        const cachedBootstrap = await getCachedApiResponse<BootstrapData>(cacheKey);
+        if (cachedBootstrap && cachedBootstrap.user && Array.isArray(cachedBootstrap.notifications)) {
+          setData(normalizeBootstrap(cachedBootstrap));
+          setError(null);
+          return;
+        }
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!needsFirebaseWait) {
@@ -325,7 +429,23 @@ export function AppDataProvider({
   useEffect(() => {
     prevCountsRef.current = null;
     setLoading(true);
-    refresh();
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const unsub = onOfflineSyncComplete(({ synced }) => {
+      if (synced > 0) {
+        void refresh();
+      }
+    });
+    const onReconnect = () => {
+      void flushOfflineOutbox(getStoredToken).then(() => refresh());
+    };
+    window.addEventListener('online', onReconnect);
+    return () => {
+      unsub();
+      window.removeEventListener('online', onReconnect);
+    };
   }, [refresh]);
 
   useEffect(() => {

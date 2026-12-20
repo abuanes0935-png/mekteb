@@ -14,6 +14,15 @@ interface SwExtendableEvent extends Event {
   waitUntil: (promise: Promise<unknown>) => void;
 }
 
+interface SwFetchEvent extends SwExtendableEvent {
+  request: Request;
+  respondWith: (response: Promise<Response> | Response) => void;
+}
+
+interface SwMessageEvent extends SwExtendableEvent {
+  data?: { type?: string; urls?: string[] } | null;
+}
+
 interface SwPushMessageData {
   text: () => string;
   json: () => unknown;
@@ -43,7 +52,11 @@ interface SwGlobalScope {
 
 declare const self: SwGlobalScope;
 
-const CACHE_NAME = 'alfalah-shell-v2';
+const SHELL_CACHE = 'alfalah-shell-v3';
+const RUNTIME_CACHE = 'alfalah-runtime-v3';
+const FONTS_CACHE = 'alfalah-fonts-v3';
+const API_CACHE = 'alfalah-api-v3';
+const ACTIVE_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, FONTS_CACHE, API_CACHE]);
 
 const rawManifest = self.__WB_MANIFEST;
 const precacheEntries = Array.isArray(rawManifest) ? rawManifest : [];
@@ -57,23 +70,68 @@ function sanitizeRelativeUrl(raw: unknown): string {
   return trimmed;
 }
 
+function isCacheableApiPath(pathname: string): boolean {
+  if (!pathname.startsWith('/api/')) return false;
+  const blockedPrefixes = [
+    '/api/health',
+    '/api/live/relay',
+    '/api/live/public/relay',
+    '/api/live/signal',
+    '/api/live/public/signal',
+    '/api/live/captions',
+    '/api/live/ws',
+    '/api/support-call',
+    '/api/push/',
+    '/api/auth/',
+    '/api/ai/',
+  ];
+  return !blockedPrefixes.some((p) => pathname.startsWith(p));
+}
+
+function isStaticAssetPath(pathname: string): boolean {
+  return /\.(?:js|mjs|cjs|css|png|jpg|jpeg|webp|gif|svg|ico|woff|woff2|ttf|otf|pdf|mp3|m4a|ogg|wav|json|webmanifest)$/i.test(
+    pathname
+  );
+}
+
+async function fetchWithTimeout(request: Request, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(request, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function cacheInBatches(cache: Cache, urls: string[], batchSize = 10): Promise<void> {
+  for (let i = 0; i < urls.length; i += batchSize) {
+    const batch = urls.slice(i, i + batchSize);
+    await Promise.allSettled(
+      batch.map(async (url) => {
+        try {
+          const resp = await fetch(url, { cache: 'no-cache' });
+          if (resp.ok && resp.status === 200) {
+            await cache.put(url, resp);
+          }
+        } catch {
+          // ignore individual asset failure
+        }
+      })
+    );
+  }
+}
+
 self.addEventListener('install', (event: SwExtendableEvent) => {
   void self.skipWaiting();
-  if (precacheEntries.length === 0) return;
-  const urls = precacheEntries
+  const manifestUrls = precacheEntries
     .map((entry) => (typeof entry === 'string' ? entry : entry?.url))
     .filter((u): u is string => Boolean(u && !u.endsWith('.map')));
-  if (urls.length === 0) return;
+  const coreUrls = Array.from(new Set(['/', ...manifestUrls]));
   event.waitUntil(
     caches
-      .open(CACHE_NAME)
-      .then((cache) =>
-        Promise.all(
-          urls.slice(0, 60).map((url) =>
-            cache.add(url).catch(() => undefined)
-          )
-        )
-      )
+      .open(SHELL_CACHE)
+      .then((cache) => cacheInBatches(cache, coreUrls, 10))
       .catch(() => undefined)
   );
 });
@@ -85,13 +143,206 @@ self.addEventListener('activate', (event: SwExtendableEvent) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== CACHE_NAME && k.startsWith('alfalah-shell'))
+            .filter((k) => k.startsWith('alfalah-') && !ACTIVE_CACHES.has(k))
             .map((k) => caches.delete(k))
         )
       )
       .then(() => self.clients.claim())
       .catch(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event: SwMessageEvent) => {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'SKIP_WAITING') {
+    void self.skipWaiting();
+    return;
+  }
+  if (data.type === 'PREFETCH_OFFLINE_PACK' && Array.isArray(data.urls)) {
+    const safeUrls = data.urls
+      .filter((u): u is string => typeof u === 'string' && u.startsWith('/') && !u.startsWith('//'))
+      .slice(0, 30);
+    if (safeUrls.length === 0) return;
+    event.waitUntil(
+      Promise.all([
+        caches.open(SHELL_CACHE).then((c) =>
+          cacheInBatches(
+            c,
+            safeUrls.filter((u) => !u.startsWith('/api/')),
+            4
+          )
+        ),
+        caches.open(API_CACHE).then((c) =>
+          cacheInBatches(
+            c,
+            safeUrls.filter((u) => u.startsWith('/api/') && isCacheableApiPath(u.split('?')[0])),
+            4
+          )
+        ),
+      ]).catch(() => undefined)
+    );
+  }
+});
+
+self.addEventListener('fetch', (event: SwFetchEvent) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  // Bypass Range requests (partial 206 responses cannot be stored in Cache API)
+  if (req.headers.has('range')) return;
+
+  let url: URL;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  // Google Fonts: CacheFirst for crisp Amharic/Arabic/Latin offline typography
+  if (
+    url.origin === 'https://fonts.googleapis.com' ||
+    url.origin === 'https://fonts.gstatic.com'
+  ) {
+    event.respondWith(
+      caches.open(FONTS_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        try {
+          const resp = await fetch(req);
+          if (resp.ok || resp.type === 'opaque') {
+            void cache.put(req, resp.clone());
+          }
+          return resp;
+        } catch {
+          return cached || new Response('', { status: 504 });
+        }
+      })
+    );
+    return;
+  }
+
+  // Only intercept same-origin requests for shell, API, and assets
+  if (url.origin !== self.location.origin) return;
+
+  // Never intercept service worker, HMR, or WebSocket upgrade endpoints
+  if (
+    url.pathname.startsWith('/ws/') ||
+    url.pathname.startsWith('/@vite') ||
+    url.pathname.startsWith('/@react-refresh') ||
+    url.pathname === '/sw.js' ||
+    url.pathname === '/dev-sw.js'
+  ) {
+    return;
+  }
+
+  // 1. SPA HTML Navigation requests -> NetworkFirst with instant cached SPA shell fallback
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      (async () => {
+        const shellCache = await caches.open(SHELL_CACHE);
+        try {
+          const resp = await fetchWithTimeout(req, 4500);
+          if (resp.ok && resp.status === 200) {
+            void shellCache.put(url.pathname, resp.clone());
+            if (url.pathname === '/') {
+              void shellCache.put('/', resp.clone());
+            }
+          }
+          return resp;
+        } catch {
+          return (
+            (await shellCache.match(url.pathname)) ||
+            (await shellCache.match('/')) ||
+            (await shellCache.match('/index.html')) ||
+            new Response(
+              '<!doctype html><html lang="am"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Al-Falah Center (Offline)</title></head><body style="font-family:sans-serif;text-align:center;padding:48px 20px;background:#fdfbf6;color:#1b3a34"><h1>አል-ፈላህ ማዕከል</h1><p>ኢንተርኔት አልተገኘም። እባክዎ ኢንተርኔት ሲመለስ እንደገና ይሞክሩ።</p><button onclick="location.reload()" style="margin-top:16px;padding:10px 20px;border:0;border-radius:10px;background:#1b3a34;color:#fff;font-size:15px">እንደገና ሞክር / Retry</button></body></html>',
+              { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+            )
+          );
+        }
+      })()
+    );
+    return;
+  }
+
+  // 2. Cacheable GET /api/* -> NetworkFirst (5s timeout) with cached JSON fallback
+  if (url.pathname.startsWith('/api/')) {
+    if (!isCacheableApiPath(url.pathname)) return;
+    event.respondWith(
+      caches.open(API_CACHE).then(async (cache) => {
+        try {
+          const resp = await fetchWithTimeout(req, 5000);
+          if (resp.ok && resp.status === 200) {
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('application/json')) {
+              void cache.put(req, resp.clone());
+            }
+          }
+          return resp;
+        } catch {
+          const cached = await cache.match(req);
+          if (cached) return cached;
+          return new Response(
+            JSON.stringify({ error: 'OFFLINE_NO_CACHE', offline: true }),
+            {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
+        }
+      })
+    );
+    return;
+  }
+
+  // 3. Static JS/CSS/Images/Fonts/PDF/Audio -> StaleWhileRevalidate (CacheFirst for hashed bundles & media)
+  if (isStaticAssetPath(url.pathname) || url.pathname.startsWith('/assets/')) {
+    const isImmutableMedia =
+      url.pathname.startsWith('/assets/') && !url.pathname.endsWith('.html');
+    event.respondWith(
+      caches.open(RUNTIME_CACHE).then(async (cache) => {
+        const cached = (await cache.match(req)) || (await caches.match(req));
+        const networkPromise = fetch(req)
+          .then((resp) => {
+            if (resp.ok && resp.status === 200) {
+              void cache.put(req, resp.clone());
+            }
+            return resp;
+          })
+          .catch(() => null);
+
+        if (cached && isImmutableMedia) {
+          void networkPromise;
+          return cached;
+        }
+        if (cached) {
+          void networkPromise;
+          return cached;
+        }
+        const net = await networkPromise;
+        return net || new Response('', { status: 504 });
+      })
+    );
+    return;
+  }
+
+  // 4. Dev-mode ES modules (/src/*) -> NetworkFirst with runtime cache fallback so dev offline reloads work too
+  if (url.pathname.startsWith('/src/') || url.pathname.startsWith('/node_modules/')) {
+    event.respondWith(
+      caches.open(RUNTIME_CACHE).then(async (cache) => {
+        try {
+          const resp = await fetchWithTimeout(req, 5000);
+          if (resp.ok && resp.status === 200) {
+            void cache.put(req, resp.clone());
+          }
+          return resp;
+        } catch {
+          return (await cache.match(req)) || new Response('', { status: 504 });
+        }
+      })
+    );
+  }
 });
 
 self.addEventListener('push', (event: SwPushEvent) => {

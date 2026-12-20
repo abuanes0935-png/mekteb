@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, Link2, Pencil, Plus, ShieldOff, Trash2, WandSparkles } from 'lucide-react';
+import { Check, Copy, Link2, Pencil, Plus, ShieldOff, Trash2, WandSparkles } from 'lucide-react';
 import { useParams } from 'react-router-dom';
-import { AdminSecurityModal } from '../components/AdminSecurityModal.tsx';
 import {
   Button,
   Card,
@@ -81,7 +80,6 @@ export function UsersPage() {
   const [linkBusyId, setLinkBusyId] = useState<string | null>(null);
   const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
   const [manualLinkModal, setManualLinkModal] = useState<{ name: string; url: string } | null>(null);
-  const [adminSecurityOpen, setAdminSecurityOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -307,18 +305,10 @@ export function UsersPage() {
         title={t('users')}
         sub={t('usersSub')}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {isAdminOrOwnerRole(activeRole) && appData?.user?.id && (
-              <Button variant="outline" onClick={() => setAdminSecurityOpen(true)}>
-                <KeyRound className="size-4" />
-                {t('adminSecurityCenter')}
-              </Button>
-            )}
-            <Button onClick={openNew}>
-              <Plus className="size-4" />
-              {t('newAccount')}
-            </Button>
-          </div>
+          <Button onClick={openNew}>
+            <Plus className="size-4" />
+            {t('newAccount')}
+          </Button>
         }
       />
 
@@ -859,15 +849,6 @@ export function UsersPage() {
         )}
       </Modal>
 
-      {isAdminOrOwnerRole(activeRole) && appData?.user?.id && (
-        <AdminSecurityModal
-          open={adminSecurityOpen}
-          onClose={() => setAdminSecurityOpen(false)}
-          role={activeRole}
-          userId={appData.user.id}
-          publicAppUrl={appData.publicAppUrl}
-        />
-      )}
     </div>
   );
 }

@@ -8,7 +8,9 @@ import {
   Gauge,
   Maximize2,
   MicOff,
+  Minimize2,
   Radio,
+  Scan,
   Users,
   Volume2,
   VolumeX,
@@ -25,6 +27,7 @@ import {
   type LiveWsIncomingMessage,
   type LiveWsPollData,
 } from '../lib/liveSocket.ts';
+import { useLiveFullscreen } from '../lib/useLiveFullscreen.ts';
 
 const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
@@ -149,6 +152,13 @@ export function PublicLivePlayer({
   roomIdRef.current = safeRoomId;
   const guestNameRef = useRef(cleanGuestName);
   guestNameRef.current = cleanGuestName;
+  const {
+    stageRef,
+    isFullscreen,
+    fillScreen,
+    toggleFullscreen,
+    toggleFillScreen,
+  } = useLiveFullscreen();
 
   const [streamMeta, setStreamMeta] = useState<PublicStreamMeta>({
     title_en: 'Al-Falah Direct Live Broadcast',
@@ -224,8 +234,10 @@ export function PublicLivePlayer({
     ((msg: Extract<LiveWsIncomingMessage, { type: 'av-frame' }>) => void) | null
   >(null);
 
-  const resolvedEmbed = resolveEmbedPlayer(streamMeta.is_live ? streamMeta.embed_url : undefined);
-  const isLive = streamMeta.is_live;
+  const resolvedEmbed = resolveEmbedPlayer(
+    streamMeta.is_live && !hostActive ? streamMeta.embed_url : undefined
+  );
+  const isLive = streamMeta.is_live || hostActive;
 
   const isPcIceConnected = (pc: RTCPeerConnection | null): boolean =>
     Boolean(
@@ -667,7 +679,8 @@ export function PublicLivePlayer({
           setCaptionState(res.captions);
         }
 
-        if (!res.liveStream?.is_live || !res.hostActive || Boolean(res.liveStream?.embed_url)) {
+        const effectiveLive = Boolean(res.liveStream?.is_live || res.hostActive);
+        if (!effectiveLive || !res.hostActive || (Boolean(res.liveStream?.embed_url) && !res.hostActive)) {
           viewerWaitingSinceRef.current = 0;
           viewerHostSessionRef.current = '';
           mseFailedRef.current = false;
@@ -799,7 +812,7 @@ export function PublicLivePlayer({
           if (msg.sessionId) viewerHostSessionRef.current = msg.sessionId;
           if (!viewerWaitingSinceRef.current) viewerWaitingSinceRef.current = Date.now();
           setInitialLoaded(true);
-          setStreamMeta((prev) => ({ ...prev, is_live: true }));
+          setStreamMeta((prev) => ({ ...prev, is_live: true, embed_url: '' }));
           setHostActive(true);
           if (msg.mode) setHostMode(msg.mode);
           if (msg.hostName !== undefined) setHostName(msg.hostName);
@@ -933,20 +946,30 @@ export function PublicLivePlayer({
     const advanceToLiveEdge = () => {
       const el = remoteVideoRef.current;
       if (!el || !el.buffered || el.buffered.length === 0) return;
+      if (sourceBuffer && !sourceBuffer.updating && el.buffered.length > 0) {
+        const oldestStart = el.buffered.start(0);
+        if (el.currentTime - oldestStart > 22) {
+          try {
+            sourceBuffer.remove(oldestStart, el.currentTime - 10);
+          } catch {
+            // ignore pruning error while decoder is busy
+          }
+        }
+      }
       const lastIdx = el.buffered.length - 1;
       const start = el.buffered.start(lastIdx);
       const end = el.buffered.end(lastIdx);
       const behind = end - el.currentTime;
-      if (el.currentTime < start - 0.1 || behind > 0.9) {
+      if (el.currentTime < start - 0.1 || behind > 2.8) {
         try {
-          el.currentTime = Math.max(start, end - 0.12);
+          el.currentTime = Math.max(start, end - 0.85);
           el.playbackRate = playbackSpeed;
         } catch {
           // ignore
         }
       } else if (playbackSpeed === 1) {
         try {
-          el.playbackRate = behind > 0.35 ? 1.08 : 1;
+          el.playbackRate = behind > 1.5 ? 1.04 : 1;
         } catch {
           // ignore
         }
@@ -1135,7 +1158,7 @@ export function PublicLivePlayer({
     }
     const audioCtx = universalAudioCtxRef.current;
     if (audioCtx) {
-      universalNextPlayTimeRef.current = audioCtx.currentTime + 0.03;
+      universalNextPlayTimeRef.current = audioCtx.currentTime + 0.16;
       if (!viewerEchoGuardedRef.current && audioCtx.state === 'suspended') {
         void audioCtx
           .resume()
@@ -1175,11 +1198,14 @@ export function PublicLivePlayer({
           setNeedsUnmute(true);
         }
         const nowTime = ctx.currentTime;
-        if (
-          universalNextPlayTimeRef.current < nowTime + 0.015 ||
-          universalNextPlayTimeRef.current - nowTime > 0.3
-        ) {
-          universalNextPlayTimeRef.current = nowTime + 0.03;
+        const underrun = universalNextPlayTimeRef.current < nowTime + 0.02;
+        const overrun = universalNextPlayTimeRef.current - nowTime > 1.4;
+        if (underrun || overrun) {
+          universalNextPlayTimeRef.current = nowTime + (overrun ? 0.22 : 0.16);
+          const rampSamples = Math.min(32, Math.floor(sampleCount / 4));
+          for (let i = 0; i < rampSamples; i++) {
+            chan[i] *= i / rampSamples;
+          }
         }
         const srcNode = ctx.createBufferSource();
         srcNode.buffer = audioBuf;
@@ -1416,19 +1442,63 @@ export function PublicLivePlayer({
             </span>
           )}
         </div>
-        {compact && (
-          <Link
-            to={fullViewTo}
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0284C7] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0369A1]"
-          >
-            <Maximize2 className="size-3.5" />
-            {t('openFullLivePage')}
-          </Link>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {(resolvedEmbed.src || ((remoteStream || relayUrl || universalActive) && hostActive)) && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={
+                isFullscreen
+                  ? lang === 'am'
+                    ? 'ከሙሉ ስክሪን ውጣ'
+                    : lang === 'ar'
+                      ? 'إنهاء ملء الشاشة'
+                      : 'Exit Fullscreen'
+                  : lang === 'am'
+                    ? 'ሙሉ ስክሪን'
+                    : lang === 'ar'
+                      ? 'ملء الشاشة'
+                      : 'Fullscreen'
+              }
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0284C7] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0369A1]"
+            >
+              {isFullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              <span>
+                {isFullscreen
+                  ? lang === 'am'
+                    ? 'ውጣ'
+                    : lang === 'ar'
+                      ? 'إنهاء'
+                      : 'Exit'
+                  : lang === 'am'
+                    ? 'ሙሉ ስክሪን'
+                    : lang === 'ar'
+                      ? 'ملء الشاشة'
+                      : 'Fullscreen'}
+              </span>
+            </button>
+          )}
+          {compact && (
+            <Link
+              to={fullViewTo}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+            >
+              <Maximize2 className="size-3.5" />
+              {t('openFullLivePage')}
+            </Link>
+          )}
+        </div>
       </div>
 
       {resolvedEmbed.src ? (
-        <div className="aspect-video w-full bg-black">
+        <div
+          ref={stageRef}
+          className={
+            isFullscreen
+              ? 'fixed inset-0 z-[90] h-[100dvh] w-[100dvw] bg-black'
+              : 'relative aspect-video w-full bg-black'
+          }
+        >
           <iframe
             key={resolvedEmbed.src}
             src={resolvedEmbed.src}
@@ -1437,14 +1507,45 @@ export function PublicLivePlayer({
             allowFullScreen
             className="h-full w-full border-0"
           />
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            style={
+              isFullscreen
+                ? { top: 'max(12px, env(safe-area-inset-top))', right: 'max(12px, env(safe-area-inset-right))' }
+                : undefined
+            }
+            className="absolute right-3 top-3 z-30 inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+          >
+            {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            <span>
+              {isFullscreen
+                ? lang === 'am'
+                  ? 'ውጣ'
+                  : lang === 'ar'
+                    ? 'إنهاء'
+                    : 'Exit'
+                : lang === 'am'
+                  ? 'ሙሉ ስክሪን'
+                  : lang === 'ar'
+                    ? 'ملء الشاشة'
+                    : 'Fullscreen'}
+            </span>
+          </button>
         </div>
       ) : (remoteStream || relayUrl || universalActive) && hostActive ? (
         <div>
           <div
+            ref={stageRef}
             onClick={() => {
               if (needsUnmute) handleUnmuteViewer();
             }}
-            className="relative aspect-video w-full bg-black"
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-[90] flex h-[100dvh] w-[100dvw] items-center justify-center bg-black'
+                : 'relative aspect-video w-full bg-black'
+            }
           >
             {(remoteStream || relayUrl) && (
               <video
@@ -1452,14 +1553,14 @@ export function PublicLivePlayer({
                 autoPlay
                 playsInline
                 controls
-                className="h-full w-full object-contain"
+                className={`h-full w-full ${fillScreen ? 'object-cover' : 'object-contain'}`}
               />
             )}
             {!remoteStream && !relayUrl && universalActive && hostMode !== 'audio' && universalFrameUrl && (
               <img
                 src={universalFrameUrl}
                 alt={title}
-                className="h-full w-full object-contain"
+                className={`h-full w-full ${fillScreen ? 'object-cover' : 'object-contain'}`}
               />
             )}
             {((remoteStream && remoteStream.getVideoTracks().every((tr) => tr.readyState === 'ended')) ||
@@ -1470,7 +1571,7 @@ export function PublicLivePlayer({
                   src={CENTER_LOGO_URL}
                   alt={t('appName')}
                   referrerPolicy="no-referrer"
-                  className="mb-4 size-24 sm:size-28 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-[#D4AF37]/80"
+                  className="mb-4 size-24 sm:size-28 rounded-2xl bg-white p-0 object-cover shadow-lift ring-2 ring-[#D4AF37]"
                 />
                 <span className="inline-flex items-center gap-2 rounded-lg bg-emerald-600/95 px-3 py-1 text-xs font-bold text-white">
                   <Volume2 className="size-3.5" />
@@ -1520,6 +1621,65 @@ export function PublicLivePlayer({
                 {t('viewerPlayAudioButton')}
               </button>
             )}
+            <div
+              style={
+                isFullscreen
+                  ? { top: 'max(12px, env(safe-area-inset-top))', right: 'max(12px, env(safe-area-inset-right))' }
+                  : undefined
+              }
+              className="absolute right-3 top-3 z-30 flex items-center gap-2"
+            >
+              {isFullscreen && hostMode !== 'audio' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFillScreen();
+                  }}
+                  title={fillScreen ? 'Fit' : 'Fill'}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+                >
+                  <Scan className="size-4" />
+                  <span>
+                    {fillScreen
+                      ? lang === 'am'
+                        ? 'መጥን'
+                        : lang === 'ar'
+                          ? 'احتواء'
+                          : 'Fit'
+                      : lang === 'am'
+                        ? 'ሙላ'
+                        : lang === 'ar'
+                          ? 'ملء'
+                          : 'Fill'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleFullscreen();
+                }}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+              >
+                {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                <span>
+                  {isFullscreen
+                    ? lang === 'am'
+                      ? 'ውጣ'
+                      : lang === 'ar'
+                        ? 'إنهاء'
+                        : 'Exit'
+                    : lang === 'am'
+                      ? 'ሙሉ ስክሪን'
+                      : lang === 'ar'
+                        ? 'ملء الشاشة'
+                        : 'Fullscreen'}
+                </span>
+              </button>
+            </div>
           </div>
           {viewerEchoGuarded && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-300 bg-amber-50 px-4 py-2 text-xs">
@@ -1573,7 +1733,7 @@ export function PublicLivePlayer({
             src={CENTER_LOGO_URL}
             alt={t('appName')}
             referrerPolicy="no-referrer"
-            className="mb-4 size-24 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-[#D4AF37]/80"
+            className="mb-4 size-24 rounded-2xl bg-white p-0 object-cover shadow-lift ring-2 ring-[#D4AF37]"
           />
           <span className="inline-flex items-center gap-2 rounded-lg border border-white/25 bg-white/15 px-3 py-1 text-xs font-bold tracking-wider text-white backdrop-blur-xs">
             <Radio className={`size-3.5 ${hostActive ? 'animate-pulse text-rose-300' : 'text-[#F0CE68]'}`} />

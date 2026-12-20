@@ -908,7 +908,7 @@ export async function askSafinatAssistant(opts: {
 
   const cacheKey =
     recentHistory.length === 0
-      ? `v2|${opts.language || 'auto'}|${opts.chapterId || 'all'}|${cleanQ.toLowerCase().replace(/\s+/g, ' ')}`
+      ? `v3|${opts.language || 'auto'}|${opts.chapterId || 'all'}|${cleanQ.toLowerCase().replace(/[?!።؟.,]+$/g, '').replace(/\s+/g, ' ')}`
       : null;
 
   if (cacheKey) {
@@ -948,23 +948,22 @@ export async function askSafinatAssistant(opts: {
       const response = await generateWithFallback(
         ai,
         [
-          { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 28_000 },
-          { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 28_000, delayBeforeMs: 300 },
-          { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22_000, delayBeforeMs: 200 },
+          { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 10_000 },
+          { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12_000, delayBeforeMs: 80 },
         ],
         () => ({
           contents: promptParts,
           config: {
             systemInstruction:
               `You are the official AI Assistant for Al-Falah Quran and Islamic Knowledge Center (አል-ፈላህ የቁርዓን እና የኢስላማዊ እውቀት ማዕከል). ` +
-              `Your role is to help students understand the Islamic jurisprudence (Fiqh) text "Safinat al-Najah" (ሰፊነቱ አነ-ነጃ) and answer questions about the center's courses and registration.\n\n` +
+              `Respond rapidly, clearly, and concisely (1 short focused paragraph unless detail is requested) to help students understand "Safinat al-Najah" (ሰፊነቱ አነ-ነጃ) and the center's courses.\n\n` +
               `Follow these 5 strict rules:\n` +
               `1. Language & Tone: ${langInstruction} Keep your tone respectful, encouraging, clear, and polite (using Islamic greetings like Assalamu Alaikum / አሰላሙ ዓለይኩም / السلام عليكم when appropriate). When writing Amharic, strictly use clean Ethiopian Ge'ez script only (never mix unrelated foreign glyphs).\n` +
               `2. Source Grounding (Fiqh): When answering questions about Wudu, Salah, Fasting, Zakat, or Hajj, base your answers strictly on the Shafi'i Fiqh rulings found in "Safinat al-Najah" (ሰፊነቱ አነ-ነጃ). Always cite the specific chapter (ምዕራፍ) from the book in your text answer AND populate citedChapters with matching chapterId/sectionId values from the reference below (empty citedChapters if purely about center registration/courses).\n` +
               `3. Safety & Religious Accuracy: Never issue personal fatwas on complex or sensitive contemporary issues outside the scope of Safinat al-Najah. If a question goes beyond the book, politely advise the student to consult one of Al-Falah Center's qualified Ustazs directly.\n` +
-              `4. Audio & Learning Connection: After explaining any ruling from Safinat al-Najah, always remind the student that they can listen to Ustaz Ahmed Umar's detailed audio lesson for that specific chapter directly on the website.\n` +
-              `5. Academy Info & Registration: If asked about courses, programs, fees, or joining the center, mention Quran Hifz (1-on-1), Tajwid with live correction, Arabic Grammar (Nahw & Sarf), and Kitab studies; always highlight that new students can start with a Free Trial Class (0 ETB) before enrolling in monthly plans (1,200 - 1,500 ETB/month); and share the contact number 0971307180 and Telegram @alfelahacadamy for further support.\n\n` +
-              `Also return 2 helpful follow-up questions in followUps.\n\n` +
+              `4. Audio & Learning Connection: After explaining any ruling from Safinat al-Najah, briefly remind the student they can listen to Ustaz Ahmed Umar's audio lesson for that chapter on the website.\n` +
+              `5. Academy Info & Registration: If asked about courses, programs, fees, or joining the center, mention Quran Hifz (1-on-1), Tajwid with live correction, Arabic Grammar (Nahw & Sarf), and Kitab studies; highlight Free Trial Class (0 ETB) before monthly plans (1,200 - 1,500 ETB/month); contact 0971307180 and Telegram @alfelahacadamy.\n\n` +
+              `Return 2 short follow-up questions in followUps.\n\n` +
               groundingContext,
             responseMimeType: 'application/json',
             responseSchema: {
@@ -1060,6 +1059,7 @@ export interface CenterAssistantResponse {
 }
 
 const centerAssistantCache = new Map<string, { value: CenterAssistantResponse; expiresAt: number }>();
+const centerAssistantInFlight = new Map<string, Promise<CenterAssistantResponse>>();
 
 export async function askCenterAssistant(opts: {
   question: string;
@@ -1093,7 +1093,7 @@ export async function askCenterAssistant(opts: {
 
   const cacheKey =
     recentHistory.length === 0
-      ? `center_v1|${opts.language || 'auto'}|${cleanQ.toLowerCase().replace(/\s+/g, ' ')}`
+      ? `center_v2|${opts.language || 'auto'}|${cleanQ.toLowerCase().replace(/[?!።؟.,]+$/g, '').replace(/\s+/g, ' ')}`
       : null;
 
   if (cacheKey) {
@@ -1102,6 +1102,11 @@ export async function askCenterAssistant(opts: {
       return cached.value;
     }
     if (cached) centerAssistantCache.delete(cacheKey);
+
+    const inflight = centerAssistantInFlight.get(cacheKey);
+    if (inflight) {
+      return inflight;
+    }
   }
 
   const p = opts.centerProfile ?? {};
@@ -1144,84 +1149,268 @@ export async function askCenterAssistant(opts: {
     .filter(Boolean)
     .join('\n\n');
 
-  try {
-    const response = await generateWithFallback(
-      ai,
-      [
-        { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000, delayBeforeMs: 150 },
-      ],
-      () => ({
-        contents: promptText,
-        config: {
-          systemInstruction:
-            `You are the warm, helpful voice-enabled assistant bot ("የቁርአን ማዕከል ረዳት") for Al-Falah Quran Center & Studio.\n` +
-            `${langRule}\n` +
-            `Answer accurately, concisely, and clearly using ONLY the verified center and developer knowledge below (plus general Islamic etiquette like "አሰላሙ ዓለይኩም" where helpful). If suggesting an in-app page, choose the most relevant route from: "/", "/quran", "/nooraniya", "/kitab", "/adhkar", "/live", "/#register".\n` +
-            `Also produce spokenSummary: a clean, short plain-text sentence version (under 300 characters, no markdown, no bullets, no emojis) ready to be spoken aloud by Ethiopian voice TTS.\n\n` +
-            centerFacts,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              answer: { type: Type.STRING },
-              spokenSummary: { type: Type.STRING },
-              route: { type: Type.STRING },
-              actionLabel: { type: Type.STRING },
-              followUps: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-            },
-            required: ['answer', 'spokenSummary'],
-          },
-        },
-      })
-    );
-
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as Partial<CenterAssistantResponse>;
-    const cleanText = (s: unknown) =>
-      String(s || '')
-        .replace(/[\u0900-\u0DFF]+/g, '')
-        .replace(/[ \t]{2,}/g, ' ')
-        .trim();
-
-    const allowedRoutes = new Set(['/', '/quran', '/nooraniya', '/kitab', '/adhkar', '/live', '/#register']);
-    const candidateRoute = typeof parsed.route === 'string' && allowedRoutes.has(parsed.route.trim()) ? parsed.route.trim() : undefined;
-
-    const out: CenterAssistantResponse = {
-      answer: cleanText(parsed.answer),
-      spokenSummary: cleanText(parsed.spokenSummary || parsed.answer).slice(0, 340),
-      route: candidateRoute,
-      actionLabel: candidateRoute ? cleanText(parsed.actionLabel).slice(0, 48) || undefined : undefined,
-      followUps: Array.isArray(parsed.followUps)
-        ? parsed.followUps.map(cleanText).filter(Boolean).slice(0, 3)
-        : [],
-    };
-
-    if (cacheKey && out.answer) {
-      if (centerAssistantCache.size >= 100) {
-        const oldest = centerAssistantCache.keys().next().value;
-        if (oldest) centerAssistantCache.delete(oldest);
-      }
-      centerAssistantCache.set(cacheKey, { value: out, expiresAt: Date.now() + 15 * 60_000 });
-    }
-    return out;
-  } catch (err) {
-    if (isTransientAiError(err)) {
-      return buildTransientCenterAssistantFallback({
-        question: cleanQ,
-        language: opts.language,
-        phone,
-        whatsapp,
-        email,
-        telegram,
-        coursesSummary: opts.coursesSummary,
-        isLiveNow: Boolean(opts.isLiveNow),
-      });
-    }
-    mapAiError(err);
+  // Fast-path for standard center queries (responds in <10ms even during multi-turn chat)
+  const instantHit = tryInstantCenterAssistantAnswer({
+    question: cleanQ,
+    language: opts.language,
+    phone,
+    whatsapp,
+    email,
+    telegram,
+    coursesSummary: opts.coursesSummary,
+    isLiveNow: Boolean(opts.isLiveNow),
+  });
+  if (instantHit) {
+    return instantHit;
   }
+
+  const execute = async (): Promise<CenterAssistantResponse> => {
+    try {
+      const response = await generateWithFallback(
+        ai,
+        [
+          { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 3_500 },
+        ],
+        () => ({
+          contents: promptText,
+          config: {
+            systemInstruction:
+              `You are the fast, warm voice-enabled assistant bot ("የቁርአን ማዕከል ረዳት") for Al-Falah Quran Center & Studio.\n` +
+              `${langRule}\n` +
+              `Reply INSTANTLY and concisely in 1-3 short, direct sentences using ONLY the verified facts below (plus brief Islamic greetings where natural). If suggesting an in-app page, choose the most relevant route from: "/", "/quran", "/nooraniya", "/kitab", "/adhkar", "/live", "/#register".\n` +
+              `Also produce spokenSummary: 1 ultra-short plain-text sentence (under 180 chars, no markdown, no bullets, no emojis) ready for voice TTS.\n\n` +
+              centerFacts,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                answer: { type: Type.STRING },
+                spokenSummary: { type: Type.STRING },
+                route: { type: Type.STRING },
+                actionLabel: { type: Type.STRING },
+                followUps: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: ['answer', 'spokenSummary'],
+            },
+          },
+        })
+      );
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as Partial<CenterAssistantResponse>;
+      const cleanText = (s: unknown) =>
+        String(s || '')
+          .replace(/[\u0900-\u0DFF]+/g, '')
+          .replace(/[ \t]{2,}/g, ' ')
+          .trim();
+
+      const allowedRoutes = new Set(['/', '/quran', '/nooraniya', '/kitab', '/adhkar', '/live', '/#register']);
+      const candidateRoute = typeof parsed.route === 'string' && allowedRoutes.has(parsed.route.trim()) ? parsed.route.trim() : undefined;
+
+      const out: CenterAssistantResponse = {
+        answer: cleanText(parsed.answer),
+        spokenSummary: cleanText(parsed.spokenSummary || parsed.answer).slice(0, 220),
+        route: candidateRoute,
+        actionLabel: candidateRoute ? cleanText(parsed.actionLabel).slice(0, 48) || undefined : undefined,
+        followUps: Array.isArray(parsed.followUps)
+          ? parsed.followUps.map(cleanText).filter(Boolean).slice(0, 3)
+          : [],
+      };
+
+      if (cacheKey && out.answer) {
+        if (centerAssistantCache.size >= 300) {
+          const oldest = centerAssistantCache.keys().next().value;
+          if (oldest) centerAssistantCache.delete(oldest);
+        }
+        centerAssistantCache.set(cacheKey, { value: out, expiresAt: Date.now() + 60 * 60_000 });
+      }
+      return out;
+    } catch (err) {
+      if (isTransientAiError(err)) {
+        return buildTransientCenterAssistantFallback({
+          question: cleanQ,
+          language: opts.language,
+          phone,
+          whatsapp,
+          email,
+          telegram,
+          coursesSummary: opts.coursesSummary,
+          isLiveNow: Boolean(opts.isLiveNow),
+        });
+      }
+      mapAiError(err);
+    }
+  };
+
+  if (!cacheKey) return execute();
+  const promise = execute().finally(() => {
+    centerAssistantInFlight.delete(cacheKey);
+  });
+  centerAssistantInFlight.set(cacheKey, promise);
+  return promise;
+}
+
+function tryInstantCenterAssistantAnswer(opts: {
+  question: string;
+  language?: 'auto' | 'am' | 'en' | 'ar';
+  phone: string;
+  whatsapp: string;
+  email: string;
+  telegram: string;
+  coursesSummary?: string;
+  isLiveNow: boolean;
+}): CenterAssistantResponse | null {
+  const q = opts.question.toLowerCase().trim();
+  const isEn = opts.language === 'en';
+  const isAr = opts.language === 'ar';
+
+  if (
+    q.includes('ገንቢ') ||
+    q.includes('ሰራው') ||
+    q.includes('የሰራ') ||
+    q.includes('developer') ||
+    q.includes('bot') ||
+    q.includes('ቦት') ||
+    q.includes('ምዝገባ') ||
+    q.includes('መመዝገብ') ||
+    q.includes('ክፍያ') ||
+    q.includes('ዋጋ') ||
+    q.includes('ብር') ||
+    q.includes('ነጻ') ||
+    q.includes('ነፃ') ||
+    q.includes('ሙከራ') ||
+    q.includes('enroll') ||
+    q.includes('register') ||
+    q.includes('fee') ||
+    q.includes('price') ||
+    q.includes('trial') ||
+    q.includes('cost') ||
+    q.includes('تسجيل') ||
+    q.includes('ኑራንያ') ||
+    q.includes('ኑራኒያ') ||
+    q.includes('nooraniya') ||
+    q.includes('نوران') ||
+    q.includes('ቁርዓን') ||
+    q.includes('ቁርአን') ||
+    q.includes('ሙስሐፍ') ||
+    q.includes('አስጠኝ') ||
+    q.includes('quran') ||
+    q.includes('tajwid') ||
+    q.includes('tajweed') ||
+    q.includes('قرآن') ||
+    q.includes('ኪታብ') ||
+    q.includes('ሰፊነ') ||
+    q.includes('kitab') ||
+    q.includes('safina') ||
+    q.includes('سفينة') ||
+    q.includes('አዝካር') ||
+    q.includes('ሶባህ') ||
+    q.includes('adhkar') ||
+    q.includes('azkar') ||
+    q.includes('أذكار') ||
+    q.includes('ስርጭት') ||
+    q.includes('ጁምዓ') ||
+    q.includes('ቀጥታ') ||
+    q.includes('live') ||
+    q.includes('بث') ||
+    q.includes('ክላስ') ||
+    q.includes('ጎግል') ||
+    q.includes('classroom') ||
+    q.includes('meet') ||
+    q.includes('ስልክ') ||
+    q.includes('ዋትስአፕ') ||
+    q.includes('ቴሌግራም') ||
+    q.includes('አድራሻ') ||
+    q.includes('contact') ||
+    q.includes('phone') ||
+    q.includes('whatsapp') ||
+    q.includes('telegram') ||
+    q.includes('ስለ ማዕከሉ') ||
+    q.includes('አል-ፈላህ') ||
+    q.includes('ሰዓት') ||
+    q.includes('ኡስታዝ') ||
+    q.includes('አስተማሪ') ||
+    q.includes('መምህር') ||
+    q.includes('ኮርስ') ||
+    q.includes('ትምህርት') ||
+    q.includes('ፕሮግራም') ||
+    q.includes('ቦታ') ||
+    q.includes('የት') ||
+    q.includes('ኦንላይን') ||
+    q.includes('በአካል') ||
+    q.includes('ልጅ') ||
+    q.includes('ህፃን') ||
+    q.includes('ሴት') ||
+    q.includes('እህት') ||
+    q.includes('እንዴት') ||
+    q.includes('እገዛ') ||
+    q.includes('ጀምር') ||
+    q.includes('teacher') ||
+    q.includes('course') ||
+    q.includes('location') ||
+    q.includes('online') ||
+    q.includes('kid') ||
+    q.includes('women') ||
+    q.includes('help') ||
+    q.includes('start') ||
+    q.includes('schedule') ||
+    q.includes('ustaz') ||
+    q.includes('ሰላም') ||
+    q.includes('አሰላሙ') ||
+    q === 'hi' ||
+    q === 'hello' ||
+    q.includes('assalamu') ||
+    q.includes('السلام')
+  ) {
+    if (q.includes('ክላስ') || q.includes('ጎግል') || q.includes('classroom') || q.includes('meet')) {
+      const answer = isEn
+        ? 'Google Classroom and live teaching rooms (/classroom) are open directly with no Google login required — just enter your name and join.'
+        : isAr
+          ? 'فصول الدراسة المباشرة (/classroom) مفتوحة مباشرة بدون تسجيل دخول — أدخل اسمك فقط وانضم للدرس.'
+          : 'ጎግል ክላስ ሩም እና የቀጥታ መማሪያ ክፍሎች (/classroom) ያለ ምንም ሎጊን ለተማሪዎችና ለኡስታዞች ክፍት ናቸው። ስምዎን ብቻ በመጻፍ በቀጥታ መግባት ይችላሉ!';
+      return {
+        answer,
+        spokenSummary: answer,
+        route: '/classroom',
+        actionLabel: isEn ? 'Open Classroom' : isAr ? 'فتح الفصل' : 'ክላስ ሩም ክፈት',
+        followUps: isEn ? ['Registration', 'About center'] : ['ምዝገባ', 'ስለ ማዕከሉ'],
+      };
+    }
+    if (q.includes('ሰላም') || q.includes('አሰላሙ') || q === 'hi' || q === 'hello' || q.includes('assalamu') || q.includes('السلام')) {
+      const answer = isEn
+        ? 'Wa Alaikum Assalam! How can I help? Ask about fees, free trial classes, Nooraniya, Quran Tutor, Kitab, Adhkar, or live Classroom.'
+        : isAr
+          ? 'وعليكم السلام ورحمة الله! كيف يمكنني مساعدتك؟ اسأل عن الرسوم، التجويد، النورانية، الأذكار أو الفصول المباشرة.'
+          : 'ወዓለይኩሙ-ስሰላም ወራሕመቱላህ! በምን ልርዳዎት? ስለ ክፍያ፣ ስለ ነፃ የሙከራ ክላስ፣ ስለ ቁርዓን አስጠኝ፣ ኑራንያ፣ ኪታብ ወይም አዝካር ይጠይቁኝ።';
+      return { answer, spokenSummary: answer, followUps: isEn ? ['Fees', 'Quran Tutor', 'Adhkar'] : ['ክፍያ ስንት ነው?', 'ቁርዓን ለሁሉም', 'አዝካር'] };
+    }
+    if (q.includes('ስልክ') || q.includes('ዋትስአፕ') || q.includes('ቴሌግራም') || q.includes('አድራሻ') || q.includes('contact') || q.includes('phone') || q.includes('whatsapp') || q.includes('telegram')) {
+      const answer = isEn
+        ? `Contact Al-Falah Center: Phone/WhatsApp/IMO ${opts.phone}, Email ${opts.email}, Telegram ${opts.telegram}.`
+        : isAr
+          ? `للتواصل مع مركز الفلاح: هاتف/واتساب ${opts.phone}، البريد ${opts.email}.`
+          : `የማዕከሉ ቀጥታ አድራሻ፦ ስልክ/ዋትስአፕ/ኢሞ ${opts.phone}፣ ኢሜይል ${opts.email}፣ ቴሌግራም ${opts.telegram}።`;
+      return { answer, spokenSummary: answer, followUps: isEn ? ['Registration', 'About center'] : ['ምዝገባ', 'ስለ ማዕከሉ'] };
+    }
+    if (q.includes('አስተማሪ') || q.includes('መምህር') || q.includes('ኡስታዝ') || q.includes('teacher') || q.includes('ustaz')) {
+      const answer = isEn
+        ? 'Our teachers are qualified male and female Ustazs in Quran Hifz, Tajwid, Nooraniya, and Fiqh. You can choose your preferred Ustaz and switch anytime.'
+        : isAr
+          ? 'معلمونا أساتذة ومعلمات مؤهلون في التحفيظ والتجويد والنورانية والفقه، مع إمكانية اختيار الأستاذ أو تغييره في أي وقت.'
+          : 'መምህሮቻችን በቁርዓን ሂፍዝ፣ ተጅዊድ፣ ኑራንያ እና ፊቅህ ልምድ ያላቸው ብቁ ወንድና ሴት ኡስታዞች ናቸው። የሚመችዎትን ኡስታዝ መምረጥና ካስፈለገም መቀየር ይችላሉ።';
+      return {
+        answer,
+        spokenSummary: answer,
+        route: '/#register',
+        actionLabel: isEn ? 'Choose Ustaz / Register' : isAr ? 'سجّل الآن' : 'ኡስታዝ ይምረጡ / ይመዝገቡ',
+        followUps: isEn ? ['Fees', 'About center'] : ['ምዝገባ', 'ስለ ማዕከሉ'],
+      };
+    }
+    return buildTransientCenterAssistantFallback(opts);
+  }
+  return null;
 }
 
 function buildTransientCenterAssistantFallback(opts: {
@@ -1677,17 +1866,19 @@ export async function generateQuranCoachSpeech(opts: {
   text: string;
   lang: 'am' | 'ar' | 'en';
   voice?: CoachVoiceId;
+  stylePreset?: 'coach' | 'madinah_adhkar';
 }): Promise<{ audioBase64: string; mimeType: string }> {
   const cleanText = sanitizeCoachSpokenText(opts.text);
   if (!cleanText) {
     throw new Error('COACH_TEXT_EMPTY');
   }
+  const stylePreset = opts.stylePreset === 'madinah_adhkar' ? 'madinah_adhkar' : 'coach';
   const voice: CoachVoiceId =
     opts.voice === 'Fenrir' || opts.voice === 'Kore' || opts.voice === 'Charon'
       ? opts.voice
       : 'Charon';
 
-  const cacheKey = `v6|${voice}|${opts.lang}|${cleanText}`;
+  const cacheKey = `v8|${stylePreset}|${voice}|${opts.lang}|${cleanText}`;
   const cached = coachTtsCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return { audioBase64: cached.audioBase64, mimeType: cached.mimeType };
@@ -1709,17 +1900,21 @@ export async function generateQuranCoachSpeech(opts: {
   }
 
   const styleHint =
-    opts.lang === 'ar'
-      ? 'Direct, clear male Quran teacher reading ONLY the exact given Arabic/Tajweed phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
-      : opts.lang === 'en'
-        ? 'Direct, clear male Quran teacher reading ONLY the exact given phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
-        : 'Direct, clear Ethiopian male Quran Ustaz reading ONLY the exact given Amharic and Arabic recitation phrase word-for-word cleanly with zero extra words, greetings, or commentary.';
+    stylePreset === 'madinah_adhkar'
+      ? opts.lang === 'ar'
+        ? 'Very deep, booming, warm baritone male Hadith and Adhkar narrator voice in the dignified, serene broadcast style of Al-Masjid an-Nabawi in Madinah (المسجد النبوي الشريف), like the reverent opening narrator before Morning Adhkar. Low resonant chest voice, slow calm pace, crystal-clear Classical Arabic Tashkeel pronunciation, gentle natural pauses between phrases. Read ONLY the exact given text word-for-word with zero extra words or commentary.'
+        : 'Very deep, warm, resonant baritone male narrator voice in the calm, dignified broadcast style of Al-Masjid an-Nabawi in Madinah. Measured peaceful pace, rich low timbre, clear gentle articulation, reading ONLY the exact given text word-for-word.'
+      : opts.lang === 'ar'
+        ? 'Direct, clear male Quran teacher reading ONLY the exact given Arabic/Tajweed phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
+        : opts.lang === 'en'
+          ? 'Direct, clear male Quran teacher reading ONLY the exact given phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
+          : 'Direct, clear Ethiopian male Quran Ustaz reading ONLY the exact given Amharic and Arabic recitation phrase word-for-word cleanly with zero extra words, greetings, or commentary.';
 
   const task = (async () => {
     const ttsAi = getLiveAiClient();
     const ttsAttempts: Array<{ model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'; delayMs: number }> = [
       { model: 'gemini-3.8-flash-lite-tts', delayMs: 0 },
-      { model: 'gemini-3.8-flash-tts', delayMs: 150 },
+      { model: 'gemini-3.8-flash-tts', delayMs: 120 },
     ];
     let rawBase64 = '';
     let rawMimeType: string | undefined;
@@ -2203,18 +2398,16 @@ export async function verifyQuranRecitationAudio(opts: {
     const compareAttempts: Array<{ model: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen'; thinkingLevel: ThinkingLevel; timeoutMs: number }> =
       opts.isInProgress
         ? [
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
-            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12_000 },
+            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 6_500 },
+            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 9_000 },
           ]
         : [
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000 },
-            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000 },
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
+            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 8_500 },
+            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 11_000 },
           ];
     for (let i = 0; i < compareAttempts.length; i++) {
       const attempt = compareAttempts[i];
-      if (i > 0) await sleep(220);
+      if (i > 0) await sleep(150);
       try {
         response = await withTimeout(
           ai.models.generateContent({
@@ -2229,25 +2422,27 @@ export async function verifyQuranRecitationAudio(opts: {
                 },
                 {
                   text:
-                    `SINGLE-PASS REAL-TIME QURAN AUDIO CHECK.\n` +
-                    `STEP 1 (RAW ASR FIRST): Listen directly to the audio. If there is NO clear human Arabic speech (only silence, hum, noise, breathing), set speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, tajweedViolated=false, ayahSkipped=false, feedback="". Otherwise write ONLY the exact Arabic letters and Harakat actually spoken in transcribedArabic WITHOUT autocorrecting mistakes to expectedArabic.\n` +
-                    `STEP 2 (MISTAKE & COMPLETENESS CHECK): Compare the actual audio Makhraj, Harakat, Madd/Ghunnah/Qalqalah/Idgham/Ikhfa, and sequential words against:\n` +
+                    `HIGH-ACCURACY QURAN & TAJWEED AUDIO AUDIT.\n` +
+                    `STEP 1 (FAITHFUL RAW ASR FIRST): Listen carefully to the student audio. If there is NO clear human Arabic speech (only silence, hum, noise, breathing), set speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, tajweedViolated=false, ayahSkipped=false, feedback="". Otherwise transcribe ONLY the exact Arabic letters and Harakat actually spoken in transcribedArabic WITHOUT autocorrecting mistakes to match expectedArabic.\n` +
+                    `STEP 2 (ZERO-GUESS MISTAKE CHECK): Audit every spoken word, letter, Harakah, and Tajweed rule strictly against:\n` +
                     `- Expected Ayah${opts.ayahNumber ? ` #${opts.ayahNumber}` : ''}: ${opts.expectedArabic}` +
                     tajweedPromptSection +
                     followingSection +
                     partialGuardNote +
-                    `\n\nRULES:\n` +
-                    `1) Compare EVERY spoken word in transcribedArabic word-by-word against expectedArabic BEFORE setting hasMistake. Catch EVERY wrong letter (e.g. ح vs ه, ع vs أ, ص vs س, ض vs د, ط vs ت, ق vs ك), wrong vowel/Harakah, substituted word (e.g. السماوات instead of الْعَالَمِينَ), missed/shortened Madd, missing Ghunnah/Qalqalah/Shaddah -> MUST set hasMistake=true (and tajweedViolated=true if Tajweed missed), matched=false.\n` +
-                    `2) Sequential Ayah Continuity: Track from Ayah #${opts.ayahNumber ?? 1}. Flag ayahSkipped=true ONLY if they genuinely skipped an expected Ayah or jumped past middle words.`,
+                    `\n\nACCURACY RULES (PREVENT BOTH MISSED ERRORS AND FALSE ALARMS):\n` +
+                    `1) Word-by-word comparison: Flag hasMistake=true ONLY when there is genuine audible evidence in the audio of a wrong/substituted word, dropped letter, swapped confusable letter (ح/ه/خ, ع/ء, ص/س, ض/د, ط/ت, ظ/ذ/ز, ق/ك, ث/س), wrong Harakah (Fatha/Kasra/Damma/Sukoon/Tanween), missed Shaddah, shortened Madd, or missed Ghunnah/Qalqalah/Idgham/Ikhfa.\n` +
+                    `2) ZERO FALSE POSITIVES: Do NOT flag minor microphone compression, normal accent coloration when the Makhraj & vowel are actually right, brief breathing pauses, or proper Waqf (stopping with Sukoon at the end of an Ayah). Never report a word in mistakeWords if the student actually read it accurately.\n` +
+                    `3) Sequential Ayah Continuity: Track from Ayah #${opts.ayahNumber ?? 1}. Flag ayahSkipped=true ONLY if they genuinely skipped an expected Ayah or jumped past middle words.`,
                 },
               ],
             },
             config: {
               thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
               systemInstruction:
-                `You are a precise Quran & Tajweed mistake detector listening directly to student audio. ` +
-                `SILENCE RULE: If audio has no clear speech or is quiet/unclear, NEVER mention microphone/volume/not hearing ("ድምጽ አልተሰማኝም", "አይሰማም", "I didn't hear", "لم أسمع") — just return speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, feedback="". ` +
-                `STRICT QIRAAT-ONLY SPEECH RULE: Whenever hasMistake=true, tajweedViolated=true, or ayahSkipped=true, feedback MUST be 1 ultra-short direct sentence (under 140 characters) in ${langLabel} stating ONLY the exact Arabic word/letter/vowel/Tajweed mistake and how to read it. NEVER add greetings, filler praise ("ጥሩ ሙከራ ነው", "ምንም አይደል"), small talk, or anything unrelated to Qiraat! ` +
+                `You are a master Hafiz & certified Quran/Tajweed teacher listening directly to student audio with utmost precision and fairness. ` +
+                `SILENCE RULE: If audio has no clear speech or is quiet/unclear, NEVER mention microphone/volume/not hearing ("ድምጽ አልተሰማኝም", "አይሰማም", "I didn't hear", "لم أسمع") — return speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, feedback="". ` +
+                `ACCURACY RULE: Double-check your raw transcription against expectedArabic before flagging ANY mistake. Catch every real letter, Harakah, word, and Tajweed error without being deceived by expectedArabic, and NEVER invent phantom mistakes. Proper Waqf (stopping with Sukoon at Ayah end) is always valid. ` +
+                `STRICT QIRAAT-ONLY SPEECH RULE: Whenever hasMistake=true, tajweedViolated=true, or ayahSkipped=true, feedback MUST be 1 ultra-short direct sentence (under 140 characters) in ${langLabel} stating ONLY the exact Arabic word/letter/vowel/Tajweed mistake (quoting both what was expected and what to fix) and how to read it. NEVER add greetings, filler praise, small talk, or anything unrelated to Qiraat! ` +
                 `COMPLETENESS RULE: Set matched=true ONLY when the ENTIRE expectedArabic (every word through the last word) was recited accurately with zero mistakes. If still partway through accurately without mistakes, set matched=false, hasMistake=false, feedback="". ` +
                 `When 100% complete & accurate, return: "ትክክል ነው፣ ቀጣዩን ያንብቡ።" (or matching AR: "صحيح، اقرأ التالي." / EN: "Correct, read the next one."). ` +
                 `STRICT SCRIPT RULE: Write Amharic ONLY in Ethiopic script (ፊደል) and Arabic ONLY in Arabic script (العربية). NEVER output Bengali, Devanagari, CJK, or Cyrillic. ` +
@@ -2964,18 +3159,16 @@ export async function verifyNooraniyaRecitationAudio(opts: {
     const compareAttempts: Array<{ model: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen'; thinkingLevel: ThinkingLevel; timeoutMs: number }> =
       opts.isInProgress
         ? [
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
-            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12_000 },
+            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 6_500 },
+            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 9_000 },
           ]
         : [
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000 },
-            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000 },
-            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12_000 },
+            { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 8_500 },
+            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 11_000 },
           ];
     for (let i = 0; i < compareAttempts.length; i++) {
       const attempt = compareAttempts[i];
-      if (i > 0) await sleep(220);
+      if (i > 0) await sleep(150);
       try {
         response = await withTimeout(
           ai.models.generateContent({
@@ -2990,9 +3183,9 @@ export async function verifyNooraniyaRecitationAudio(opts: {
                 },
                 {
                   text:
-                    `SINGLE-PASS REAL-TIME NOORANIYA AUDIO CHECK.\n` +
-                    `STEP 1 (RAW ASR FIRST): Listen directly to the audio. If there is NO clear human Arabic speech, set speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, ruleViolated=false, itemSkipped=false, feedback="". Otherwise write ONLY the exact Arabic letters/syllables spoken in transcribedArabic WITHOUT autocorrecting mistakes to expectedArabic.\n` +
-                    `STEP 2 (ACCURACY CHECK):\n` +
+                    `HIGH-ACCURACY AL-QAIDA AL-NOORANIYA AUDIO AUDIT.\n` +
+                    `STEP 1 (FAITHFUL RAW ASR FIRST): Listen carefully to the audio. If there is NO clear human Arabic speech (silence, hum, noise), set speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, ruleViolated=false, itemSkipped=false, feedback="". Otherwise write ONLY the exact Arabic letters/syllables actually spoken in transcribedArabic WITHOUT autocorrecting mistakes to expectedArabic.\n` +
+                    `STEP 2 (ZERO-GUESS ACCURACY CHECK):\n` +
                     `- Lesson: ${opts.lessonTitle || 'Nooraniya Drill'}\n` +
                     `- Rule Focus: ${opts.ruleFocus || 'Makharij, Harakat, Madd, Qalqalah, Shaddah, Ghunnah'}\n` +
                     `- Expected Unit: ${opts.expectedArabic}` +
@@ -3002,18 +3195,20 @@ export async function verifyNooraniyaRecitationAudio(opts: {
                       : '') +
                     followingSection +
                     completenessNote +
-                    `\n\nRULES:\n` +
-                    `1) Catch EVERY wrong letter (ح vs ه vs خ, ع vs أ, ص vs س, ض vs د, ط vs ت, ق vs ك), wrong vowel/Harakah/Tanween (-an/-in/-un), missed Madd/Sukoon/Shaddah/Qalqalah -> set hasMistake=true (and ruleViolated=true if rule missed), matched=false.\n` +
-                    `2) Sequential check: Continuing cleanly in order ("${opts.expectedArabic}" -> Next Item #1) is valid. Flag itemSkipped=true only if they skipped "${opts.expectedArabic}".`,
+                    `\n\nACCURACY RULES (PREVENT BOTH MISSED ERRORS AND FALSE ALARMS):\n` +
+                    `1) Flag hasMistake=true ONLY for genuine audible errors: swapped/wrong letter Makhraj (ح/ه/خ, ع/ء, ص/س, ض/د, ط/ت, ظ/ذ/ز, ق/ك, ث/س), wrong heavy/light quality (Tafkheem vs Tarqeeq), wrong Harakah/Tanween (-an/-in/-un missing -n), shortened Madd, or missed Sukoon/Shaddah/Qalqalah/Ghunnah.\n` +
+                    `2) ZERO FALSE POSITIVES: Do NOT flag mic noise, breathing pauses, or harmless accent nuance when the Arabic letter & vowel are clearly accurate. Accept BOTH accurate Tahajji spelling and direct pronunciation equally.\n` +
+                    `3) Sequential check: Continuing cleanly in order ("${opts.expectedArabic}" -> Next Item #1) is valid. Flag itemSkipped=true only if they skipped "${opts.expectedArabic}".`,
                 },
               ],
             },
             config: {
               thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
               systemInstruction:
-                `You are a precise Al-Qaida Al-Nooraniya mistake detector listening directly to student audio. ` +
-                `SILENCE RULE: If audio has no clear speech or is quiet/unclear, NEVER mention microphone/volume/not hearing ("ድምጽ አልተሰማኝም", "አይሰማም", "I didn't hear", "لم أسمع") — just return speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, feedback="". ` +
-                `STRICT QIRAAT-ONLY SPEECH RULE: Whenever hasMistake=true, ruleViolated=true, or itemSkipped=true, feedback MUST be 1 ultra-short direct sentence (under 140 characters) in ${langLabel} stating ONLY the exact Arabic letter/vowel/Tanween mistake on "${opts.expectedArabic}" and how to read it. NEVER add greetings, filler praise ("ጥሩ ሙከራ ነው", "ምንም አይደል"), small talk, or anything outside Nooraniya Qiraat! ` +
+                `You are a master Al-Qaida Al-Nooraniya teacher listening directly to student audio with utmost precision and fairness. ` +
+                `SILENCE RULE: If audio has no clear speech or is quiet/unclear, NEVER mention microphone/volume/not hearing ("ድምጽ አልተሰማኝም", "አይሰማም", "I didn't hear", "لم أسمع") — return speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, feedback="". ` +
+                `ACCURACY RULE: Double-check your raw transcription against "${opts.expectedArabic}" before flagging ANY error. Catch every genuine Makhraj/Harakah/Tanween/Madd/Shaddah/Qalqalah mistake, and NEVER invent phantom mistakes. ` +
+                `STRICT QIRAAT-ONLY SPEECH RULE: Whenever hasMistake=true, ruleViolated=true, or itemSkipped=true, feedback MUST be 1 ultra-short direct sentence (under 140 characters) in ${langLabel} stating ONLY the exact Arabic letter/vowel/Tanween mistake on "${opts.expectedArabic}" and how to read it. NEVER add greetings, filler praise, small talk, or anything outside Nooraniya Qiraat! ` +
                 `COMPLETENESS RULE: Set matched=true ONLY when ALL parts/syllables of "${opts.expectedArabic}" were spoken accurately without mistakes. If partway through accurately, set matched=false, hasMistake=false, feedback="". ` +
                 `When complete & accurate, return: "ትክክል ነው፣ ቀጣዩን ያንብቡ።" (or AR: "صحيح، اقرأ التالي." / EN: "Correct, read the next one."). ` +
                 `TAHAJJI ACCEPTANCE: Accept accurate Tahajji spelling and direct pronunciation equally. ` +
@@ -3214,4 +3409,140 @@ export function warmInitialNooraniyaLessonsOnIdle(): void {
     };
     await Promise.all([runIdleWorker(), runIdleWorker(), runIdleWorker()]);
   })();
+}
+
+export interface AdhkarCheckResult {
+  matched: boolean;
+  hasMistake: boolean;
+  transcribedArabic: string;
+  mistakeWords: string[];
+  feedback: string;
+}
+
+export async function verifyAdhkarRecitationAudio(opts: {
+  audioBase64: string;
+  mimeType: string;
+  expectedArabic: string;
+  title?: string;
+  lang: 'am' | 'ar' | 'en';
+}): Promise<AdhkarCheckResult> {
+  const ai = getAiClient();
+  const langLabel =
+    opts.lang === 'ar' ? 'Arabic (العربية)' : opts.lang === 'en' ? 'English' : 'Amharic (አማርኛ)';
+  const emptyResult = (): AdhkarCheckResult => ({
+    matched: false,
+    hasMistake: false,
+    transcribedArabic: '',
+    mistakeWords: [],
+    feedback: '',
+  });
+
+  const validatedAudio = validateInlineAudioPayload(opts.audioBase64, opts.mimeType);
+  if (!validatedAudio.ok) {
+    return emptyResult();
+  }
+
+  const attempts: Array<{ model: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen'; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 6_500 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 8_500 },
+  ];
+
+  try {
+    let response: GenerateContentResponse | null = null;
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      if (i > 0) await sleep(100);
+      try {
+        response = await withTimeout(
+          ai.models.generateContent({
+            model: attempt.model,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: validatedAudio.mimeType,
+                    data: validatedAudio.data,
+                  },
+                },
+                {
+                  text:
+                    `FAST ADHKAR AUDIO CHECK.\n` +
+                    `Listen carefully to the audio. If there is NO clear human Arabic speech (only silence/noise/breathing), return speechDetected=false, transcribedArabic="", matched=false, hasMistake=false, mistakeWords=[], feedback="".\n` +
+                    `Otherwise transcribe faithfully in transcribedArabic WITHOUT autocorrecting errors, and compare against expected Dhikr:\n` +
+                    `${opts.expectedArabic}\n` +
+                    `Rules:\n` +
+                    `- If the user recited the full Dhikr accurately (accept minor mic noise, normal accent, proper Waqf stopping with Sukoon), set matched=true, hasMistake=false, mistakeWords=[], and set feedback to EXACTLY: ${opts.lang === 'ar' ? '"ممتاز! أُجزت، انتقل للتالي."' : opts.lang === 'en' ? '"Passed! Correct, continue."' : '"አልፈዋል! ትክክል ነው።"'}.\n` +
+                    `- If they skipped phrases, stopped halfway, or mispronounced/substituted word(s), set matched=false, hasMistake=true, list the wrong/missed Arabic word(s) in mistakeWords, and write ONE ultra-short sentence (<120 chars) in ${langLabel} starting with ${opts.lang === 'ar' ? '"أعد: "' : opts.lang === 'en' ? '"Repeat: "' : '"ይድገሙ፦ "'} stating clearly what to fix.`,
+                },
+              ],
+            },
+            config: {
+              thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+              systemInstruction:
+                `You are a fast, encouraging, accurate Islamic Adhkar teacher checking student recitation right after they finish speaking. ` +
+                `NEVER complain about mic/volume on silence — just return speechDetected=false and empty strings. ` +
+                `Write Amharic ONLY in Ethiopic script (ፊደል) and Arabic ONLY in Arabic script. ` +
+                `Return strict JSON matching the schema.`,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  speechDetected: { type: Type.BOOLEAN },
+                  transcribedArabic: { type: Type.STRING },
+                  matched: { type: Type.BOOLEAN },
+                  hasMistake: { type: Type.BOOLEAN },
+                  mistakeWords: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  feedback: { type: Type.STRING },
+                },
+                required: [
+                  'speechDetected',
+                  'transcribedArabic',
+                  'matched',
+                  'hasMistake',
+                  'mistakeWords',
+                  'feedback',
+                ],
+              },
+            },
+          }),
+          attempt.timeoutMs
+        );
+        if (response.text?.trim()) break;
+      } catch (err) {
+        if (!isTransientAiError(err) && i === attempts.length - 1) throw err;
+      }
+    }
+
+    if (!response?.text?.trim()) return emptyResult();
+    const parsed = JSON.parse(response.text.trim()) as Partial<AdhkarCheckResult> & {
+      speechDetected?: boolean;
+    };
+    const transcribedArabic = String(parsed.transcribedArabic ?? '').trim();
+    const rawFeedback = String(parsed.feedback ?? '').trim();
+    if (parsed.speechDetected === false || !transcribedArabic || SILENCE_FEEDBACK_RE.test(rawFeedback)) {
+      return emptyResult();
+    }
+    const hasMistake = Boolean(parsed.hasMistake);
+    const matched = !hasMistake && Boolean(parsed.matched);
+    const mistakeWords = Array.isArray(parsed.mistakeWords)
+      ? parsed.mistakeWords.map(String).filter(Boolean).slice(0, 6)
+      : [];
+    const fallbackPass =
+      opts.lang === 'ar' ? 'ممتاز! أُجزت.' : opts.lang === 'en' ? 'Passed! Correct.' : 'አልፈዋል! ትክክል ነው።';
+    const fallbackRepeat =
+      opts.lang === 'ar' ? 'أعد القراءة من فضلك.' : opts.lang === 'en' ? 'Please repeat.' : 'እባክዎ ይድገሙ።';
+    return {
+      matched,
+      hasMistake,
+      transcribedArabic,
+      mistakeWords,
+      feedback: rawFeedback || (matched ? fallbackPass : hasMistake ? fallbackRepeat : ''),
+    };
+  } catch (err) {
+    if (isInvalidMediaError(err)) return emptyResult();
+    mapAiError(err);
+  }
 }

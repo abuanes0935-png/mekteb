@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Award,
   Bell,
   BookMarked,
@@ -16,7 +17,6 @@ import {
   Headphones,
   HeartHandshake,
   HelpCircle,
-  KeyRound,
   LayoutDashboard,
   Library,
   ListChecks,
@@ -25,6 +25,7 @@ import {
   NotebookPen,
   Palette,
   Radio,
+  Settings,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -42,7 +43,8 @@ import { AdminSecurityModal } from '../components/AdminSecurityModal.tsx';
 import { E2eeVaultModal } from '../components/E2eeVaultModal.tsx';
 import { StaffMobileBottomNav } from '../components/MobileBottomNav.tsx';
 import { PWAInstallButton, PushAlertsButton } from '../components/PWAControls.tsx';
-import { LanguageSwitch, ROLE_ICONS, cn } from '../components/ui.tsx';
+import { StaffSupportCallDock } from '../components/StaffSupportCallDock.tsx';
+import { LanguageSwitch, Modal, ROLE_ICONS, cn } from '../components/ui.tsx';
 import { CENTER_LOGO_URL } from '../lib/centerAssets.ts';
 import {
   AppDataProvider,
@@ -106,6 +108,7 @@ function ShellInner({ role }: { role: Role }) {
   const { firebaseUser, syncing, connectGoogle, disconnectGoogle, ensureUserDocs } = useFirebase();
   const toast = useToast();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [e2eeModalOpen, setE2eeModalOpen] = useState(false);
   const [adminSecurityOpen, setAdminSecurityOpen] = useState(false);
   const [dueMeeting, setDueMeeting] = useState<DueMeetingInfo | null>(null);
@@ -194,6 +197,20 @@ function ShellInner({ role }: { role: Role }) {
     navigate(`/login/${role}`, { replace: true });
   }
 
+  const dashboardPath = `/app/${role}`;
+  const isOnDashboard =
+    location.pathname === dashboardPath || location.pathname === `${dashboardPath}/`;
+
+  function handleBack() {
+    if (window.history.length > 1 && !isOnDashboard) {
+      navigate(-1);
+    } else if (!isOnDashboard) {
+      navigate(dashboardPath);
+    } else {
+      navigate(-1);
+    }
+  }
+
   const navContent = (
     <nav className="space-y-1">
       {(ROLE_TABS?.[role] ?? []).map((tab) => {
@@ -242,7 +259,7 @@ function ShellInner({ role }: { role: Role }) {
           src={CENTER_LOGO_URL}
           alt={t('appName')}
           referrerPolicy="no-referrer"
-          className="size-16 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-soft ring-2 ring-gold/80"
+          className="size-16 shrink-0 rounded-2xl bg-white p-0 object-cover shadow-soft ring-2 ring-gold"
         />
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5 font-display text-base font-semibold leading-tight truncate">
@@ -255,69 +272,25 @@ function ShellInner({ role }: { role: Role }) {
 
       <div className="flex-1 overflow-y-auto">{navContent}</div>
 
-      <div className="space-y-3 border-t border-sidebar-border pt-4">
-        <p className="truncate px-1 text-xs opacity-80">
+      <div className="space-y-1.5 border-t border-sidebar-border pt-3">
+        <p className="truncate px-1 pb-1 text-xs opacity-80">
           {data.user?.full_name || (data.user?.is_exclusive_admin ? roleLabel(role) : data.user?.email) || ''}
         </p>
-        {firebaseUser ? (
-          <div className="flex items-center gap-2 rounded-lg bg-sidebar-accent/70 px-3 py-1.5 text-xs text-sidebar-foreground">
-            <Database className="size-3.5 shrink-0 text-gold" />
-            <span className="truncate">{syncing ? t('cloudDbSyncing') : t('cloudDbConnected')}</span>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={handleConnectCloud}
-            className="flex w-full items-center gap-2 rounded-lg border border-sidebar-border px-3 py-1.5 text-xs text-sidebar-foreground/90 transition-colors hover:bg-sidebar-accent"
-          >
-            <Database className="size-3.5 shrink-0 text-gold" />
-            <span className="truncate">{t('connectCloudDb')}</span>
-          </button>
-        )}
         <button
           type="button"
-          onClick={() => setE2eeModalOpen(true)}
-          className="flex w-full items-center justify-between gap-2 rounded-lg border border-sidebar-border px-3 py-1.5 text-xs text-sidebar-foreground/90 transition-colors hover:bg-sidebar-accent"
+          onClick={() => {
+            setDrawerOpen(false);
+            setSettingsOpen(true);
+          }}
+          className="flex min-h-[42px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
         >
-          <span className="flex items-center gap-2 truncate">
-            <ShieldCheck className="size-3.5 shrink-0 text-gold" />
-            <span className="truncate">{t('e2eeSecurity')}</span>
-          </span>
-          <span className="shrink-0 font-mono text-[10px] opacity-75">
-            {hasKeyMismatchWithBackup ? '!' : fingerprint.slice(0, 9)}
-          </span>
+          <Settings className="size-4 text-gold" />
+          <span className="truncate">{lang === 'ar' ? 'الإعدادات' : lang === 'en' ? 'Settings' : 'ቅንብሮች'}</span>
         </button>
-        <div className="flex flex-wrap items-center gap-2">
-          <PushAlertsButton tone="dark" compact role={role} />
-          <PWAInstallButton tone="dark" compact />
-          <LanguageSwitch tone="dark" />
-        </div>
-        {isAdminOrOwnerRole(role) ? (
-          <button
-            type="button"
-            onClick={() => {
-              setDrawerOpen(false);
-              setAdminSecurityOpen(true);
-            }}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
-          >
-            <KeyRound className="size-4 text-gold" />
-            <span className="truncate">{t('adminSecurityCenter')}</span>
-          </button>
-        ) : (
-          <Link
-            to={`/reset-password?role=${role}`}
-            onClick={() => setDrawerOpen(false)}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
-          >
-            <KeyRound className="size-4" />
-            {t('newPassword')}
-          </Link>
-        )}
         <button
           type="button"
           onClick={handleSignOut}
-          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
+          className="flex min-h-[42px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent"
         >
           <LogOut className="size-4" />
           {t('signOut')}
@@ -330,13 +303,21 @@ function ShellInner({ role }: { role: Role }) {
     <div className="min-h-screen md:grid md:grid-cols-[256px_1fr]">
       <aside className="sticky top-0 hidden h-screen md:block">{sidebarBody}</aside>
 
-      <div className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-sidebar-border bg-sidebar px-3.5 py-2.5 text-sidebar-foreground md:hidden">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="sticky top-0 z-30 flex h-[60px] items-center justify-between gap-2 border-b border-sidebar-border bg-sidebar px-3.5 text-sidebar-foreground md:hidden">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleBack}
+            aria-label={t('back')}
+            className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl text-sidebar-foreground transition-colors hover:bg-sidebar-accent"
+          >
+            <ArrowLeft className="size-5 rtl:rotate-180" />
+          </button>
           <img
             src={CENTER_LOGO_URL}
             alt={t('appName')}
             referrerPolicy="no-referrer"
-            className="size-9 shrink-0 rounded-xl bg-white p-0.5 object-contain ring-1 ring-gold/70"
+            className="size-9 shrink-0 rounded-xl bg-white p-0 object-cover ring-1 ring-gold"
           />
           <div className="min-w-0">
             <span className="flex items-center gap-1.5 truncate font-display text-sm font-semibold">
@@ -361,6 +342,12 @@ function ShellInner({ role }: { role: Role }) {
         </div>
       </div>
 
+      <StaffMobileBottomNav
+        role={role}
+        onOpenProfile={() => setDrawerOpen(true)}
+        alertCount={totalAlertBadge}
+      />
+
       {drawerOpen && (
         <div className="fixed inset-0 z-50 md:hidden">
           <div
@@ -381,8 +368,19 @@ function ShellInner({ role }: { role: Role }) {
         </div>
       )}
 
-      <main className="min-w-0 px-3.5 pb-24 pt-4 sm:px-6 md:px-8 md:py-8">
+      <main className="min-w-0 px-3.5 pb-10 pt-4 sm:px-6 md:px-8 md:py-8">
         <div className="mx-auto max-w-6xl">
+          <div className="mb-3 hidden md:flex items-center justify-between">
+            <button
+              type="button"
+              onClick={handleBack}
+              aria-label={t('back')}
+              className="inline-flex size-10 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-xs transition-colors hover:bg-muted"
+            >
+              <ArrowLeft className="size-5 rtl:rotate-180" />
+            </button>
+            <LanguageSwitch tone="light" />
+          </div>
           {data.liveStream?.is_live &&
             !location.pathname.endsWith('/live') &&
             (perms.manageLiveStream(role) ||
@@ -460,7 +458,62 @@ function ShellInner({ role }: { role: Role }) {
             </div>
           )}
           <Outlet />
-          <E2eeVaultModal open={e2eeModalOpen} onClose={() => setE2eeModalOpen(false)} />
+          <Modal
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            title={lang === 'ar' ? 'الإعدادات' : lang === 'en' ? 'Settings' : 'ቅንብሮች'}
+            maxWidth="max-w-sm"
+          >
+            <div className="space-y-3">
+              {firebaseUser ? (
+                <div className="flex items-center gap-2.5 rounded-xl border border-border bg-muted/50 px-3.5 py-2.5 text-sm text-foreground">
+                  <Database className="size-4 shrink-0 text-primary" />
+                  <span className="truncate">{syncing ? t('cloudDbSyncing') : t('cloudDbConnected')}</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleConnectCloud()}
+                  className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  <Database className="size-4 shrink-0 text-primary" />
+                  <span className="truncate">{t('connectCloudDb')}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setE2eeModalOpen(true);
+                }}
+                className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <ShieldCheck className="size-4 shrink-0 text-primary" />
+                  <span className="truncate">{t('e2eeSecurity')}</span>
+                </span>
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                  {hasKeyMismatchWithBackup ? '!' : fingerprint.slice(0, 9)}
+                </span>
+              </button>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <PushAlertsButton tone="light" compact role={role} />
+                <PWAInstallButton tone="light" compact />
+              </div>
+            </div>
+          </Modal>
+          <E2eeVaultModal
+            open={e2eeModalOpen}
+            onClose={() => setE2eeModalOpen(false)}
+            onOpenAdminSecurity={
+              isAdminOrOwnerRole(role) && data.user?.id
+                ? () => setAdminSecurityOpen(true)
+                : undefined
+            }
+            passwordResetHref={!isAdminOrOwnerRole(role) ? `/reset-password?role=${role}` : undefined}
+          />
           {isAdminOrOwnerRole(role) && data.user?.id && (
             <AdminSecurityModal
               open={adminSecurityOpen}
@@ -472,11 +525,7 @@ function ShellInner({ role }: { role: Role }) {
           )}
         </div>
       </main>
-      <StaffMobileBottomNav
-        role={role}
-        onOpenProfile={() => setDrawerOpen(true)}
-        alertCount={totalAlertBadge}
-      />
+      <StaffSupportCallDock role={role} />
     </div>
   );
 }

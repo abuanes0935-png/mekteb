@@ -9,8 +9,12 @@ import {
   EyeOff,
   Flame,
   Loader2,
+  Mic,
   Moon,
+  Pause,
+  Play,
   Plus,
+  Repeat,
   RotateCcw,
   Sparkles,
   Square,
@@ -24,6 +28,7 @@ import {
   writeLocalAdhkarReminder,
   type LocalAdhkarReminderSettings,
 } from '../components/AdhkarReminderScheduler.tsx';
+import { AdhkarTeacherPanel } from '../components/AdhkarTeacherPanel.tsx';
 import { CelebrationOverlay } from '../components/CelebrationOverlay.tsx';
 import { PWAInstallButton } from '../components/PWAControls.tsx';
 import { Button, Input, LanguageSwitch, cn } from '../components/ui.tsx';
@@ -55,6 +60,83 @@ interface AdhkarProgressStore {
 }
 
 const PROGRESS_STORAGE_KEY = 'alfalah_adhkar_progress_v1';
+
+interface AdhkarAudioTrack {
+  id: string;
+  nameAm: string;
+  nameEn: string;
+  nameAr: string;
+  badgeAm: string;
+  badgeEn: string;
+  badgeAr: string;
+  morningUrl: string;
+  eveningUrl: string;
+}
+
+const ADHKAR_DIRECT_TRACKS: AdhkarAudioTrack[] = [
+  {
+    id: 'afasy',
+    nameAm: 'ሸይኽ ሚሻሪ ራሺድ አል-ዓፈሲ',
+    nameEn: 'Sheikh Mishary Rashid Al-Afasy',
+    nameAr: 'الشيخ مشاري راشد العفاسي',
+    badgeAm: 'ሙሉ የጠዋትና የማታ አዝካር (ወጥ ድምፅ)',
+    badgeEn: 'Full Morning & Evening Adhkar',
+    badgeAr: 'أذكار الصباح والمساء كاملة',
+    morningUrl: '/api/adhkar/stream/afasy/morning',
+    eveningUrl: '/api/adhkar/stream/afasy/evening',
+  },
+  {
+    id: 'ghamdi',
+    nameAm: 'ሸይኽ ሳዕድ አል-ጋሚዲ',
+    nameEn: 'Sheikh Saad Al-Ghamdi',
+    nameAr: 'الشيخ سعد الغامدي',
+    badgeAm: 'የቀድሞ የመዲና መስጅድ ኢማም',
+    badgeEn: 'Former Imam of Al-Masjid an-Nabawi',
+    badgeAr: 'إمام المسجد النبوي سابقاً',
+    morningUrl: '/api/adhkar/stream/ghamdi/morning',
+    eveningUrl: '/api/adhkar/stream/ghamdi/evening',
+  },
+  {
+    id: 'muaiqly',
+    nameAm: 'ሸይኽ ማህር አል-ሙዐይቅሊ',
+    nameEn: 'Sheikh Maher Al-Muaiqly',
+    nameAr: 'الشيخ ماهر المعيقلي',
+    badgeAm: 'የመካ መስጂድ አል-ሐራም ኢማም',
+    badgeEn: 'Imam of Al-Masjid al-Haram',
+    badgeAr: 'إمام المسجد الحرام',
+    morningUrl: '/api/adhkar/stream/muaiqly/morning',
+    eveningUrl: '/api/adhkar/stream/muaiqly/evening',
+  },
+  {
+    id: 'abbad',
+    nameAm: 'ሸይኽ ፋሪስ ዓባድ',
+    nameEn: 'Sheikh Fares Abbad',
+    nameAr: 'الشيخ فارس عباد',
+    badgeAm: 'የተረጋጋ ንባብ',
+    badgeEn: 'Calm Recitation',
+    badgeAr: 'تلاوة هادئة',
+    morningUrl: '/api/adhkar/stream/abbad/morning',
+    eveningUrl: '/api/adhkar/stream/abbad/evening',
+  },
+  {
+    id: 'jibril',
+    nameAm: 'ሸይኽ ሙሐመድ ጂብሪል',
+    nameEn: 'Sheikh Muhammad Jibril',
+    nameAr: 'الشيخ محمد جبريل',
+    badgeAm: 'የጠዋትና የማታ አዝካር',
+    badgeEn: 'Morning & Evening',
+    badgeAr: 'الصباح والمساء',
+    morningUrl: '/api/adhkar/stream/jibril/morning',
+    eveningUrl: '/api/adhkar/stream/jibril/evening',
+  },
+];
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 function getTodayDateString(): string {
   return getClientLocalClock().localDate;
@@ -194,12 +276,33 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
 
-  // Audio playback state
+  // Audio playback state (single-card quick reader with automatic repeat)
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [playingRepeatIdx, setPlayingRepeatIdx] = useState<number>(0);
+  const [teacherActive, setTeacherActive] = useState(false);
+  const [teacherItemId, setTeacherItemId] = useState<string | null>(null);
   const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackCancelRef = useRef(0);
   const audioCacheRef = useRef<Map<string, string>>(new Map());
+
+  // Direct uninterrupted full Adhkar MP3 stream player state
+  const streamAudioRef = useRef<HTMLAudioElement | null>(null);
+  const lastStreamUrlRef = useRef<string>('');
+  const [selectedTrackId, setSelectedTrackId] = useState<string>('afasy');
+  const [streamPlaying, setStreamPlaying] = useState(false);
+  const [streamBuffering, setStreamBuffering] = useState(false);
+  const [streamCurrentTime, setStreamCurrentTime] = useState(0);
+  const [streamDuration, setStreamDuration] = useState(0);
+  const [streamRate, setStreamRate] = useState<number>(1);
+  const [streamLoop, setStreamLoop] = useState(false);
+  const [streamError, setStreamError] = useState(false);
+
+  const selectedTrack = useMemo(
+    () => ADHKAR_DIRECT_TRACKS.find((t) => t.id === selectedTrackId) ?? ADHKAR_DIRECT_TRACKS[0],
+    [selectedTrackId]
+  );
+  const streamUrl = period === 'evening' ? selectedTrack.eveningUrl : selectedTrack.morningUrl;
 
   const hasSession = Boolean(getStoredToken());
 
@@ -260,8 +363,67 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
       }
     }
     setPlayingId(null);
+    setPlayingRepeatIdx(0);
     setLoadingAudioId(null);
   }, []);
+
+  const stopStream = useCallback(() => {
+    const el = streamAudioRef.current;
+    if (el) {
+      el.pause();
+    }
+    setStreamPlaying(false);
+    setStreamBuffering(false);
+  }, []);
+
+  useEffect(() => {
+    const el = streamAudioRef.current;
+    if (!el) return;
+    el.playbackRate = streamRate;
+  }, [streamRate]);
+
+  useEffect(() => {
+    const el = streamAudioRef.current;
+    if (!el) return;
+    if (!lastStreamUrlRef.current) {
+      lastStreamUrlRef.current = streamUrl;
+      return;
+    }
+    if (lastStreamUrlRef.current === streamUrl) return;
+    lastStreamUrlRef.current = streamUrl;
+    el.pause();
+    setStreamPlaying(false);
+    setStreamBuffering(false);
+    setStreamCurrentTime(0);
+    setStreamDuration(0);
+    setStreamError(false);
+    el.load();
+  }, [streamUrl]);
+
+  const toggleStreamPlay = useCallback(async () => {
+    const el = streamAudioRef.current;
+    if (!el) return;
+    if (!el.paused) {
+      el.pause();
+      setStreamPlaying(false);
+      setStreamBuffering(false);
+      return;
+    }
+    stopAudio();
+    setStreamError(false);
+    // Show buffering indicator only if media still needs initial buffer
+    if (el.readyState < 3) {
+      setStreamBuffering(true);
+    }
+    try {
+      await el.play();
+      setStreamPlaying(true);
+    } catch {
+      setStreamError(true);
+      setStreamPlaying(false);
+      setStreamBuffering(false);
+    }
+  }, [stopAudio]);
 
   useEffect(() => {
     return () => {
@@ -416,49 +578,113 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
       stopAudio();
       return;
     }
+    stopStream();
     stopAudio();
     const token = playbackCancelRef.current;
-    const arabicText = getArabicText(item);
-    const chunks = splitArabicTtsChunks(arabicText, 350);
-    if (chunks.length === 0) return;
+    const itemAudioUrl = `/api/adhkar/item-audio/${encodeURIComponent(item.id)}`;
+    const arabicText = getArabicText(item).trim().slice(0, 740);
+    const totalRepeats = Math.max(1, item.repeat || 1);
 
     setLoadingAudioId(item.id);
+    setPlayingRepeatIdx(1);
     try {
-      for (let i = 0; i < chunks.length; i++) {
+      const audio = new Audio(itemAudioUrl);
+      audio.preload = 'auto';
+      audioRef.current = audio;
+
+      for (let rep = 1; rep <= totalRepeats; rep++) {
         if (playbackCancelRef.current !== token) return;
-        const chunk = chunks[i];
-        let src = audioCacheRef.current.get(chunk);
-        if (!src) {
-          const res = await apiFetch<{ audioBase64?: string; mimeType?: string }>(
-            '/api/quran/coach-tts',
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                text: chunk,
-                lang: 'ar',
-                voice: 'Charon',
-              }),
-            }
-          );
-          if (res?.audioBase64) {
-            src = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
-            audioCacheRef.current.set(chunk, src);
-          }
+        setPlayingRepeatIdx(rep);
+        if (rep > 1) {
+          audio.currentTime = 0;
         }
-        if (playbackCancelRef.current !== token) return;
-        if (!src) throw new Error('Audio unavailable');
-
-        setLoadingAudioId(null);
-        setPlayingId(item.id);
-
         await new Promise<void>((resolve, reject) => {
-          const audio = new Audio(src);
-          audioRef.current = audio;
+          audio.onplaying = () => {
+            if (playbackCancelRef.current === token) {
+              setLoadingAudioId(null);
+              setPlayingId(item.id);
+            }
+          };
+          audio.onwaiting = () => {
+            if (playbackCancelRef.current === token) {
+              setLoadingAudioId(item.id);
+            }
+          };
           audio.onended = () => resolve();
-          audio.onerror = () => reject(new Error('Playback failed'));
+          audio.onerror = () => reject(new Error('Item audio failed'));
           audio.play().catch(reject);
         });
+        if (playbackCancelRef.current !== token) return;
+        handleIncrementDhikr(item, 1);
+        if (rep < totalRepeats) {
+          await new Promise<void>((resolve) => {
+            const t = window.setTimeout(resolve, 350);
+            const checker = window.setInterval(() => {
+              if (playbackCancelRef.current !== token) {
+                window.clearTimeout(t);
+                window.clearInterval(checker);
+                resolve();
+              }
+            }, 60);
+            window.setTimeout(() => window.clearInterval(checker), 420);
+          });
+        }
       }
+      if (playbackCancelRef.current === token) {
+        setLoadingAudioId(null);
+        setPlayingId(null);
+        setPlayingRepeatIdx(0);
+      }
+      return;
+    } catch {
+      if (playbackCancelRef.current !== token) return;
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+    }
+
+    // Fallback to deep Madinah-style TTS only if the authentic recording fails
+    if (!arabicText) {
+      setLoadingAudioId(null);
+      setPlayingId(null);
+      setPlayingRepeatIdx(0);
+      return;
+    }
+    try {
+      const cacheKey = `madinah_full:${arabicText}`;
+      let src = audioCacheRef.current.get(cacheKey);
+      if (!src) {
+        const res = await Promise.race([
+          apiFetch<{ audioBase64?: string; mimeType?: string }>('/api/quran/coach-tts', {
+            method: 'POST',
+            body: JSON.stringify({
+              text: arabicText,
+              lang: 'ar',
+              voice: 'Charon',
+              stylePreset: 'madinah_adhkar',
+            }),
+          }),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 9000)),
+        ]);
+        if (res?.audioBase64) {
+          src = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
+          audioCacheRef.current.set(cacheKey, src);
+        }
+      }
+      if (playbackCancelRef.current !== token) return;
+      if (!src) throw new Error('Audio unavailable');
+
+      setLoadingAudioId(null);
+      setPlayingId(item.id);
+
+      await new Promise<void>((resolve, reject) => {
+        const audio = new Audio(src);
+        audioRef.current = audio;
+        audio.onended = () => resolve();
+        audio.onerror = () => reject(new Error('Playback failed'));
+        audio.play().catch(reject);
+      });
       if (playbackCancelRef.current === token) {
         setPlayingId(null);
       }
@@ -472,10 +698,10 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
           if (!didSpeak) {
             toast.error(
               lang === 'ar'
-                ? 'تعذّر تشغيل الصوت حالياً، يرجى القراءة نصياً.'
+                ? 'يمكنك تشغيل التسجيل الكامل أعلاه للاستماع المتواصل بدون تقطيع.'
                 : lang === 'en'
-                  ? 'Audio could not start on this browser; please recite from text.'
-                  : 'ድምጹን ማጫወት አልተቻለም፤ እባክዎ ከጽሑፉ ያንብቡ።'
+                  ? 'Tap the full continuous audio player above for uninterrupted recitation.'
+                  : 'ያለ መቆራረጥ ለማዳመጥ ከላይ ያለውን ቀጥታ የድምጽ ማጫወቻ ይጫኑ።'
             );
           }
         }
@@ -603,10 +829,10 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
           : 'አዝካሩ ሶባህ ወል መሳእ (ከማስታወሻ ጋር)',
     subtitle:
       lang === 'ar'
-        ? 'أذكار حصن المسلم الصحيحة بالتشكيل والفضل والعداد التفاعلي والتذكير اليومي صباحاً ومساءً.'
+        ? 'أذكار حصن المسلم الصحيحة بالتشكيل والفضل والعداد التفاعلي وصوت هادئ بأسلوب المسجد النبوي.'
         : lang === 'en'
-          ? 'Authentic Prophetic remembrance for dawn and dusk with full Tashkeel, transliteration, translation, tap counters, voice audio, and scheduled daily reminders.'
-          : 'ትክክለኛ የጠዋትና የማታ አዝካሮች ከተሽኪል፣ በአማርኛ አነባበብና ትርጉም፣ ከድምፅ ንባብ፣ ከተስቢሕ መቁጠሪያ እና ከዕለታዊ ማስታወሻ ጋር።',
+          ? 'Authentic Prophetic remembrance for dawn and dusk with full Tashkeel, transliteration, translation, tap counters, serene Madinah Mosque-style audio, and scheduled daily reminders.'
+          : 'ትክክለኛ የጠዋትና የማታ አዝካሮች ከተሽኪል፣ በአማርኛ አነባበብና ትርጉም፣ በመዲና መስጅድ (አል-መስጂድ አን-ነበዊ) የተረጋጋ ድምፅ ስልት፣ ከተስቢሕ መቁጠሪያ እና ከዕለታዊ ማስታወሻ ጋር።',
     backHome: lang === 'ar' ? 'الرئيسية' : lang === 'en' ? 'Home' : 'ዋና ገጽ',
     morning: lang === 'ar' ? 'أذكار الصباح' : lang === 'en' ? 'Morning Adhkar' : 'የጠዋት አዝካር (ሶባህ)',
     evening: lang === 'ar' ? 'أذكار المساء' : lang === 'en' ? 'Evening Adhkar' : 'የማታ አዝካር (መሳእ)',
@@ -615,7 +841,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
   const progressPct = items.length > 0 ? Math.round((completedItemsCount / items.length) * 100) : 0;
 
   return (
-    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground pb-24 md:pb-8')}>
+    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground pt-[56px] pb-8 md:pt-0')}>
       <CelebrationOverlay burstId={celebrationBurstId} lang={lang} />
 
       {!embedded && (
@@ -626,7 +852,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
+                className="size-11 sm:size-16 shrink-0 rounded-xl sm:rounded-2xl bg-white p-0 object-cover shadow-md ring-2 ring-gold"
               />
               <span className="truncate font-display text-base sm:text-lg font-semibold tracking-tight">
                 {L.title}
@@ -653,10 +879,10 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
               <LanguageSwitch tone="dark" />
               <Link
                 to={hasSession ? '/app/student/adhkar' : '/'}
-                className="hidden sm:inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
+                aria-label={L.backHome}
+                className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#0284C7] text-white shadow-soft transition-colors hover:bg-[#0369A1]"
               >
-                <ArrowLeft className="size-3.5 rtl:rotate-180" />
-                {L.backHome}
+                <ArrowLeft className="size-4 rtl:rotate-180" />
               </Link>
             </div>
           </div>
@@ -746,6 +972,159 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
               className="h-full rounded-full bg-[#0284C7] transition-all duration-300"
               style={{ width: `${progressPct}%` }}
             />
+          </div>
+
+          {/* Uninterrupted Direct MP3 Adhkar Stream Player */}
+          <div className="mt-4 rounded-2xl border border-[#C89B26]/35 bg-[#0F1D36] p-4 text-white shadow-soft">
+            <audio
+              ref={streamAudioRef}
+              src={streamUrl}
+              preload="auto"
+              playsInline
+              loop={streamLoop}
+              onPlay={() => {
+                setStreamPlaying(true);
+                setStreamError(false);
+              }}
+              onPause={() => setStreamPlaying(false)}
+              onWaiting={() => setStreamBuffering(true)}
+              onPlaying={() => setStreamBuffering(false)}
+              onCanPlay={() => setStreamBuffering(false)}
+              onTimeUpdate={(e) => setStreamCurrentTime(e.currentTarget.currentTime)}
+              onLoadedMetadata={(e) => {
+                if (Number.isFinite(e.currentTarget.duration)) {
+                  setStreamDuration(e.currentTarget.duration);
+                }
+              }}
+              onEnded={() => {
+                if (!streamLoop) setStreamPlaying(false);
+              }}
+              onError={() => {
+                setStreamError(true);
+                setStreamPlaying(false);
+                setStreamBuffering(false);
+              }}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void toggleStreamPlay()}
+                  aria-label={streamPlaying ? 'Pause Adhkar' : 'Play Adhkar'}
+                  className="inline-flex size-12 shrink-0 items-center justify-center rounded-full bg-[#C89B26] text-[#0F1D36] shadow-md transition-transform hover:scale-105 active:scale-95"
+                >
+                  {streamBuffering ? (
+                    <Loader2 className="size-5 animate-spin" />
+                  ) : streamPlaying ? (
+                    <Pause className="size-5 fill-current" />
+                  ) : (
+                    <Play className="size-5 translate-x-0.5 fill-current" />
+                  )}
+                </button>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-white">
+                    {lang === 'ar'
+                      ? selectedTrack.nameAr
+                      : lang === 'en'
+                        ? selectedTrack.nameEn
+                        : selectedTrack.nameAm}
+                  </p>
+                  <p className="truncate text-xs text-[#F0CE68]">
+                    {lang === 'ar'
+                      ? selectedTrack.badgeAr
+                      : lang === 'en'
+                        ? selectedTrack.badgeEn
+                        : selectedTrack.badgeAm}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {[0.75, 1, 1.25].map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setStreamRate(r)}
+                    className={cn(
+                      'rounded-lg px-2 py-1 text-[11px] font-bold transition-colors',
+                      streamRate === r
+                        ? 'bg-[#C89B26] text-[#0F1D36]'
+                        : 'bg-white/10 text-white/80 hover:bg-white/20'
+                    )}
+                  >
+                    {r}x
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setStreamLoop((v) => !v)}
+                  aria-label="Loop playback"
+                  title="Loop"
+                  className={cn(
+                    'inline-flex size-8 items-center justify-center rounded-lg transition-colors',
+                    streamLoop
+                      ? 'bg-[#C89B26] text-[#0F1D36]'
+                      : 'bg-white/10 text-white/80 hover:bg-white/20'
+                  )}
+                >
+                  <Repeat className="size-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex items-center gap-3">
+              <span className="w-10 shrink-0 font-mono text-[11px] text-white/80 tabular-nums">
+                {formatClock(streamCurrentTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={streamDuration > 0 ? streamDuration : 1}
+                step={1}
+                value={Math.min(streamCurrentTime, streamDuration > 0 ? streamDuration : 1)}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (streamAudioRef.current) {
+                    streamAudioRef.current.currentTime = val;
+                    setStreamCurrentTime(val);
+                  }
+                }}
+                aria-label="Seek Adhkar audio"
+                className="h-1.5 w-full cursor-pointer accent-[#F0CE68]"
+              />
+              <span className="w-10 shrink-0 text-right font-mono text-[11px] text-white/80 tabular-nums">
+                {formatClock(streamDuration)}
+              </span>
+            </div>
+
+            {streamError && (
+              <p className="mt-2 text-xs text-amber-300">
+                {lang === 'ar'
+                  ? 'تعذّر تحميل هذا التسجيل حالياً، جرّب قارئاً آخر أدناه.'
+                  : lang === 'en'
+                    ? 'Could not load this stream right now; try another reciter below.'
+                    : 'ይህን ድምጽ አሁን መክፈት አልተቻለም፤ ከታች ሌላ ቃሪ ይምረጡ።'}
+              </p>
+            )}
+
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {ADHKAR_DIRECT_TRACKS.map((tr) => (
+                <button
+                  key={tr.id}
+                  type="button"
+                  onClick={() => setSelectedTrackId(tr.id)}
+                  className={cn(
+                    'rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors',
+                    selectedTrackId === tr.id
+                      ? 'bg-white text-[#0F1D36]'
+                      : 'bg-white/10 text-white/85 hover:bg-white/20'
+                  )}
+                >
+                  {lang === 'ar' ? tr.nameAr : lang === 'en' ? tr.nameEn : tr.nameAm}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Display Controls */}
@@ -873,9 +1252,81 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
                   {lang === 'ar' ? 'تصفير الكل' : lang === 'en' ? 'Reset' : 'እንደገና ጀምር'}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (teacherActive) {
+                    setTeacherActive(false);
+                    return;
+                  }
+                  stopAudio();
+                  const nextUnfinished =
+                    items.find((it) => (countsMap[it.id] ?? 0) < it.repeat) ?? items[0];
+                  if (!nextUnfinished) return;
+                  setTeacherItemId(nextUnfinished.id);
+                  setTeacherActive(true);
+                  window.setTimeout(() => {
+                    document
+                      .getElementById(`dhikr-card-${nextUnfinished.id}`)
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }, 60);
+                }}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-semibold transition-colors',
+                  teacherActive
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-[#0284C7] text-white hover:bg-[#0369A1]'
+                )}
+              >
+                <Mic className="size-3.5" />
+                {teacherActive
+                  ? lang === 'ar'
+                    ? 'إيقاف المعلم'
+                    : lang === 'en'
+                      ? 'Stop Teacher'
+                      : 'አስጠኚ አቁም'
+                  : lang === 'ar'
+                    ? 'المعلم الذكي'
+                    : lang === 'en'
+                      ? 'Start Teacher'
+                      : 'አስጠኚ ጀምር'}
+              </button>
             </div>
           </div>
         </section>
+
+        {teacherActive && (
+          <AdhkarTeacherPanel
+            active={teacherActive}
+            item={items.find((it) => it.id === teacherItemId) ?? items[0] ?? null}
+            arabicText={getArabicText(
+              items.find((it) => it.id === teacherItemId) ?? items[0]
+            )}
+            currentCount={
+              countsMap[(items.find((it) => it.id === teacherItemId) ?? items[0])?.id ?? ''] ?? 0
+            }
+            lang={lang}
+            onClose={() => setTeacherActive(false)}
+            onPassItem={(passedItem) => {
+              handleIncrementDhikr(passedItem, 1);
+            }}
+            onNextItem={() => {
+              const curIdx = items.findIndex((it) => it.id === teacherItemId);
+              const nextItem =
+                items[(curIdx + 1) % items.length] ?? items[0];
+              if (!nextItem) return;
+              setTeacherItemId(nextItem.id);
+              window.setTimeout(() => {
+                document
+                  .getElementById(`dhikr-card-${nextItem.id}`)
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }, 80);
+            }}
+            onPlayReference={(refItem) => {
+              void handlePlayDhikr(refItem);
+            }}
+          />
+        )}
 
         {/* Daily Morning & Evening Reminder Card */}
         {reminderOpen && (
@@ -1146,11 +1597,13 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
 
               return (
                 <article
+                  id={`dhikr-card-${item.id}`}
                   key={item.id}
                   className={cn(
                     'rounded-2xl border p-5 shadow-soft transition-all sm:p-6',
                     paperStyles,
-                    isDone && 'ring-2 ring-emerald-500/50'
+                    isDone && 'ring-2 ring-emerald-500/50',
+                    teacherActive && teacherItemId === item.id && 'ring-2 ring-[#0284C7]'
                   )}
                 >
                   {/* Card Top Metadata & Audio Control */}
@@ -1170,6 +1623,37 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
                     <div className="flex shrink-0 items-center gap-2">
                       <button
                         type="button"
+                        onClick={() => {
+                          if (teacherActive && teacherItemId === item.id) {
+                            setTeacherActive(false);
+                            return;
+                          }
+                          stopAudio();
+                          setTeacherItemId(item.id);
+                          setTeacherActive(true);
+                        }}
+                        className={cn(
+                          'inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors',
+                          teacherActive && teacherItemId === item.id
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            : 'border border-[#0284C7]/40 bg-[#0284C7]/10 text-[#0369A1] hover:bg-[#0284C7]/20 dark:text-sky-300'
+                        )}
+                      >
+                        <Mic className="size-3.5" />
+                        {teacherActive && teacherItemId === item.id
+                          ? lang === 'ar'
+                            ? 'إيقاف'
+                            : lang === 'en'
+                              ? 'Stop'
+                              : 'አቁም'
+                          : lang === 'ar'
+                            ? 'اختبرني'
+                            : lang === 'en'
+                              ? 'Recite'
+                              : 'አስጠኚ'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handlePlayDhikr(item)}
                         className={cn(
                           'inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors',
@@ -1186,16 +1670,28 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
                           <Volume2 className="size-3.5" />
                         )}
                         {isPlaying
-                          ? lang === 'ar'
-                            ? 'إيقاف'
-                            : lang === 'en'
-                              ? 'Stop'
-                              : 'አቁም'
-                          : lang === 'ar'
-                            ? 'استماع'
-                            : lang === 'en'
-                              ? 'Listen'
-                              : 'አድምጥ'}
+                          ? item.repeat > 1
+                            ? lang === 'ar'
+                              ? `إيقاف · ${playingRepeatIdx}/${item.repeat}`
+                              : lang === 'en'
+                                ? `Stop · ${playingRepeatIdx}/${item.repeat}`
+                                : `አቁም · ${playingRepeatIdx}/${item.repeat}`
+                            : lang === 'ar'
+                              ? 'إيقاف'
+                              : lang === 'en'
+                                ? 'Stop'
+                                : 'አቁም'
+                          : item.repeat > 1
+                            ? lang === 'ar'
+                              ? `استماع (${item.repeat}×)`
+                              : lang === 'en'
+                                ? `Listen (${item.repeat}×)`
+                                : `አድምጥ (${item.repeat}×)`
+                            : lang === 'ar'
+                              ? 'استماع'
+                              : lang === 'en'
+                                ? 'Listen'
+                                : 'አድምጥ'}
                       </button>
 
                       {count > 0 && (

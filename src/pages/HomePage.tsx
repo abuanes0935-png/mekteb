@@ -4,7 +4,9 @@ import {
   Banknote,
   BookOpen,
   Calendar,
+  Check,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -15,6 +17,7 @@ import {
   Menu,
   MessageSquare,
   Phone,
+  PhoneCall,
   Play,
   Radio,
   Search,
@@ -23,6 +26,7 @@ import {
   Sparkles,
   Star,
   Sun,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -40,6 +44,7 @@ import {
   WhatsAppBrandIcon,
 } from '../components/SocialBrandIcons.tsx';
 import { Button, Field, Input, LanguageSwitch, Modal, Select, Textarea } from '../components/ui.tsx';
+import { WebStaffCallModal } from '../components/WebStaffCallModal.tsx';
 import { SAFINAT_CHAPTERS } from '../data/safinatChapters.ts';
 import { apiFetch, useToast } from '../lib/api.tsx';
 import {
@@ -71,6 +76,9 @@ export function HomePage() {
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [aiSeedPrompt, setAiSeedPrompt] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [imoModalOpen, setImoModalOpen] = useState(false);
+  const [imoCopied, setImoCopied] = useState(false);
+  const [webCallModalOpen, setWebCallModalOpen] = useState(false);
 
   // Public comment form
   const [cmtName, setCmtName] = useState('');
@@ -174,15 +182,31 @@ export function HomePage() {
   const contactWhatsappHref = `https://wa.me/${contactWhatsappIntl}`;
 
   const rawImo = (profile?.imo ?? '').trim();
+  const isCustomImoUrl = /^https?:\/\//i.test(rawImo);
   const contactImoDisplay =
     !rawImo || rawImo === '0971307280' || rawImo === '+251971307280'
       ? '0971307180'
-      : rawImo;
+      : isCustomImoUrl
+        ? contactWhatsappDisplay
+        : rawImo;
   const contactImoDigitsRaw = contactImoDisplay.replace(/\D+/g, '') || '0971307180';
   const contactImoIntl = contactImoDigitsRaw.startsWith('0')
     ? `251${contactImoDigitsRaw.slice(1)}`
     : contactImoDigitsRaw;
-  const contactImoTelHref = `tel:+${contactImoIntl}`;
+  const contactImoE164 = `+${contactImoIntl}`;
+  const contactImoTelHref = `tel:${contactImoE164}`;
+  const imoStoreAndroidUrl = 'https://play.google.com/store/apps/details?id=com.imo.android.imoim';
+  const imoStoreIosUrl = 'https://apps.apple.com/app/imo-international-calls-chat/id336435697';
+  const imoUserAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isAndroidDevice = /android/i.test(imoUserAgent);
+  const isIosDevice = /iPad|iPhone|iPod/.test(imoUserAgent);
+  const imoAppLaunchHref = isCustomImoUrl
+    ? rawImo
+    : isAndroidDevice
+      ? `intent://#Intent;package=com.imo.android.imoim;S.browser_fallback_url=${encodeURIComponent(imoStoreAndroidUrl)};end`
+      : isIosDevice
+        ? 'imo://'
+        : 'https://imo.im';
 
   const contactEmail =
     !profile?.email || profile.email === 'info@alfewzacademy.et'
@@ -197,9 +221,69 @@ export function HomePage() {
   const contactTiktokHandle =
     contactTiktokUrl.match(/(@[^/?#]+)/)?.[1] || contactTiktokUrl;
 
+  async function copyTextReliable(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to textarea fallback
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function handleCopyImoNumber(value = contactImoE164) {
+    void copyTextReliable(value).then((ok) => {
+      if (ok) {
+        setImoCopied(true);
+        window.setTimeout(() => setImoCopied(false), 2200);
+        toast.success(t('imoCopiedToast', { number: value }));
+      }
+    });
+  }
+
   function handleImoAction() {
-    navigator.clipboard?.writeText(contactImoDisplay).catch(() => {});
-    toast.success(t('imoCopiedToast', { number: contactImoDisplay }));
+    setImoModalOpen(true);
+    handleCopyImoNumber(contactImoE164);
+  }
+
+  function handleSaveImoVCard() {
+    const vcard = [
+      'BEGIN:VCARD',
+      'VERSION:3.0',
+      'FN:Al-Falah Center (IMO)',
+      'ORG:Al-Falah Quran Center',
+      `TEL;TYPE=CELL:${contactImoE164}`,
+      'NOTE:Al-Falah Quran Center - WhatsApp / IMO / Phone',
+      'END:VCARD',
+      '',
+    ].join('\r\n');
+    const blob = new Blob([vcard], { type: 'text/vcard;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Al-Falah-IMO.vcf';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const blogPosts = bundle?.blogPosts ?? [];
@@ -285,9 +369,9 @@ export function HomePage() {
   });
 
   return (
-    <div id="top" className="min-h-screen bg-background text-foreground pb-20 md:pb-0">
+    <div id="top" className="min-h-screen bg-background text-foreground pt-[56px] pb-8 md:pt-0 md:pb-0">
       {/* Sticky Pearl-White & Gold Navigation Bar */}
-      <div className="sticky top-0 z-40 border-b border-[#C89B26]/25 bg-white/95 backdrop-blur-md shadow-xs">
+      <div className="sticky top-[56px] z-40 border-b border-[#C89B26]/25 bg-white shadow-xs md:top-0">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3.5 py-2 sm:px-6 sm:py-2.5">
           {/* Zone 1: Brand wordmark */}
           <Link to="/" className="flex shrink-0 items-center gap-2.5 sm:gap-3 whitespace-nowrap">
@@ -295,7 +379,7 @@ export function HomePage() {
               src={CENTER_LOGO_URL}
               alt={centerTitle}
               referrerPolicy="no-referrer"
-              className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-[#C89B26]/85"
+              className="size-11 sm:size-16 shrink-0 rounded-xl sm:rounded-2xl bg-white p-0 object-cover shadow-md ring-2 ring-[#C89B26]"
             />
             <div className="leading-tight">
               <span className="block font-display text-base font-semibold tracking-tight text-[#0F1D36] sm:text-lg whitespace-nowrap">
@@ -396,9 +480,14 @@ export function HomePage() {
               <a href="#contact" onClick={() => setMobileNavOpen(false)} className="rounded-lg px-2.5 py-1.5 hover:bg-secondary hover:text-[#13223D]">
                 {t('navContact')}
               </a>
-              <Link to="/login/admin" onClick={() => setMobileNavOpen(false)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#C89B26]/35 bg-[#FDF8EA] px-2.5 py-1.5 text-[#8C6308] hover:bg-[#F7EED2]">
-                <ShieldCheck className="size-3.5" />
-                {t('adminSignIn')}
+              <Link
+                to="/login/admin"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label={t('adminSignIn')}
+                title={t('adminSignIn')}
+                className="inline-flex size-9 items-center justify-center rounded-lg border border-[#C89B26]/40 bg-[#FDF8EA] text-[#8C6308] hover:bg-[#F7EED2]"
+              >
+                <ShieldCheck className="size-4" />
               </Link>
             </div>
           </div>
@@ -485,12 +574,12 @@ export function HomePage() {
                 className="aspect-[16/10] h-full w-full object-cover"
               />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0F1D36]/92 via-[#0F1D36]/30 to-transparent" />
-              <div className="pointer-events-none absolute top-3.5 right-3.5 overflow-hidden rounded-2xl bg-white p-1.5 shadow-lift ring-2 ring-[#F0CE68]">
+              <div className="pointer-events-none absolute top-3.5 right-3.5 overflow-hidden rounded-2xl bg-white p-0 shadow-lift ring-2 ring-[#F0CE68]">
                 <img
                   src={CENTER_LOGO_URL}
                   alt={centerTitle}
                   referrerPolicy="no-referrer"
-                  className="size-20 object-contain sm:size-24"
+                  className="size-20 object-cover sm:size-24"
                 />
               </div>
               <div className="pointer-events-none absolute inset-x-4 bottom-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -520,10 +609,9 @@ export function HomePage() {
                 referrerPolicy="no-referrer"
                 className="aspect-[3/4] h-full w-full bg-white p-5 pb-12 object-contain transition-transform duration-300 group-hover:scale-[1.02]"
               />
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#091224]/95 via-[#091224]/75 to-transparent px-3.5 pb-3 pt-6">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4ADE80]">
-                  <WhatsAppBrandIcon className="size-4" />
-                  {contactWhatsappDisplay}
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-[#091224]/85 via-[#091224]/40 to-transparent px-3.5 pb-3 pt-6">
+                <span className="inline-flex size-10 items-center justify-center rounded-full bg-white/95 shadow-soft">
+                  <WhatsAppBrandIcon className="size-6" />
                 </span>
               </div>
             </a>
@@ -1373,17 +1461,15 @@ export function HomePage() {
               >
                 <WhatsAppBrandIcon className="size-10" />
               </a>
-              <a
-                href="https://imo.im"
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
                 onClick={handleImoAction}
                 title={t('contactImoLabel')}
                 aria-label={t('contactImoLabel')}
-                className="transition-transform hover:scale-105"
+                className="cursor-pointer transition-transform hover:scale-105"
               >
                 <ImoBrandIcon className="size-10" />
-              </a>
+              </button>
               <a
                 href={contactTelegramUrl}
                 target="_blank"
@@ -1407,156 +1493,89 @@ export function HomePage() {
             </div>
           </div>
 
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="space-y-4">
             <a
               href={contactPhoneHref}
-              className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-soft transition-colors hover:border-primary/45"
+              className="group flex items-center justify-between gap-4 rounded-2xl border border-primary/35 bg-card px-5 py-4 shadow-soft transition-colors hover:border-primary"
             >
-              <div>
-                <div className="flex items-center gap-3">
-                  <PhoneBrandIcon className="size-11" />
-                  <p className="text-sm font-semibold text-foreground">{t('contactPhoneLabel')}</p>
-                </div>
+              <div className="flex items-center gap-3.5 min-w-0">
+                <PhoneBrandIcon className="size-12 shrink-0" />
                 <p
                   dir="ltr"
-                  className="mt-4 font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground group-hover:text-primary"
+                  className="truncate font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground group-hover:text-primary sm:text-3xl"
                 >
                   {contactPhoneDisplay}
                 </p>
               </div>
-              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
-                <Phone className="size-3.5" />
-                {t('contactCallNow')}
-              </p>
+              <span className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-xs">
+                <Phone className="size-5" />
+              </span>
             </a>
 
-            <a
-              href={contactWhatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-soft transition-colors hover:border-[#25D366]/60"
+            <button
+              type="button"
+              onClick={() => setWebCallModalOpen(true)}
+              className="flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-2xl bg-[#0284C7] px-5 py-3.5 text-sm font-semibold text-white shadow-soft transition-colors hover:bg-[#0369A1]"
             >
-              <div>
-                <div className="flex items-center gap-3">
-                  <WhatsAppBrandIcon className="size-11" />
-                  <p className="text-sm font-semibold text-foreground">{t('contactWhatsappLabel')}</p>
-                </div>
-                <p
-                  dir="ltr"
-                  className="mt-4 font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground group-hover:text-emerald-700"
-                >
-                  {contactWhatsappDisplay}
-                </p>
-              </div>
-              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                <ExternalLink className="size-3.5" />
-                {t('contactWhatsappNow')}
-              </p>
-            </a>
+              <PhoneCall className="size-5" />
+              <span>
+                {lang === 'am'
+                  ? 'በራሱ በድረ-ገጹ ወደ ስታፎች በቀጥታ ደውል'
+                  : lang === 'ar'
+                    ? 'اتصل بالإدارة مباشرة عبر الموقع'
+                    : 'Call Staff Directly Through Website'}
+              </span>
+            </button>
 
-            <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-soft transition-colors hover:border-[#0095FF]/55">
-              <div>
-                <div className="flex items-center gap-3">
-                  <ImoBrandIcon className="size-11" />
-                  <p className="text-sm font-semibold text-foreground">{t('contactImoLabel')}</p>
-                </div>
-                <p
-                  dir="ltr"
-                  className="mt-4 font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground"
-                >
-                  {contactImoDisplay}
-                </p>
-              </div>
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <a
-                  href="https://imo.im"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={handleImoAction}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0095FF]/12 px-2.5 py-1.5 text-xs font-semibold text-[#0078E8] transition-colors hover:bg-[#0095FF]/20"
-                >
-                  <ExternalLink className="size-3.5" />
-                  {t('contactImoCopyOpen')}
-                </a>
-                <a
-                  href="imo://"
-                  onClick={handleImoAction}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
-                >
-                  {t('contactImoAppBtn')}
-                </a>
-              </div>
+            <div className="grid grid-cols-5 gap-2.5 sm:gap-4">
+              <a
+                href={contactWhatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={t('contactWhatsappLabel')}
+                aria-label={t('contactWhatsappLabel')}
+                className="flex min-h-[64px] items-center justify-center rounded-2xl border border-border bg-card p-3 shadow-soft transition-transform hover:-translate-y-0.5 hover:border-[#25D366]/60 sm:min-h-[82px]"
+              >
+                <WhatsAppBrandIcon className="size-9 sm:size-12" />
+              </a>
+              <button
+                type="button"
+                onClick={handleImoAction}
+                title={t('contactImoLabel')}
+                aria-label={t('contactImoLabel')}
+                className="flex min-h-[64px] cursor-pointer items-center justify-center rounded-2xl border border-border bg-card p-3 shadow-soft transition-transform hover:-translate-y-0.5 hover:border-[#0095FF]/55 sm:min-h-[82px]"
+              >
+                <ImoBrandIcon className="size-9 sm:size-12" />
+              </button>
+              <a
+                href={contactTelegramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={t('contactLinkLabel')}
+                aria-label={t('contactLinkLabel')}
+                className="flex min-h-[64px] items-center justify-center rounded-2xl border border-border bg-card p-3 shadow-soft transition-transform hover:-translate-y-0.5 hover:border-[#229ED9]/60 sm:min-h-[82px]"
+              >
+                <TelegramBrandIcon className="size-9 sm:size-12" />
+              </a>
+              <a
+                href={contactTiktokUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={t('contactTiktokLabel')}
+                aria-label={t('contactTiktokLabel')}
+                className="flex min-h-[64px] items-center justify-center rounded-2xl border border-border bg-card p-3 shadow-soft transition-transform hover:-translate-y-0.5 hover:border-foreground/45 sm:min-h-[82px]"
+              >
+                <TikTokBrandIcon className="size-9 sm:size-12" />
+              </a>
+              <a
+                href={`mailto:${contactEmail}`}
+                title={t('contactEmailLabel')}
+                aria-label={t('contactEmailLabel')}
+                className="flex min-h-[64px] items-center justify-center rounded-2xl border border-border bg-card p-3 shadow-soft transition-transform hover:-translate-y-0.5 hover:border-primary/45 sm:min-h-[82px]"
+              >
+                <EmailBrandIcon className="size-9 sm:size-12" />
+              </a>
             </div>
-
-            <a
-              href={contactTelegramUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-soft transition-colors hover:border-[#229ED9]/60"
-            >
-              <div>
-                <div className="flex items-center gap-3">
-                  <TelegramBrandIcon className="size-11" />
-                  <p className="text-sm font-semibold text-foreground">{t('contactLinkLabel')}</p>
-                </div>
-                <p
-                  dir="ltr"
-                  className="mt-4 break-all font-mono text-base font-semibold text-foreground group-hover:text-[#229ED9]"
-                >
-                  {contactTelegramUrl}
-                </p>
-              </div>
-              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#229ED9]">
-                <ExternalLink className="size-3.5" />
-                {t('contactOpenTelegram')}
-              </p>
-            </a>
-
-            <a
-              href={contactTiktokUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-soft transition-colors hover:border-foreground/45"
-            >
-              <div>
-                <div className="flex items-center gap-3">
-                  <TikTokBrandIcon className="size-11" />
-                  <p className="text-sm font-semibold text-foreground">{t('contactTiktokLabel')}</p>
-                </div>
-                <p
-                  dir="ltr"
-                  className="mt-4 break-all font-mono text-lg font-bold text-foreground group-hover:text-primary"
-                >
-                  {contactTiktokHandle}
-                </p>
-              </div>
-              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                <ExternalLink className="size-3.5" />
-                {t('contactOpenTiktok')}
-              </p>
-            </a>
-
-            <a
-              href={`mailto:${contactEmail}`}
-              className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-soft transition-colors hover:border-primary/45"
-            >
-              <div>
-                <div className="flex items-center gap-3">
-                  <EmailBrandIcon className="size-11" />
-                  <p className="text-sm font-semibold text-foreground">{t('contactEmailLabel')}</p>
-                </div>
-                <p
-                  dir="ltr"
-                  className="mt-4 break-all font-mono text-lg font-semibold text-foreground group-hover:text-primary"
-                >
-                  {contactEmail}
-                </p>
-              </div>
-              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
-                <Mail className="size-3.5" />
-                {t('contactEmailNow')}
-              </p>
-            </a>
           </div>
 
           <div className="grid items-center gap-6 overflow-hidden rounded-2xl border border-[#25D366]/35 bg-[#0F1D36] p-6 text-white shadow-lift md:grid-cols-[0.72fr_1.28fr]">
@@ -1591,10 +1610,11 @@ export function HomePage() {
                   href={contactWhatsappHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#25D366] px-4 text-xs font-semibold text-[#0A1F12] shadow-soft transition-opacity hover:opacity-95"
+                  aria-label={t('contactWhatsappLabel')}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 text-xs font-semibold text-[#0A1F12] shadow-soft transition-opacity hover:opacity-95"
                 >
-                  <ExternalLink className="size-3.5" />
-                  {t('contactWhatsappNow')} ({contactWhatsappDisplay})
+                  <WhatsAppBrandIcon className="size-4" />
+                  <span>{t('contactWhatsappNow')}</span>
                 </a>
                 <a
                   href={WHATSAPP_CARD_IMAGE}
@@ -1619,7 +1639,7 @@ export function HomePage() {
                 src={CENTER_LOGO_URL}
                 alt={centerTitle}
                 referrerPolicy="no-referrer"
-                className="size-20 shrink-0 rounded-2xl bg-white p-1.5 object-contain shadow-md ring-2 ring-[#F0CE68]/80"
+                className="size-20 shrink-0 rounded-2xl bg-white p-0 object-cover shadow-md ring-2 ring-[#F0CE68]"
               />
               <div className="space-y-1.5">
                 <p className="font-display text-base font-semibold text-white">{centerTitle}</p>
@@ -1637,17 +1657,15 @@ export function HomePage() {
               >
                 <WhatsAppBrandIcon className="size-9" />
               </a>
-              <a
-                href="https://imo.im"
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
                 onClick={handleImoAction}
                 title={t('contactImoLabel')}
                 aria-label={t('contactImoLabel')}
-                className="transition-transform hover:scale-105"
+                className="cursor-pointer transition-transform hover:scale-105"
               >
                 <ImoBrandIcon className="size-9" />
-              </a>
+              </button>
               <a
                 href={contactTelegramUrl}
                 target="_blank"
@@ -1670,76 +1688,25 @@ export function HomePage() {
               </a>
             </div>
           </div>
-          <div className="space-y-2">
-            <p className="flex items-center gap-2">
-              <PhoneBrandIcon className="size-5 rounded-md" />
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <a
                 href={contactPhoneHref}
-                dir="ltr"
-                className="font-mono font-medium text-white hover:text-[#F0CE68] hover:underline"
+                aria-label={t('contactPhoneLabel')}
+                title={t('contactPhoneLabel')}
+                className="inline-flex size-10 items-center justify-center rounded-xl bg-white/10 transition-colors hover:bg-white/20"
               >
-                {contactPhoneDisplay}
+                <PhoneBrandIcon className="size-6 rounded-md" />
               </a>
-            </p>
-            <p className="flex items-center gap-2">
-              <WhatsAppBrandIcon className="size-5 rounded-md" />
-              <span>{t('contactWhatsappLabel')}:</span>
-              <a
-                href={contactWhatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                dir="ltr"
-                className="font-mono font-medium text-white hover:text-[#F0CE68] hover:underline"
-              >
-                {contactWhatsappDisplay}
-              </a>
-            </p>
-            <p className="flex items-center gap-2">
-              <ImoBrandIcon className="size-5 rounded-md" />
-              <span>{t('contactImoLabel')}:</span>
-              <a
-                href={contactImoTelHref}
-                onClick={handleImoAction}
-                dir="ltr"
-                className="font-mono font-medium text-white hover:text-[#F0CE68] hover:underline"
-              >
-                {contactImoDisplay}
-              </a>
-            </p>
-            <p className="flex items-center gap-2">
-              <Mail className="size-3.5 shrink-0 text-[#F0CE68]" />
               <a
                 href={`mailto:${contactEmail}`}
-                dir="ltr"
-                className="font-mono font-medium text-white hover:text-[#F0CE68] hover:underline"
+                aria-label={t('contactEmailLabel')}
+                title={t('contactEmailLabel')}
+                className="inline-flex size-10 items-center justify-center rounded-xl bg-white/10 text-[#F0CE68] transition-colors hover:bg-white/20"
               >
-                {contactEmail}
+                <Mail className="size-5" />
               </a>
-            </p>
-            <p className="flex items-center gap-2">
-              <TelegramBrandIcon className="size-5 rounded-md" />
-              <a
-                href={contactTelegramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                dir="ltr"
-                className="font-mono font-medium text-white hover:text-[#F0CE68] hover:underline"
-              >
-                {contactTelegramUrl}
-              </a>
-            </p>
-            <p className="flex items-center gap-2">
-              <TikTokBrandIcon className="size-5 rounded-md" />
-              <a
-                href={contactTiktokUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                dir="ltr"
-                className="font-mono font-medium text-white hover:text-[#F0CE68] hover:underline"
-              >
-                {contactTiktokHandle}
-              </a>
-            </p>
+            </div>
             {profile && (
               <p className="flex items-center gap-2">
                 <MapPin className="size-3.5 shrink-0 text-[#F0CE68]" />
@@ -1772,10 +1739,11 @@ export function HomePage() {
             </a>
             <Link
               to="/login/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F0CE68]/45 bg-[#233B6B] px-3 py-1.5 font-semibold text-white transition-colors hover:border-[#F0CE68] hover:text-[#F0CE68]"
+              aria-label={t('adminSignIn')}
+              title={t('adminSignIn')}
+              className="inline-flex size-9 items-center justify-center rounded-lg border border-[#F0CE68]/45 bg-[#233B6B] text-[#F0CE68] transition-colors hover:border-[#F0CE68] hover:bg-[#2C4880]"
             >
-              <ShieldCheck className="size-3.5 text-[#F0CE68]" />
-              {t('adminSignIn')}
+              <ShieldCheck className="size-4" />
             </Link>
           </div>
         </div>
@@ -1839,6 +1807,136 @@ export function HomePage() {
           {lang === 'am' ? 'የኪታብ ይዘት እና AI አጋዥ ለጊዜው በጥገና ላይ ናቸው።' : lang === 'ar' ? 'محتوى الكتاب والمساعد الذكي قيد الصيانة مؤقتًا.' : 'Kitab content and its AI helper are temporarily under maintenance.'}
         </p>
       </Modal>
+
+      {/* IMO Contact Modal */}
+      <Modal
+        open={imoModalOpen}
+        onClose={() => setImoModalOpen(false)}
+        title={t('contactImoLabel')}
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3">
+            <ImoBrandIcon className="size-12 shrink-0" />
+            <p className="text-sm leading-relaxed text-muted-foreground">{t('imoModalHint')}</p>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-muted/40 px-4 py-3">
+            <div className="min-w-0">
+              <p dir="ltr" className="truncate font-mono text-xl font-bold tabular-nums text-foreground">
+                {contactImoE164}
+              </p>
+              {contactImoDisplay !== contactImoE164 && (
+                <p dir="ltr" className="font-mono text-xs text-muted-foreground">
+                  {contactImoDisplay}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopyImoNumber(contactImoE164)}
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground shadow-xs transition-colors hover:border-primary hover:text-primary"
+            >
+              {imoCopied ? <Check className="size-4 text-[#16A34A]" /> : <Copy className="size-4" />}
+              <span>{imoCopied ? t('imoCopiedLabel') : t('imoCopyBtn')}</span>
+            </button>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <a
+              href={imoAppLaunchHref}
+              {...(isAndroidDevice || isIosDevice
+                ? {}
+                : { target: '_blank', rel: 'noopener noreferrer' })}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#008CFF] px-4 text-sm font-semibold text-white shadow-soft transition-opacity hover:opacity-95"
+            >
+              <ExternalLink className="size-4" />
+              <span>{t('contactImoAppBtn')}</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={handleSaveImoVCard}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-primary/35 bg-primary/10 px-4 text-sm font-semibold text-primary transition-colors hover:bg-primary/15"
+            >
+              <UserPlus className="size-4" />
+              <span>{t('imoSaveContactBtn')}</span>
+            </button>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <a
+              href={contactImoTelHref}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:border-primary"
+            >
+              <Phone className="size-4 text-primary" />
+              <span>{t('imoCallDirectBtn')}</span>
+            </a>
+            <a
+              href={contactWhatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-[#25D366]/45 bg-[#25D366]/10 px-3 text-xs font-semibold text-foreground transition-colors hover:bg-[#25D366]/20"
+            >
+              <WhatsAppBrandIcon className="size-4" />
+              <span>{t('contactWhatsappLabel')}</span>
+            </a>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+            <span>{t('imoGetAppLabel')}</span>
+            <div className="flex items-center gap-3">
+              <a
+                href={imoStoreAndroidUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-primary hover:underline"
+              >
+                Google Play
+              </a>
+              <a
+                href={imoStoreIosUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-primary hover:underline"
+              >
+                App Store
+              </a>
+              <a
+                href="https://imo.im"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-primary hover:underline"
+              >
+                imo.im
+              </a>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setImoModalOpen(false);
+              setWebCallModalOpen(true);
+            }}
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#0284C7] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#0369A1]"
+          >
+            <PhoneCall className="size-4" />
+            <span>
+              {lang === 'am'
+                ? 'ወይም በቀጥታ በድረ-ገጹ ወደ ስታፍ ደውል'
+                : lang === 'ar'
+                  ? 'أو اتصل بالإدارة مباشرة عبر الموقع'
+                  : 'Or call staff directly on this website'}
+            </span>
+          </button>
+        </div>
+      </Modal>
+
+      <WebStaffCallModal
+        open={webCallModalOpen}
+        onClose={() => setWebCallModalOpen(false)}
+      />
     </div>
   );
 }

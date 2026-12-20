@@ -256,10 +256,10 @@ export function ResetPasswordPage() {
       <div className="flex items-center justify-between p-5">
         <Link
           to={hasSession ? `/app/${returnRole}` : `/login/${returnRole}`}
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          aria-label={t('back')}
+          className="inline-flex size-10 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-xs transition-colors hover:bg-muted"
         >
-          <ArrowLeft className="size-4 rtl:rotate-180" />
-          {t('backToAdminLogin')}
+          <ArrowLeft className="size-5 rtl:rotate-180" />
         </Link>
         <LanguageSwitch />
       </div>

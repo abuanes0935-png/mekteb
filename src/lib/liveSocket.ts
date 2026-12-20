@@ -158,6 +158,10 @@ export class LiveSocketClient {
     return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
   }
 
+  public getBufferedAmount(): number {
+    return this.ws ? this.ws.bufferedAmount : 0;
+  }
+
   public send(payload: Record<string, unknown>): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {

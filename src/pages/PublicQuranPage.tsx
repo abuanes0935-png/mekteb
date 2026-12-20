@@ -1603,7 +1603,7 @@ export function PublicQuranPage({
             if (autoPracticeRef.current && !listeningActiveRef.current) {
               void startListeningRef.current();
             }
-          }, 240);
+          }, 120);
         };
 
         window.setTimeout(() => {
@@ -1726,7 +1726,7 @@ export function PublicQuranPage({
       }));
   }, [activeAyah, pageData]);
 
-  const scheduleActiveResume = useCallback((delayMs = 220) => {
+  const scheduleActiveResume = useCallback((delayMs = 140) => {
     if (!autoPracticeRef.current || listeningActiveRef.current) return;
     if (autoResumeTimerRef.current !== null) {
       window.clearTimeout(autoResumeTimerRef.current);
@@ -2232,7 +2232,7 @@ export function PublicQuranPage({
               speechDetectedAtRef.current = now;
             }
           }
-        }, 80);
+        }, 50);
       }
     } catch {
       // ignore VAD unavailable; fallback checks will still run
@@ -2262,9 +2262,11 @@ export function PublicQuranPage({
         }
         const sinceSpeechStart = now - speechDetectedAtRef.current;
         const sinceLastSound = now - lastSoundAtRef.current;
-        if (sinceSpeechStart < 400) return;
-        if (sinceLastSound < 350 && sinceSpeechStart < 1200) return;
-        if (pcm && currentTotalSamples <= lastCheckedSamplesRef.current + 2400) return;
+        if (sinceSpeechStart < 300) return;
+        // Wait for the speaker to stop/pause (420ms) so we respond immediately at voice end
+        // without blocking the lock mid-sentence; fallback check only after 5.5s of continuous recitation.
+        if (sinceLastSound < 420 && sinceSpeechStart < 5500) return;
+        if (pcm && currentTotalSamples <= lastCheckedSamplesRef.current + 1800) return;
       } else {
         if (chunks.length < 4 || chunks.length === lastMonitorChunkCountRef.current) return;
         lastMonitorChunkCountRef.current = chunks.length;
@@ -2436,7 +2438,7 @@ export function PublicQuranPage({
       } finally {
         liveCheckInFlightRef.current = false;
       }
-    }, 200);
+    }, 100);
 
     const SpeechCtor = getSpeechRecCtor();
     const launchSpeechRec = () => {
@@ -2696,7 +2698,7 @@ export function PublicQuranPage({
   const hasSession = Boolean(getStoredToken());
 
   return (
-    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground pb-24 md:pb-8')}>
+    <div className={cn(embedded ? 'space-y-6' : 'min-h-screen bg-background text-foreground pt-[56px] pb-8 md:pt-0')}>
       <CelebrationOverlay burstId={celebrationBurstId} lang={lang} />
       {!embedded && (
         <header className="bg-hero text-white border-b border-gold/25">
@@ -2706,7 +2708,7 @@ export function PublicQuranPage({
                 src={CENTER_LOGO_URL}
                 alt="Al-Falah Center"
                 referrerPolicy="no-referrer"
-                className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
+                className="size-11 sm:size-16 shrink-0 rounded-xl sm:rounded-2xl bg-white p-0 object-cover shadow-md ring-2 ring-gold"
               />
               <span className="truncate font-display text-base sm:text-lg font-semibold tracking-tight">
                 {L.title}
@@ -2736,10 +2738,10 @@ export function PublicQuranPage({
               <LanguageSwitch tone="dark" />
               <Link
                 to={hasSession ? '/app/student/quran' : '/'}
-                className="hidden sm:inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-xs font-semibold text-white whitespace-nowrap shadow-soft transition-colors hover:bg-[#0369A1]"
+                aria-label={L.backHome}
+                className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#0284C7] text-white shadow-soft transition-colors hover:bg-[#0369A1]"
               >
-                <ArrowLeft className="size-3.5 rtl:rotate-180" />
-                {L.backHome}
+                <ArrowLeft className="size-4 rtl:rotate-180" />
               </Link>
             </div>
           </div>

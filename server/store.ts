@@ -52,6 +52,7 @@ import type {
   StudyExamSettings,
   StudyReviewNoteItem,
   Submission,
+  SupportCallRecord,
   UstazSlot,
 } from '../src/shared/types.ts';
 
@@ -118,6 +119,7 @@ export interface DatabaseState {
     subject: string;
   } | null;
   pushSubscriptions?: PushSubscriptionRecord[];
+  supportCalls?: SupportCallRecord[];
 }
 
 export interface PushSubscriptionRecord {
@@ -1614,6 +1616,7 @@ function ensureStudyCollections(db: DatabaseState): void {
   if (!db.quranBookmarks) db.quranBookmarks = {};
   if (!db.quranStudySchedules) db.quranStudySchedules = [];
   if (!Array.isArray(db.adhkarReminders)) db.adhkarReminders = [];
+  if (!Array.isArray(db.supportCalls)) db.supportCalls = [];
   for (const st of db.students ?? []) {
     if (st.status === 'left' || st.status === 'cancelled') continue;
     const exists = db.quranStudySchedules.some((s) => s.student_id === st.id);

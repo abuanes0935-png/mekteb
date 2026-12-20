@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Banknote, CheckCircle2, Clock, ExternalLink, Link2, MessageSquare, Search, Sparkles } from 'lucide-react';
+import { Banknote, CheckCircle2, Clock, ExternalLink, Link2, MessageSquare, PhoneCall, Search, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button, Field, Input, StatusTag } from './ui.tsx';
-import { apiFetch, formatDate } from '../lib/api.tsx';
+import { WebStaffCallModal } from './WebStaffCallModal.tsx';
+import { apiFetch, formatDate, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
+import { buildSupportCallWsUrl, callTonePlayer } from '../lib/supportCall.ts';
 import { buildPublicPortalUrl, isAiStudioDevHost } from '../shared/publicUrl.ts';
 import type { StudentStatus } from '../shared/types.ts';
 
@@ -31,12 +33,15 @@ export function PublicRegistrationLookup({
   initialPhone?: string;
 }) {
   const { t, lang } = useI18n();
+  const toast = useToast();
   const [refCode, setRefCode] = useState(initialCode);
   const [phone, setPhone] = useState(initialPhone);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [result, setResult] = useState<PublicStatusResult | null>(null);
   const [publicAppUrl, setPublicAppUrl] = useState('');
+  const [callModalOpen, setCallModalOpen] = useState(false);
+  const [liveConnected, setLiveConnected] = useState(false);
 
   async function runLookup(codeVal: string, phoneVal: string) {
     setErrorMsg('');
@@ -84,6 +89,72 @@ export function PublicRegistrationLookup({
       runLookup(initialCode, initialPhone);
     }
   }, [initialCode, initialPhone]);
+
+  // Real-time WebSocket subscription so staff replies appear immediately without refreshing
+  useEffect(() => {
+    const activeRef = result?.referenceCode;
+    const activePhone = phone.trim();
+    if (!activeRef || activePhone.replace(/\D+/g, '').length < 6) {
+      setLiveConnected(false);
+      return;
+    }
+    const ws = new WebSocket(
+      buildSupportCallWsUrl({
+        mode: 'student',
+        ref: activeRef,
+        phone: activePhone,
+      })
+    );
+    ws.onopen = () => setLiveConnected(true);
+    ws.onclose = () => setLiveConnected(false);
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as {
+          type?: string;
+          referenceCode?: string;
+          status?: StudentStatus;
+          websiteReply?: string | null;
+          websiteRepliedAt?: string | null;
+          websiteTrialLink?: string | null;
+        };
+        if (msg.type === 'student:reply' && msg.referenceCode === activeRef) {
+          setResult((prev) => {
+            if (!prev) return prev;
+            const changed =
+              msg.websiteReply !== prev.websiteReply ||
+              msg.websiteTrialLink !== prev.websiteTrialLink;
+            if (changed && (msg.websiteReply || msg.websiteTrialLink)) {
+              callTonePlayer.playReplyChime();
+              toast.success(
+                lang === 'am'
+                  ? 'ከማዕከሉ አዲስ ምላሽ ደርሶዎታል!'
+                  : lang === 'ar'
+                    ? 'وصل رد جديد من المركز!'
+                    : 'New reply received from Al-Falah staff!'
+              );
+            }
+            return {
+              ...prev,
+              status: msg.status ?? prev.status,
+              websiteReply: msg.websiteReply ?? null,
+              websiteRepliedAt: msg.websiteRepliedAt ?? null,
+              websiteTrialLink: msg.websiteTrialLink ?? null,
+            };
+          });
+        }
+      } catch {
+        // ignore
+      }
+    };
+    return () => {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [result?.referenceCode, phone, lang]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -236,7 +307,48 @@ export function PublicRegistrationLookup({
                 <p>{t('noReplyYetNotice')}</p>
               </div>
             )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span
+                  className={`size-2 rounded-full ${
+                    liveConnected ? 'bg-[#16A34A] animate-pulse' : 'bg-muted-foreground/40'
+                  }`}
+                />
+                {liveConnected
+                  ? lang === 'am'
+                    ? 'ቀጥታ ምላሽ በመጠበቅ ላይ...'
+                    : lang === 'ar'
+                      ? 'متصل للرد الفوري'
+                      : 'Live updates active'
+                  : lang === 'am'
+                    ? 'ምላሽ ሲላክ እዚህ ይታያል'
+                    : lang === 'ar'
+                      ? 'سيظهر الرد هنا'
+                      : 'Replies appear here'}
+              </span>
+              <Button
+                type="button"
+                className="h-9 px-3.5 text-xs"
+                onClick={() => setCallModalOpen(true)}
+              >
+                <PhoneCall className="size-3.5" />
+                {lang === 'am'
+                  ? 'ወደ ስታፍ በቀጥታ ደውል'
+                  : lang === 'ar'
+                    ? 'اتصل بالإدارة مباشرة'
+                    : 'Call Staff Directly'}
+              </Button>
+            </div>
           </div>
+
+          <WebStaffCallModal
+            open={callModalOpen}
+            onClose={() => setCallModalOpen(false)}
+            initialName={result.studentName}
+            initialPhone={phone.trim()}
+            initialReferenceCode={result.referenceCode}
+          />
         </div>
       )}
     </div>

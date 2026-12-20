@@ -839,3 +839,32 @@ export interface DarsLog {
   created_at: string;
   updated_at: string;
 }
+
+export type SupportCallStatus = 'ringing' | 'active' | 'missed' | 'ended' | 'declined' | 'callback';
+
+export interface SupportCallMessage {
+  id: string;
+  sender: 'student' | 'staff';
+  sender_name: string;
+  text: string;
+  ts: number;
+}
+
+export interface SupportCallRecord {
+  id: string;
+  caller_name: string;
+  caller_phone: string;
+  reference_code: string | null;
+  student_id: string | null;
+  topic: string;
+  status: SupportCallStatus;
+  answered_by: string | null;
+  answered_by_name: string | null;
+  reply_message: string | null;
+  replied_at: string | null;
+  replied_by_name: string | null;
+  messages: SupportCallMessage[];
+  created_at: string;
+  ended_at: string | null;
+}
+

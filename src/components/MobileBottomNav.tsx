@@ -70,9 +70,9 @@ export function MobileBottomNav() {
   return (
     <nav
       aria-label="Mobile quick navigation"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+      className="fixed inset-x-0 top-0 z-50 border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] shadow-xs md:hidden"
     >
-      <div className="mx-auto grid h-[58px] max-w-md grid-cols-5 items-center">
+      <div className="mx-auto grid h-[56px] max-w-md grid-cols-5 items-center">
         {items.map((item) => {
           const Icon = item.icon;
           return (
@@ -330,10 +330,10 @@ export function StaffMobileBottomNav({
 
   return (
     <nav
-      aria-label="Staff mobile bottom navigation"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(15,23,42,0.06)] backdrop-blur-md md:hidden"
+      aria-label="Staff mobile top navigation"
+      className="sticky top-[60px] z-20 border-b border-slate-200 bg-white shadow-xs md:hidden"
     >
-      <div className="mx-auto grid h-[62px] max-w-lg grid-cols-5 items-center">
+      <div className="mx-auto grid h-[58px] max-w-lg grid-cols-5 items-center">
         {items.map((item) => {
           const Icon = item.icon;
           const classes = cn(

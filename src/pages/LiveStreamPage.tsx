@@ -14,8 +14,10 @@ import {
   EyeOff,
   Gauge,
   Link2,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   MonitorUp,
   Pencil,
   PenTool,
@@ -25,6 +27,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Scan,
   ShieldCheck,
   Sliders,
   Square,
@@ -53,6 +56,7 @@ import {
   type LiveWsIncomingMessage,
 } from '../lib/liveSocket.ts';
 import { isValidRole } from '../shared/roles.ts';
+import { useLiveFullscreen } from '../lib/useLiveFullscreen.ts';
 import type { LiveStreamConfig, Role } from '../shared/types.ts';
 
 const HOST_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
@@ -77,25 +81,25 @@ const CAMERA_QUALITY_SPECS: Record<
   sd: {
     width: 960,
     height: 540,
-    frameRate: 30,
-    webrtcBitrate: 2_000_000,
-    relayBitrate: 1_500_000,
+    frameRate: 24,
+    webrtcBitrate: 900_000,
+    relayBitrate: 700_000,
     labelKey: 'qualitySd',
   },
   hd: {
     width: 1280,
     height: 720,
-    frameRate: 30,
-    webrtcBitrate: 4_000_000,
-    relayBitrate: 3_000_000,
+    frameRate: 24,
+    webrtcBitrate: 1_800_000,
+    relayBitrate: 1_200_000,
     labelKey: 'qualityHd',
   },
   fhd: {
     width: 1920,
     height: 1080,
     frameRate: 30,
-    webrtcBitrate: 6_500_000,
-    relayBitrate: 5_000_000,
+    webrtcBitrate: 3_200_000,
+    relayBitrate: 2_200_000,
     labelKey: 'qualityFhd',
   },
 };
@@ -169,7 +173,7 @@ function applyVideoSenderEncoding(pc: RTCPeerConnection, quality: CameraQuality)
         networkPriority: 'high',
       };
       params.encodings = encodings;
-      params.degradationPreference = 'maintain-resolution';
+      params.degradationPreference = 'balanced';
       void sender.setParameters(params).catch(() => {});
     } catch {
       // browser may ignore certain RTCRtpEncodingParameters fields
@@ -909,7 +913,7 @@ export function LiveStreamPage({
     !hostBroadcasting &&
     (activeRole === 'supervisor' || (stealthMode && (effectiveRoomId !== 'main' || !isManager)));
   const effectiveIsLive =
-    effectiveRoomId === 'main' ? isLive : hostBroadcasting || hostActive || canEdit;
+    effectiveRoomId === 'main' ? isLive || hostActive : hostBroadcasting || hostActive || canEdit;
   const effectiveRoomRef = useRef(effectiveRoomId);
   effectiveRoomRef.current = effectiveRoomId;
   const hostKeyRef = useRef(roomHostKey);
@@ -932,6 +936,13 @@ export function LiveStreamPage({
   const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const {
+    stageRef,
+    isFullscreen,
+    fillScreen,
+    toggleFullscreen,
+    toggleFillScreen,
+  } = useLiveFullscreen();
   const lastAttachedMediaKeyRef = useRef<string>('');
   const localStreamRef = useRef<MediaStream | null>(null);
   const whiteboardTimerRef = useRef<number>(0);
@@ -1200,7 +1211,7 @@ export function LiveStreamPage({
         const qualitySpec = CAMERA_QUALITY_SPECS[universalHostStateRef.current.cameraQuality];
         const opts: MediaRecorderOptions = {
           mimeType,
-          ...(hasAudio ? { audioBitsPerSecond: 96_000 } : {}),
+          ...(hasAudio ? { audioBitsPerSecond: 64_000 } : {}),
           ...(hasVideo ? { videoBitsPerSecond: qualitySpec.relayBitrate } : {}),
         };
         const recorder = new MediaRecorder(stream, opts);
@@ -1254,7 +1265,7 @@ export function LiveStreamPage({
             .catch(() => {});
         };
 
-        recorder.start(400);
+        recorder.start(500);
       } catch {
         stopHostRelay();
       }
@@ -3456,12 +3467,13 @@ export function LiveStreamPage({
       }
     };
 
+    const usePublicHostKey = Boolean(hostKeyRef.current) && !getStoredToken();
     const wsClient = new LiveSocketClient({
       peerId: 'host',
-      token: hostKeyRef.current ? null : getStoredToken(),
-      role: hostKeyRef.current ? null : activeRole,
+      token: usePublicHostKey ? null : getStoredToken(),
+      role: usePublicHostKey ? null : activeRole,
       roomId: effectiveRoomId,
-      hostKey: roomHostKey || undefined,
+      hostKey: usePublicHostKey ? roomHostKey || undefined : undefined,
       onMessage: (msg) => {
         if (cancelled) return;
         if (msg.type === 'signal' && msg.signal) {
@@ -3741,12 +3753,36 @@ export function LiveStreamPage({
     if (!sessionId) return;
 
     let cancelled = false;
-    let inFlight = false;
+    let audioInFlight = false;
+    let videoInFlight = false;
     let audioCtx: AudioContext | null = null;
     let processor: ScriptProcessorNode | null = null;
     let sourceNode: MediaStreamAudioSourceNode | null = null;
     let silentGain: GainNode | null = null;
-    const pcmQueue: number[] = [];
+    const pcmChunks: Int16Array[] = [];
+    let pcmTotalSamples = 0;
+
+    const consumePcmSamples = (maxSamples: number): Int16Array | null => {
+      if (pcmTotalSamples < 1200) return null;
+      const take = Math.min(pcmTotalSamples, maxSamples);
+      const out = new Int16Array(take);
+      let written = 0;
+      while (written < take && pcmChunks.length > 0) {
+        const head = pcmChunks[0];
+        const needed = take - written;
+        if (head.length <= needed) {
+          out.set(head, written);
+          written += head.length;
+          pcmChunks.shift();
+        } else {
+          out.set(head.subarray(0, needed), written);
+          pcmChunks[0] = head.subarray(needed);
+          written += needed;
+        }
+      }
+      pcmTotalSamples -= written;
+      return out;
+    };
 
     const hasAudioTrack = localStream.getAudioTracks().some((tr) => tr.readyState !== 'ended');
     if (hasAudioTrack) {
@@ -3787,13 +3823,23 @@ export function LiveStreamPage({
             }
             const input = ev.inputBuffer.getChannelData(0);
             const outLen = Math.max(1, Math.floor(input.length / ratio));
+            const chunk = new Int16Array(outLen);
             for (let i = 0; i < outLen; i++) {
-              const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-              const clamped = Math.max(-1, Math.min(1, input[idx]));
-              pcmQueue.push(clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff));
+              const startIdx = Math.floor(i * ratio);
+              const endIdx = Math.min(input.length, Math.max(startIdx + 1, Math.floor((i + 1) * ratio)));
+              let sum = 0;
+              for (let j = startIdx; j < endIdx; j++) {
+                sum += input[j];
+              }
+              const avg = sum / (endIdx - startIdx);
+              const clamped = Math.max(-1, Math.min(1, avg));
+              chunk[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
             }
-            if (pcmQueue.length > 16_000) {
-              pcmQueue.splice(0, pcmQueue.length - 16_000);
+            pcmChunks.push(chunk);
+            pcmTotalSamples += chunk.length;
+            while (pcmTotalSamples > 24_000 && pcmChunks.length > 1) {
+              const dropped = pcmChunks.shift();
+              if (dropped) pcmTotalSamples -= dropped.length;
             }
           };
 
@@ -3809,101 +3855,120 @@ export function LiveStreamPage({
     const canvas = document.createElement('canvas');
     const ctx2d = canvas.getContext('2d');
 
-    const pushFrameAndAudio = async () => {
-      if (cancelled || inFlight || !hostActiveRef.current || hostSessionIdRef.current !== sessionId) {
+    const pushAudioOnly = async () => {
+      if (cancelled || audioInFlight || !hostActiveRef.current || hostSessionIdRef.current !== sessionId) {
         return;
       }
-      inFlight = true;
+      const ws = hostWsRef.current;
+      const wsOpen = Boolean(ws && ws.isOpen());
+      if (wsOpen && ws && ws.getBufferedAmount() > 1_200_000) return;
+      const int16 = consumePcmSamples(4800);
+      if (!int16) return;
+      audioInFlight = true;
       try {
-        let frameB64: string | undefined;
-        const { camOff: isCamOff, broadcastMode: curMode } = universalHostStateRef.current;
-        const vEl = localVideoRef.current;
+        const audioPcmB64 = encodeBytesBase64(new Uint8Array(int16.buffer));
         if (
-          ctx2d &&
-          curMode !== 'audio' &&
-          !isCamOff &&
-          vEl &&
-          vEl.readyState >= 2 &&
-          vEl.videoWidth > 0 &&
-          vEl.videoHeight > 0
-        ) {
-          const { cameraQuality: curQuality } = universalHostStateRef.current;
-          const targetMaxW =
-            curMode === 'screen' || curQuality === 'fhd'
-              ? 1600
-              : curQuality === 'hd'
-                ? 1280
-                : 960;
-          const targetMaxH =
-            curMode === 'screen' || curQuality === 'fhd'
-              ? 900
-              : curQuality === 'hd'
-                ? 720
-                : 540;
-          const scale = Math.min(targetMaxW / vEl.videoWidth, targetMaxH / vEl.videoHeight, 1);
-          const w = Math.max(16, Math.round(vEl.videoWidth * scale));
-          const h = Math.max(16, Math.round(vEl.videoHeight * scale));
-          if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
-          }
-          ctx2d.imageSmoothingEnabled = true;
-          ctx2d.imageSmoothingQuality = 'high';
-          ctx2d.drawImage(vEl, 0, 0, w, h);
-          let dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-          if (dataUrl.length > 520_000) {
-            dataUrl = canvas.toDataURL('image/jpeg', 0.76);
-          }
-          const commaIdx = dataUrl.indexOf(',');
-          if (commaIdx > 0) {
-            frameB64 = dataUrl.slice(commaIdx + 1);
-          }
-        }
-
-        let audioPcmB64: string | undefined;
-        if (pcmQueue.length >= 1600) {
-          const count = Math.min(pcmQueue.length, 6400);
-          const samples = pcmQueue.splice(0, count);
-          const int16 = new Int16Array(samples);
-          audioPcmB64 = encodeBytesBase64(new Uint8Array(int16.buffer));
-        }
-
-        if (!frameB64 && !audioPcmB64) return;
-        const ws = hostWsRef.current;
-        if (
+          wsOpen &&
           ws &&
-          ws.isOpen() &&
           ws.send({
             type: 'av-push',
             sessionId,
-            ...(frameB64 ? { frameB64, frameMime: 'image/jpeg' } : {}),
-            ...(audioPcmB64 ? { audioPcmB64, sampleRate: 16000 } : {}),
+            audioPcmB64,
+            sampleRate: 16000,
           })
         ) {
           return;
         }
-        await apiFetch('/api/live/relay/av', {
-          method: 'POST',
-          role: activeRole,
-          body: JSON.stringify({
-            sessionId,
-            ...(frameB64 ? { frameB64, frameMime: 'image/jpeg' } : {}),
-            ...(audioPcmB64 ? { audioPcmB64, sampleRate: 16000 } : {}),
-          }),
+        await hostPostJson('/api/live/relay/av', '/api/live/public/relay/av', {
+          sessionId,
+          audioPcmB64,
+          sampleRate: 16000,
         }).catch(() => {});
       } finally {
-        inFlight = false;
+        audioInFlight = false;
       }
     };
 
-    void pushFrameAndAudio();
-    const timer = window.setInterval(() => {
-      void pushFrameAndAudio();
-    }, 65);
+    const pushVideoFrame = async () => {
+      if (cancelled || videoInFlight || !hostActiveRef.current || hostSessionIdRef.current !== sessionId) {
+        return;
+      }
+      const ws = hostWsRef.current;
+      const wsOpen = Boolean(ws && ws.isOpen());
+      // Skip video frames when uplink is backed up so audio stays completely uninterrupted.
+      if (wsOpen && ws && ws.getBufferedAmount() > 180_000) return;
+      const { camOff: isCamOff, broadcastMode: curMode, cameraQuality: curQuality } =
+        universalHostStateRef.current;
+      const vEl = localVideoRef.current;
+      if (
+        !ctx2d ||
+        curMode === 'audio' ||
+        isCamOff ||
+        !vEl ||
+        vEl.readyState < 2 ||
+        vEl.videoWidth <= 0 ||
+        vEl.videoHeight <= 0
+      ) {
+        return;
+      }
+      videoInFlight = true;
+      try {
+        const targetMaxW =
+          curMode === 'screen' ? 1024 : curQuality === 'fhd' ? 854 : 640;
+        const targetMaxH =
+          curMode === 'screen' ? 576 : curQuality === 'fhd' ? 480 : 360;
+        const scale = Math.min(targetMaxW / vEl.videoWidth, targetMaxH / vEl.videoHeight, 1);
+        const w = Math.max(16, Math.round(vEl.videoWidth * scale));
+        const h = Math.max(16, Math.round(vEl.videoHeight * scale));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        ctx2d.imageSmoothingEnabled = true;
+        ctx2d.imageSmoothingQuality = 'medium';
+        ctx2d.drawImage(vEl, 0, 0, w, h);
+        const baseQuality = curMode === 'screen' ? 0.7 : 0.62;
+        let dataUrl = canvas.toDataURL('image/jpeg', baseQuality);
+        if (dataUrl.length > 160_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.48);
+        }
+        const commaIdx = dataUrl.indexOf(',');
+        if (commaIdx <= 0) return;
+        const frameB64 = dataUrl.slice(commaIdx + 1);
+        if (
+          wsOpen &&
+          ws &&
+          ws.send({
+            type: 'av-push',
+            sessionId,
+            frameB64,
+            frameMime: 'image/jpeg',
+          })
+        ) {
+          return;
+        }
+        await hostPostJson('/api/live/relay/av', '/api/live/public/relay/av', {
+          sessionId,
+          frameB64,
+          frameMime: 'image/jpeg',
+        }).catch(() => {});
+      } finally {
+        videoInFlight = false;
+      }
+    };
+
+    void pushVideoFrame();
+    const audioTimer = window.setInterval(() => {
+      void pushAudioOnly();
+    }, 90);
+    const videoTimer = window.setInterval(() => {
+      void pushVideoFrame();
+    }, 160);
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearInterval(audioTimer);
+      window.clearInterval(videoTimer);
       if (processor) {
         try {
           processor.disconnect();
@@ -3929,7 +3994,7 @@ export function LiveStreamPage({
         void audioCtx.close().catch(() => {});
       }
     };
-  }, [activeRole, canEdit, hostBroadcasting, localStream, universalRelayRequested]);
+  }, [activeRole, canEdit, hostBroadcasting, hostPostJson, localStream, universalRelayRequested]);
 
   // Viewer WebRTC signaling polling loop + relay fallback trigger (uses invisible MSE/AV relay when stealthActive)
   useEffect(() => {
@@ -4539,20 +4604,30 @@ export function LiveStreamPage({
     const advanceToLiveEdge = () => {
       const el = remoteVideoRef.current;
       if (!el || !el.buffered || el.buffered.length === 0) return;
+      if (sourceBuffer && !sourceBuffer.updating && el.buffered.length > 0) {
+        const oldestStart = el.buffered.start(0);
+        if (el.currentTime - oldestStart > 22) {
+          try {
+            sourceBuffer.remove(oldestStart, el.currentTime - 10);
+          } catch {
+            // ignore pruning error while decoder is busy
+          }
+        }
+      }
       const lastIdx = el.buffered.length - 1;
       const start = el.buffered.start(lastIdx);
       const end = el.buffered.end(lastIdx);
       const behind = end - el.currentTime;
-      if (el.currentTime < start - 0.1 || behind > 0.9) {
+      if (el.currentTime < start - 0.1 || behind > 2.8) {
         try {
-          el.currentTime = Math.max(start, end - 0.12);
+          el.currentTime = Math.max(start, end - 0.85);
           el.playbackRate = playbackSpeed;
         } catch {
           // ignore seek error before metadata
         }
       } else if (playbackSpeed === 1) {
         try {
-          el.playbackRate = behind > 0.35 ? 1.08 : 1;
+          el.playbackRate = behind > 1.5 ? 1.04 : 1;
         } catch {
           // ignore
         }
@@ -4754,7 +4829,7 @@ export function LiveStreamPage({
     }
     const audioCtx = universalAudioCtxRef.current;
     if (audioCtx) {
-      universalNextPlayTimeRef.current = audioCtx.currentTime + 0.03;
+      universalNextPlayTimeRef.current = audioCtx.currentTime + 0.16;
       if (!viewerEchoGuardedRef.current && audioCtx.state === 'suspended') {
         void audioCtx
           .resume()
@@ -4796,11 +4871,14 @@ export function LiveStreamPage({
           setNeedsUnmute(true);
         }
         const nowTime = ctx.currentTime;
-        if (
-          universalNextPlayTimeRef.current < nowTime + 0.015 ||
-          universalNextPlayTimeRef.current - nowTime > 0.3
-        ) {
-          universalNextPlayTimeRef.current = nowTime + 0.03;
+        const underrun = universalNextPlayTimeRef.current < nowTime + 0.02;
+        const overrun = universalNextPlayTimeRef.current - nowTime > 1.4;
+        if (underrun || overrun) {
+          universalNextPlayTimeRef.current = nowTime + (overrun ? 0.22 : 0.16);
+          const rampSamples = Math.min(32, Math.floor(sampleCount / 4));
+          for (let i = 0; i < rampSamples; i++) {
+            chan[i] *= i / rampSamples;
+          }
         }
         const srcNode = ctx.createBufferSource();
         srcNode.buffer = audioBuf;
@@ -5675,7 +5753,14 @@ export function LiveStreamPage({
         </div>
 
         {resolvedEmbed.src ? (
-          <div className="aspect-video w-full bg-black">
+          <div
+            ref={stageRef}
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-[90] h-[100dvh] w-[100dvw] bg-black'
+                : 'relative aspect-video w-full bg-black'
+            }
+          >
             <iframe
               key={resolvedEmbed.src}
               src={resolvedEmbed.src}
@@ -5684,9 +5769,41 @@ export function LiveStreamPage({
               allowFullScreen
               className="h-full w-full border-0"
             />
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              style={
+                isFullscreen
+                  ? { top: 'max(12px, env(safe-area-inset-top))', right: 'max(12px, env(safe-area-inset-right))' }
+                  : undefined
+              }
+              className="absolute right-3 top-3 z-30 inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+            >
+              {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+              <span>
+                {isFullscreen
+                  ? lang === 'am'
+                    ? 'ውጣ'
+                    : lang === 'ar'
+                      ? 'إنهاء'
+                      : 'Exit'
+                  : lang === 'am'
+                    ? 'ሙሉ ስክሪን'
+                    : lang === 'ar'
+                      ? 'ملء الشاشة'
+                      : 'Fullscreen'}
+              </span>
+            </button>
           </div>
         ) : hostBroadcasting ? (
-          <div className="relative aspect-video w-full bg-black">
+          <div
+            ref={stageRef}
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-[90] flex h-[100dvh] w-[100dvw] items-center justify-center bg-black'
+                : 'relative aspect-video w-full bg-black'
+            }
+          >
             <video
               ref={attachLocalVideoRef}
               onLoadedMetadata={syncLocalVideoMetrics}
@@ -5696,7 +5813,7 @@ export function LiveStreamPage({
               className={
                 broadcastMode === 'audio'
                   ? 'hidden'
-                  : `h-full w-full object-contain ${broadcastMode === 'camera' ? '-scale-x-100' : ''}`
+                  : `h-full w-full ${fillScreen ? 'object-cover' : 'object-contain'} ${broadcastMode === 'camera' ? '-scale-x-100' : ''}`
               }
             />
             {broadcastMode === 'audio' && (
@@ -5705,7 +5822,7 @@ export function LiveStreamPage({
                   src={CENTER_LOGO_URL}
                   alt={t('appName')}
                   referrerPolicy="no-referrer"
-                  className="mb-4 size-24 sm:size-28 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-gold/80"
+                  className="mb-4 size-24 sm:size-28 rounded-2xl bg-white p-0 object-cover shadow-lift ring-2 ring-gold"
                 />
                 <span className="inline-flex items-center gap-2 rounded-lg bg-rose-600/95 px-3 py-1 text-xs font-bold text-white">
                   <Mic className="size-3.5 animate-pulse" />
@@ -5785,6 +5902,57 @@ export function LiveStreamPage({
                   </p>
                 </div>
               )}
+            <div
+              style={
+                isFullscreen
+                  ? { top: 'max(12px, env(safe-area-inset-top))', right: 'max(12px, env(safe-area-inset-right))' }
+                  : undefined
+              }
+              className="absolute right-3 top-3 z-30 flex items-center gap-2"
+            >
+              {isFullscreen && broadcastMode !== 'audio' && (
+                <button
+                  type="button"
+                  onClick={toggleFillScreen}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+                >
+                  <Scan className="size-4" />
+                  <span>
+                    {fillScreen
+                      ? lang === 'am'
+                        ? 'መጥን'
+                        : lang === 'ar'
+                          ? 'احتواء'
+                          : 'Fit'
+                      : lang === 'am'
+                        ? 'ሙላ'
+                        : lang === 'ar'
+                          ? 'ملء'
+                          : 'Fill'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+              >
+                {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                <span>
+                  {isFullscreen
+                    ? lang === 'am'
+                      ? 'ውጣ'
+                      : lang === 'ar'
+                        ? 'إنهاء'
+                        : 'Exit'
+                    : lang === 'am'
+                      ? 'ሙሉ ስክሪን'
+                      : lang === 'ar'
+                        ? 'ملء الشاشة'
+                        : 'Fullscreen'}
+                </span>
+              </button>
+            </div>
           </div>
         ) : !effectiveIsLive ? (
           <div className="flex flex-col items-center justify-center bg-muted/30 px-6 py-16 text-center">
@@ -5792,7 +5960,7 @@ export function LiveStreamPage({
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="mb-5 size-24 sm:size-28 rounded-2xl bg-white p-1.5 object-contain shadow-soft ring-2 ring-[#C89B26]/75"
+              className="mb-5 size-24 sm:size-28 rounded-2xl bg-white p-0 object-cover shadow-soft ring-2 ring-[#C89B26]"
             />
             <h3 className="font-display text-2xl font-semibold text-foreground">
               {t('streamOfflineAdminOnly')}
@@ -5826,10 +5994,15 @@ export function LiveStreamPage({
         ) : (remoteStream || relayUrl || universalActive) && hostActive ? (
           <div>
             <div
+              ref={stageRef}
               onClick={() => {
                 if (needsUnmute) handleUnmuteViewer();
               }}
-              className="relative aspect-video w-full bg-black"
+              className={
+                isFullscreen
+                  ? 'fixed inset-0 z-[90] flex h-[100dvh] w-[100dvw] items-center justify-center bg-black'
+                  : 'relative aspect-video w-full bg-black'
+              }
             >
               {(remoteStream || relayUrl) && (
                 <video
@@ -5837,14 +6010,14 @@ export function LiveStreamPage({
                   autoPlay
                   playsInline
                   controls
-                  className="h-full w-full object-contain"
+                  className={`h-full w-full ${fillScreen ? 'object-cover' : 'object-contain'}`}
                 />
               )}
               {!remoteStream && !relayUrl && universalActive && hostMode !== 'audio' && universalFrameUrl && (
                 <img
                   src={universalFrameUrl}
                   alt={lang === 'en' ? liveStream.title_en : liveStream.title_am}
-                  className="h-full w-full object-contain"
+                  className={`h-full w-full ${fillScreen ? 'object-cover' : 'object-contain'}`}
                 />
               )}
               {((remoteStream && remoteStream.getVideoTracks().every((tr) => tr.readyState === 'ended')) ||
@@ -5855,7 +6028,7 @@ export function LiveStreamPage({
                     src={CENTER_LOGO_URL}
                     alt={t('appName')}
                     referrerPolicy="no-referrer"
-                    className="mb-4 size-24 sm:size-28 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-gold/80"
+                    className="mb-4 size-24 sm:size-28 rounded-2xl bg-white p-0 object-cover shadow-lift ring-2 ring-gold"
                   />
                   <span className="inline-flex items-center gap-2 rounded-lg bg-emerald-600/95 px-3 py-1 text-xs font-bold text-white">
                     <Volume2 className="size-3.5 animate-pulse" />
@@ -5910,6 +6083,63 @@ export function LiveStreamPage({
                   {t('viewerPlayAudioButton')}
                 </button>
               )}
+              <div
+                style={
+                  isFullscreen
+                    ? { top: 'max(12px, env(safe-area-inset-top))', right: 'max(12px, env(safe-area-inset-right))' }
+                    : undefined
+                }
+                className="absolute right-3 top-3 z-30 flex items-center gap-2"
+              >
+                {isFullscreen && hostMode !== 'audio' && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFillScreen();
+                    }}
+                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+                  >
+                    <Scan className="size-4" />
+                    <span>
+                      {fillScreen
+                        ? lang === 'am'
+                          ? 'መጥን'
+                          : lang === 'ar'
+                            ? 'احتواء'
+                            : 'Fit'
+                        : lang === 'am'
+                          ? 'ሙላ'
+                          : lang === 'ar'
+                            ? 'ملء'
+                            : 'Fill'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFullscreen();
+                  }}
+                  className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-black/70 px-3 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black/90"
+                >
+                  {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                  <span>
+                    {isFullscreen
+                      ? lang === 'am'
+                        ? 'ውጣ'
+                        : lang === 'ar'
+                          ? 'إنهاء'
+                          : 'Exit'
+                      : lang === 'am'
+                        ? 'ሙሉ ስክሪን'
+                        : lang === 'ar'
+                          ? 'ملء الشاشة'
+                          : 'Fullscreen'}
+                  </span>
+                </button>
+              </div>
             </div>
             {viewerEchoGuarded && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs">
@@ -5973,7 +6203,7 @@ export function LiveStreamPage({
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="mb-5 size-24 sm:size-28 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-gold/80"
+              className="mb-5 size-24 sm:size-28 rounded-2xl bg-white p-0 object-cover shadow-lift ring-2 ring-gold"
             />
             <span className="inline-flex items-center gap-2 rounded-lg bg-rose-600/95 px-3 py-1 text-xs font-bold tracking-wider text-white">
               <Radio className="size-3.5 animate-pulse" />

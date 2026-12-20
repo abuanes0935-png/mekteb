@@ -6,6 +6,7 @@ import {
   Calculator,
   Crown,
   Eye,
+  Globe,
   GraduationCap,
   Headset,
   Megaphone,
@@ -40,44 +41,30 @@ export function LanguageSwitch({
   tone?: 'light' | 'dark';
 }) {
   const { lang, setLang } = useI18n();
-  const options: Array<{ code: 'am' | 'en' | 'ar'; label: string }> = [
-    { code: 'am', label: 'አማርኛ' },
-    { code: 'en', label: 'English' },
-    { code: 'ar', label: 'العربية' },
-  ];
+  const order: Array<'am' | 'en' | 'ar'> = ['am', 'en', 'ar'];
+  const shortLabels: Record<'am' | 'en' | 'ar', string> = {
+    am: 'አማ',
+    en: 'EN',
+    ar: 'ع',
+  };
+  const nextLang = order[(order.indexOf(lang) + 1) % order.length] ?? 'am';
   return (
-    <div
-      role="group"
-      aria-label="Language"
+    <button
+      type="button"
+      onClick={() => setLang(nextLang)}
+      aria-label={`Language: ${shortLabels[lang]} (switch to ${shortLabels[nextLang]})`}
+      title={`Switch language (${shortLabels[nextLang]})`}
       className={cn(
-        'inline-flex rounded-xl border p-0.5 text-xs font-semibold',
+        'inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         tone === 'dark'
-          ? 'border-[#F0CE68]/30 bg-[#1E325C]/85 text-white'
-          : 'border-border bg-muted text-muted-foreground',
+          ? 'border-[#F0CE68]/35 bg-[#1E325C]/85 text-white hover:bg-[#1E325C]'
+          : 'border-border bg-card text-foreground shadow-xs hover:bg-muted',
         className
       )}
     >
-      {options.map(({ code, label }) => (
-        <button
-          key={code}
-          type="button"
-          onClick={() => setLang(code)}
-          aria-pressed={lang === code}
-          className={cn(
-            'whitespace-nowrap shrink-0 rounded-lg px-2 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-2.5 sm:py-1.5 sm:text-xs',
-            lang === code
-              ? tone === 'dark'
-                ? 'bg-gold-gradient text-[#13223D] shadow-sm'
-                : 'bg-white text-foreground shadow-sm'
-              : tone === 'dark'
-                ? 'text-white/80 hover:text-white'
-                : 'text-muted-foreground hover:text-foreground'
-          )}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
+      <Globe className="size-3.5 shrink-0 opacity-85" />
+      <span>{shortLabels[lang]}</span>
+    </button>
   );
 }
 

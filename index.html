@@ -81,6 +81,7 @@
         if (typeof window === 'undefined') return;
         function recoverFromStaleCache(msg) {
           if (!msg) return;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
           var isStale =
             msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
             msg.indexOf('Importing a module script failed') !== -1 ||

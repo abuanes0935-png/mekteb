@@ -438,9 +438,12 @@ export function LoginPage() {
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
       <aside className="bg-hero relative hidden flex-col justify-between p-10 text-white border-r border-gold/20 lg:flex">
-        <Link to="/" className="inline-flex items-center gap-2 text-sm opacity-85 hover:opacity-100">
-          <ArrowLeft className="size-4 rtl:rotate-180" />
-          {t('choosePortal')}
+        <Link
+          to={activeRole === 'student' ? '/' : '/staff'}
+          aria-label={t('back')}
+          className="inline-flex size-10 items-center justify-center rounded-xl bg-white/10 text-white transition-colors hover:bg-white/20"
+        >
+          <ArrowLeft className="size-5 rtl:rotate-180" />
         </Link>
 
         <div>
@@ -449,7 +452,7 @@ export function LoginPage() {
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="size-24 rounded-2xl bg-white p-1.5 object-contain shadow-lift ring-2 ring-gold/80"
+              className="size-24 rounded-2xl bg-white p-0 object-cover shadow-lift ring-2 ring-gold"
             />
             <span className="flex size-12 items-center justify-center rounded-xl bg-gold-gradient text-gold-foreground shadow-lift">
               <Icon className="size-6" />
@@ -469,11 +472,11 @@ export function LoginPage() {
       <main className="flex flex-col bg-pattern">
         <div className="flex items-center justify-between p-5">
           <Link
-            to="/"
-            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground lg:invisible"
+            to={activeRole === 'student' ? '/' : '/staff'}
+            aria-label={t('back')}
+            className="inline-flex size-10 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-xs transition-colors hover:bg-muted lg:invisible"
           >
-            <ArrowLeft className="size-4 rtl:rotate-180" />
-            {t('choosePortal')}
+            <ArrowLeft className="size-5 rtl:rotate-180" />
           </Link>
           <LanguageSwitch />
         </div>
@@ -486,7 +489,7 @@ export function LoginPage() {
                   src={CENTER_LOGO_URL}
                   alt={t('appName')}
                   referrerPolicy="no-referrer"
-                  className="size-16 rounded-2xl bg-white p-1 object-contain shadow-soft ring-2 ring-[#C89B26]/75"
+                  className="size-16 rounded-2xl bg-white p-0 object-cover shadow-soft ring-2 ring-[#C89B26]"
                 />
                 <span className="flex size-10 items-center justify-center rounded-xl bg-secondary text-primary">
                   <Icon className="size-5" />

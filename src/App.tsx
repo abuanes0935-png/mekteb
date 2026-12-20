@@ -41,6 +41,7 @@ const PublicQuranPage = React.lazy(() => import('./pages/PublicQuranPage.tsx').t
 const ReportsPage = React.lazy(() => import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })));
 const ResetPasswordPage = React.lazy(() => import('./pages/ResetPasswordPage.tsx').then((m) => ({ default: m.ResetPasswordPage })));
 const SetupPage = React.lazy(() => import('./pages/SetupPage.tsx').then((m) => ({ default: m.SetupPage })));
+const StaffLoginHubPage = React.lazy(() => import('./pages/StaffLoginHubPage.tsx').then((m) => ({ default: m.StaffLoginHubPage })));
 const StudentsPage = React.lazy(() => import('./pages/StudentsPage.tsx').then((m) => ({ default: m.StudentsPage })));
 const StudyManagePage = React.lazy(() => import('./pages/StudyManagePage.tsx').then((m) => ({ default: m.StudyManagePage })));
 const StudyCertificatePage = React.lazy(() => import('./pages/StudyCertificatePage.tsx').then((m) => ({ default: m.StudyCertificatePage })));
@@ -94,6 +95,15 @@ export default function App() {
                   <Route path="/embed/live" element={<EmbedLivePage />} />
                   <Route path="/embed/register" element={<EmbedRegisterPage />} />
                   <Route path="/embed/feed" element={<EmbedFeedPage />} />
+                  <Route path="/login" element={<StaffLoginHubPage />} />
+                  <Route path="/staff" element={<StaffLoginHubPage />} />
+                  <Route path="/staff/login" element={<StaffLoginHubPage />} />
+                  <Route path="/admin" element={<Navigate to="/login/admin" replace />} />
+                  <Route path="/admin/login" element={<Navigate to="/login/admin" replace />} />
+                  <Route path="/owner" element={<Navigate to="/login/owner" replace />} />
+                  <Route path="/supervisor" element={<Navigate to="/login/supervisor" replace />} />
+                  <Route path="/ustaz" element={<Navigate to="/login/ustaz" replace />} />
+                  <Route path="/finance" element={<Navigate to="/login/finance" replace />} />
                   <Route path="/login/:role" element={<LoginPage />} />
                   <Route path="/setup" element={<SetupPage />} />
                   <Route path="/reset-password" element={<ResetPasswordPage />} />

@@ -4,6 +4,12 @@ import { SAFINAT_CHAPTERS, type KitabSection } from '../data/safinatChapters.ts'
 import type { QuizQuestion } from '../data/safinatQuestions.ts';
 import { apiFetch } from './api.tsx';
 import { useFirebase } from './firebaseProvider.tsx';
+import {
+  buildApiCacheKey,
+  getCachedApiResponse,
+  onOfflineSyncComplete,
+  setCachedApiResponse,
+} from './offlineStore.ts';
 import type {
   LearnerStudyEvent,
   Role,
@@ -113,13 +119,23 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
   const refreshStudy = useCallback(
     async (range = 'month') => {
       if (!role) return;
+      const path = `/api/study/bootstrap?range=${encodeURIComponent(range)}`;
+      const cacheKey = buildApiCacheKey(path, role);
       try {
-        const res = await apiFetch<StudyBootstrapPayload>(
-          `/api/study/bootstrap?range=${encodeURIComponent(range)}`,
-          { role }
-        );
-        latestProgressRef.current = res.progress;
-        setStudy(res);
+        const cached = await getCachedApiResponse<StudyBootstrapPayload>(cacheKey);
+        if (cached && cached.progress) {
+          if (!latestProgressRef.current) {
+            latestProgressRef.current = cached.progress;
+          }
+          setStudy((prev) => prev ?? cached);
+          setLoading(false);
+        }
+        const res = await apiFetch<StudyBootstrapPayload>(path, { role });
+        if (res && res.progress) {
+          latestProgressRef.current = res.progress;
+          setStudy(res);
+          void setCachedApiResponse(cacheKey, res);
+        }
       } catch {
         // Silent if unauthenticated on public views
       } finally {
@@ -130,8 +146,14 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    refreshStudy();
+    void refreshStudy();
+    const unsubSync = onOfflineSyncComplete(({ synced }) => {
+      if (synced > 0) {
+        void refreshStudy();
+      }
+    });
     return () => {
+      unsubSync();
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       if (cloudTimerRef.current) window.clearTimeout(cloudTimerRef.current);
     };
@@ -167,7 +189,17 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
   const flushProgress = useCallback(
     (next: StudentSrsProgress) => {
       latestProgressRef.current = next;
-      setStudy((prev) => (prev ? { ...prev, progress: next } : prev));
+      setStudy((prev) => {
+        if (!prev) return prev;
+        const updated = { ...prev, progress: next };
+        if (role) {
+          void setCachedApiResponse(
+            buildApiCacheKey('/api/study/bootstrap?range=month', role),
+            updated
+          );
+        }
+        return updated;
+      });
       if (firebaseUser && firebaseUser.emailVerified) {
         if (cloudTimerRef.current) window.clearTimeout(cloudTimerRef.current);
         cloudTimerRef.current = window.setTimeout(() => {
@@ -180,6 +212,7 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
         apiFetch('/api/study/progress', {
           method: 'PUT',
           role,
+          offlineDedupeKey: `study-progress-${role}`,
           body: JSON.stringify(latestProgressRef.current),
         }).catch(() => {});
       }, 280);

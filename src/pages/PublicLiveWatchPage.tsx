@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   CalendarClock,
@@ -122,21 +123,30 @@ export function PublicLiveWatchPage() {
   const liveViewers = typeof liveSnapshot?.viewerCount === 'number' ? liveSnapshot.viewerCount : 0;
 
   return (
-    <div className="min-h-screen bg-background text-foreground pb-24 md:pb-8">
+    <div className="min-h-screen bg-background text-foreground pt-[56px] pb-8 md:pt-0">
       {/* Top Pearl-White Header matching main platform */}
-      <div className="sticky top-0 z-40 border-b border-[#C89B26]/25 bg-white/95 backdrop-blur-md shadow-xs">
+      <div className="sticky top-[56px] md:top-0 z-40 border-b border-[#C89B26]/25 bg-white shadow-xs">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3.5 py-2 sm:px-6 sm:py-3.5">
-          <Link to="/" className="flex shrink-0 items-center gap-2.5 sm:gap-3 whitespace-nowrap">
+          <div className="flex shrink-0 items-center gap-2">
+            <Link
+              to="/"
+              aria-label={t('back')}
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-xs transition-colors hover:bg-muted"
+            >
+              <ArrowLeft className="size-4 rtl:rotate-180" />
+            </Link>
+            <Link to="/" className="flex shrink-0 items-center gap-2.5 sm:gap-3 whitespace-nowrap">
             <img
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-[#C89B26]/85"
+              className="size-11 sm:size-16 shrink-0 rounded-xl sm:rounded-2xl bg-white p-0 object-cover shadow-md ring-2 ring-[#C89B26]"
             />
             <span className="font-display text-base sm:text-lg font-semibold text-[#13223D] whitespace-nowrap">
               {t('appName')}
             </span>
           </Link>
+          </div>
 
           <nav className="hidden items-center gap-4 text-xs font-medium text-[#4A5A78] xl:gap-5 xl:text-sm lg:flex">
             <Link to="/" className="shrink-0 whitespace-nowrap transition-colors hover:text-[#13223D]">
@@ -274,9 +284,16 @@ export function PublicLiveWatchPage() {
         </div>
       </section>
 
-      <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
+      <main className="mx-auto max-w-[1600px] space-y-6 px-0 py-0 sm:space-y-8 sm:px-6 sm:py-6">
+        {/* Full-Width Theater Stream Player (edge-to-edge on phones, widescreen on desktop) */}
+        <section id="live-player" className="w-full">
+          <div className="min-w-0 w-full">
+            <PublicLivePlayer />
+          </div>
+        </section>
+
         {/* Organized 3 Stream Cards: Featured Lesson, Upcoming Class, Study Material */}
-        <section className="grid gap-4 md:grid-cols-3">
+        <section className="grid gap-4 px-4 sm:px-0 md:grid-cols-3">
           <article className="luxury-card flex flex-col justify-between rounded-2xl p-5">
             <div>
               <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[#9A6D08]">
@@ -344,13 +361,9 @@ export function PublicLiveWatchPage() {
           </article>
         </section>
 
-        {/* Main Workspace: Stream Player (Left) + Upcoming & Progress Side Panel (Right) */}
-        <section id="live-player" className="grid items-start gap-6 lg:grid-cols-[1.55fr_0.9fr]">
-          <div className="min-w-0">
-            <PublicLivePlayer />
-          </div>
-
-          <aside className="space-y-5 lg:sticky lg:top-20">
+        {/* Upcoming Schedule & Study Progress Grid Below Player */}
+        <section className="px-4 sm:px-0">
+          <aside className="grid gap-5 md:grid-cols-2">
             {/* Upcoming Live Sessions Summary */}
             <div className="luxury-card rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between gap-2 border-b border-[#C89B26]/20 pb-3">

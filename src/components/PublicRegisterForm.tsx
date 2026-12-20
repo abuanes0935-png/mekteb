@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Banknote, CheckCircle2, Clock, Search, Send, Sparkles } from 'lucide-react';
+import { Banknote, CheckCircle2, Clock, MessageSquare, PhoneCall, Search, Send, Sparkles } from 'lucide-react';
 import { Button, Field, Input, Select, Textarea } from './ui.tsx';
-import { apiFetch } from '../lib/api.tsx';
+import { WebStaffCallModal } from './WebStaffCallModal.tsx';
+import { apiFetch, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
+import { buildSupportCallWsUrl, callTonePlayer } from '../lib/supportCall.ts';
 
 export interface PublicCourseOption {
   id: string;
@@ -22,6 +24,7 @@ export function PublicRegisterForm({
   onSwitchToCheckStatus?: (referenceCode: string, phone: string) => void;
 }) {
   const { t, lang } = useI18n();
+  const toast = useToast();
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [enrollmentType, setEnrollmentType] = useState<'trial' | 'regular'>('trial');
@@ -31,6 +34,8 @@ export function PublicRegisterForm({
   const [remainingLessons, setRemainingLessons] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [callModalOpen, setCallModalOpen] = useState(false);
+  const [liveReply, setLiveReply] = useState<string | null>(null);
   const [success, setSuccess] = useState<{
     referenceCode: string;
     studentName: string;
@@ -44,6 +49,52 @@ export function PublicRegisterForm({
       setCourseId(courses[0].id);
     }
   }, [courses, courseId]);
+
+  useEffect(() => {
+    if (!success) {
+      setLiveReply(null);
+      return;
+    }
+    const ws = new WebSocket(
+      buildSupportCallWsUrl({
+        mode: 'student',
+        ref: success.referenceCode,
+        phone: success.phone,
+      })
+    );
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as {
+          type?: string;
+          websiteReply?: string | null;
+        };
+        if (msg.type === 'student:reply' && msg.websiteReply) {
+          setLiveReply((prev) => {
+            if (prev !== msg.websiteReply) {
+              callTonePlayer.playReplyChime();
+              toast.success(
+                lang === 'am'
+                  ? 'ከማዕከሉ አዲስ ምላሽ ደርሶዎታል!'
+                  : lang === 'ar'
+                    ? 'وصل رد جديد من المركز!'
+                    : 'New reply received from Al-Falah staff!'
+              );
+            }
+            return msg.websiteReply || null;
+          });
+        }
+      } catch {
+        // ignore
+      }
+    };
+    return () => {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [success, lang, toast]);
 
   const selectedCourse = courses.find((c) => c.id === courseId) ?? courses[0];
   const monthlyFeeEtb = selectedCourse?.monthly_fee_etb ?? 1500;
@@ -133,10 +184,32 @@ export function PublicRegisterForm({
           </span>
         </div>
         <p className="mx-auto max-w-md text-xs text-muted-foreground">{t('saveCodeNotice')}</p>
+        {liveReply && (
+          <div className="mx-auto max-w-md rounded-xl border border-[#16A34A]/40 bg-[#16A34A]/10 p-4 text-start space-y-1.5">
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-[#15803D]">
+              <MessageSquare className="size-3.5" />
+              {lang === 'am'
+                ? 'ከማዕከሉ የቀጥታ ምላሽ'
+                : lang === 'ar'
+                  ? 'رد مباشر من المركز'
+                  : 'Live Staff Reply'}
+            </p>
+            <p className="whitespace-pre-line text-sm text-foreground">{liveReply}</p>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+          <Button type="button" onClick={() => setCallModalOpen(true)}>
+            <PhoneCall className="size-4" />
+            {lang === 'am'
+              ? 'አሁን ወደ ስታፍ ደውል'
+              : lang === 'ar'
+                ? 'اتصل بالإدارة الآن'
+                : 'Call Staff Directly'}
+          </Button>
           {onSwitchToCheckStatus && (
             <Button
               type="button"
+              variant="outline"
               onClick={() => onSwitchToCheckStatus(success.referenceCode, success.phone)}
             >
               <Search className="size-4" />
@@ -147,6 +220,13 @@ export function PublicRegisterForm({
             {t('registerAnotherStudent')}
           </Button>
         </div>
+        <WebStaffCallModal
+          open={callModalOpen}
+          onClose={() => setCallModalOpen(false)}
+          initialName={success.studentName}
+          initialPhone={success.phone}
+          initialReferenceCode={success.referenceCode}
+        />
       </div>
     );
   }

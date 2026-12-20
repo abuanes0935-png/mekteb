@@ -357,7 +357,7 @@ export function PublicSafinatPage() {
   const totalSections = SAFINAT_CHAPTERS.reduce((acc, ch) => acc + ch.sections.length, 0);
 
   return (
-    <div className="min-h-screen bg-background text-foreground pb-24 md:pb-8">
+    <div className="min-h-screen bg-background text-foreground pt-[56px] pb-8 md:pt-0">
       {/* Persistent hidden audio element for public playback */}
       <audio
         ref={audioRef}
@@ -381,7 +381,7 @@ export function PublicSafinatPage() {
               src={CENTER_LOGO_URL}
               alt={t('appName')}
               referrerPolicy="no-referrer"
-              className="size-11 sm:size-20 shrink-0 rounded-xl sm:rounded-2xl bg-white p-1 object-contain shadow-md ring-2 ring-gold/80"
+              className="size-11 sm:size-16 shrink-0 rounded-xl sm:rounded-2xl bg-white p-0 object-cover shadow-md ring-2 ring-gold"
             />
             <span className="truncate font-display text-base sm:text-lg font-semibold">
               {t('appName')}
@@ -414,13 +414,13 @@ export function PublicSafinatPage() {
         </div>
 
         <div className="mx-auto max-w-6xl px-4 pb-5 pt-2 sm:px-5 sm:pb-8 sm:pt-4 md:px-6">
-          <div className="hidden sm:block">
+          <div>
             <Link
               to="/"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-white"
+              aria-label={t('back')}
+              className="inline-flex size-9 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
             >
-              <ArrowLeft className="size-3.5 rtl:rotate-180" />
-              {t('appName')}
+              <ArrowLeft className="size-4 rtl:rotate-180" />
             </Link>
           </div>
 

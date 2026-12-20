@@ -8,9 +8,13 @@ import { useI18n } from '../lib/i18n.tsx';
 export function E2eeVaultModal({
   open,
   onClose,
+  onOpenAdminSecurity,
+  passwordResetHref,
 }: {
   open: boolean;
   onClose: () => void;
+  onOpenAdminSecurity?: () => void;
+  passwordResetHref?: string;
 }) {
   const { t } = useI18n();
   const { data } = useAppData();
@@ -179,6 +183,34 @@ export function E2eeVaultModal({
             </div>
           )}
         </div>
+
+        {(onOpenAdminSecurity || passwordResetHref) && (
+          <div className="border-t border-border pt-3">
+            {onOpenAdminSecurity ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full justify-center"
+                onClick={() => {
+                  onClose();
+                  onOpenAdminSecurity();
+                }}
+              >
+                <KeyRound className="size-4 text-primary" />
+                {t('adminSecurityCenter')}
+              </Button>
+            ) : passwordResetHref ? (
+              <a
+                href={passwordResetHref}
+                onClick={onClose}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <KeyRound className="size-4 text-primary" />
+                {t('newPassword')}
+              </a>
+            ) : null}
+          </div>
+        )}
       </div>
     </Modal>
   );

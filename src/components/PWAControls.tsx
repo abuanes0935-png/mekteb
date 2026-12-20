@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Bell, BellOff, BellRing, Check, Download, ExternalLink, RefreshCw, Send, Smartphone, WifiOff, X } from 'lucide-react';
-import { useToast } from '../lib/api.tsx';
+import { getStoredToken, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
+import {
+  flushOfflineOutbox,
+  onOfflineSyncComplete,
+  useOfflineSyncState,
+} from '../lib/offlineStore.ts';
 import {
   getExistingPushSubscription,
   isIosBrowserNeedsInstallForPush,
@@ -11,7 +16,7 @@ import {
   syncExistingPushSubscription,
   unsubscribeDevicePush,
 } from '../lib/pushNotifications.ts';
-import { useOnlineStatus, usePWAInstall } from '../lib/usePWAInstall.ts';
+import { usePWAInstall } from '../lib/usePWAInstall.ts';
 import type { Role } from '../shared/types.ts';
 
 export function PWAInstallButton({
@@ -409,16 +414,49 @@ export function PushAlertsButton({
 }
 
 export function OfflineIndicator() {
-  const isOnline = useOnlineStatus();
+  const { isOnline, pendingCount, syncing } = useOfflineSyncState();
   const { t } = useI18n();
+  const toast = useToast();
 
-  if (isOnline) return null;
+  useEffect(() => {
+    return onOfflineSyncComplete(({ synced, failed }) => {
+      if (synced > 0) {
+        toast.success(t('offlineSyncDoneToast').replace('{n}', String(synced)));
+      }
+      if (failed > 0) {
+        toast.error(t('offlineSyncPartialToast').replace('{n}', String(failed)));
+      }
+    });
+  }, [t, toast]);
+
+  if (isOnline && pendingCount === 0 && !syncing) return null;
+
+  if (!isOnline) {
+    return (
+      <div className="fixed bottom-20 left-4 z-[95] flex max-w-[92vw] items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lift md:bottom-4">
+        <WifiOff className="size-3.5 shrink-0 animate-pulse" />
+        <span className="leading-snug">
+          {t('offlineModeBanner')}
+          {pendingCount > 0 ? ` (${t('offlinePendingCount').replace('{n}', String(pendingCount))})` : ''}
+        </span>
+      </div>
+    );
+  }
 
   return (
-    <div className="fixed bottom-4 left-4 z-[95] flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lift">
-      <WifiOff className="size-3.5 shrink-0 animate-pulse" />
-      <span>{t('offlineModeBanner')}</span>
-    </div>
+    <button
+      type="button"
+      disabled={syncing}
+      onClick={() => void flushOfflineOutbox(getStoredToken)}
+      className="fixed bottom-20 left-4 z-[95] flex cursor-pointer items-center gap-2 rounded-xl bg-sky-700 px-3.5 py-2 text-xs font-semibold text-white shadow-lift transition-colors hover:bg-sky-800 disabled:opacity-80 md:bottom-4"
+    >
+      <RefreshCw className={`size-3.5 shrink-0 ${syncing ? 'animate-spin' : ''}`} />
+      <span>
+        {syncing
+          ? t('offlineSyncingNow')
+          : t('offlineSyncNowBtn').replace('{n}', String(pendingCount))}
+      </span>
+    </button>
   );
 }
 

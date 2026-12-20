@@ -169,7 +169,7 @@ export function DirectClassJoinPage() {
   const effectiveStudentName = displayName || (isAm ? 'ተማሪ' : 'Student');
 
   return (
-    <div className="min-h-screen bg-background pb-24 text-foreground md:pb-10">
+    <div className="min-h-screen bg-background pb-10 text-foreground">
       <header className="sticky top-0 z-40 border-b border-border bg-white/95 backdrop-blur-md shadow-xs">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -182,7 +182,7 @@ export function DirectClassJoinPage() {
                 src={CENTER_LOGO_URL}
                 alt={t('appName')}
                 referrerPolicy="no-referrer"
-                className="size-9 rounded-xl bg-white p-0.5 object-contain ring-1 ring-gold/60"
+                className="size-9 rounded-xl bg-white p-0 object-cover ring-1 ring-gold"
               />
               <span className="truncate font-display text-sm sm:text-base font-bold text-[#13223D]">
                 {t('appName')}

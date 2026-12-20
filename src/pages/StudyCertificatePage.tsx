@@ -37,10 +37,9 @@ export function StudyCertificatePage() {
     return (
       <Card className="space-y-4">
         <EmptyState message={errMsg || t('noData')} />
-        <Link to={`/app/${role}/study/quiz`}>
-          <Button variant="outline">
-            <ArrowLeft className="size-4" />
-            {t('back')}
+        <Link to={`/app/${role}/study/quiz`} aria-label={t('back')}>
+          <Button variant="outline" size="sm" className="size-10 p-0" aria-label={t('back')}>
+            <ArrowLeft className="size-5 rtl:rotate-180" />
           </Button>
         </Link>
       </Card>
@@ -50,10 +49,9 @@ export function StudyCertificatePage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <Link to={`/app/${role}/study/quiz`}>
-          <Button variant="outline">
-            <ArrowLeft className="size-4" />
-            {t('back')}
+        <Link to={`/app/${role}/study/quiz`} aria-label={t('back')}>
+          <Button variant="outline" size="sm" className="size-10 p-0" aria-label={t('back')}>
+            <ArrowLeft className="size-5 rtl:rotate-180" />
           </Button>
         </Link>
         <Button onClick={() => window.print()}>

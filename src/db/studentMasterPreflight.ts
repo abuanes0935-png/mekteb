@@ -28,8 +28,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function validDate(value: unknown): boolean {
-  return typeof value === 'string' && value.trim() === value &&
-    value.length > 0 && Number.isFinite(Date.parse(value));
+  if (typeof value !== 'string' || value.trim() !== value) return false;
+  // Legacy start_date values are YYYY-MM-DD; created_at values are ISO timestamps.
+  // Date.parse alone normalizes impossible dates such as February 31, so validate
+  // the calendar portion before accepting the timestamp.
+  const match = /^(\\d{4})-(\\d{2})-(\\d{2})(?:T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:\\d{2})?)?$/.exec(value);
+  if (!match) return false;
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth) return false;
+  if (hourText !== undefined) {
+    const hour = Number(hourText);
+    const minute = Number(minuteText);
+    const second = Number(secondText);
+    if (hour > 23 || minute > 59 || second > 59) return false;
+  }
+  return Number.isFinite(Date.parse(value));
 }
 
 function validOptionalReference(

@@ -313,3 +313,34 @@ Observed behavior:
 6. The asynchronous mirror writes are not a safe long-term dual-write. Before switching reads/writes, use a controlled transactional outbox or one authoritative SQL transaction with a retryable reconciliation queue; otherwise a successful JSON response can coexist with stale SQL eligibility/tuition data.
 
 This was a source inspection and documentation-only clarification. No SQL schema, routes, migration, production data, or runtime settings were changed.
+
+
+## SQL account-to-student link verification (2026-12-20)
+
+The account migration and account backfill helper were inspected directly to verify the two sides of the proposed student/account relationship.
+
+### Confirmed schema facts
+
+- `drizzle/0008_app_accounts_and_sessions.sql` defines `app_accounts.student_id TEXT NULL`, but it has no foreign key to a student table and no unique constraint. Multiple SQL accounts can therefore carry the same student ID at the schema level, and an account can point to a student ID that does not exist in the current JSON student collection.
+- The JSON `Student` model separately has optional `user_id`, but that field is not represented in a canonical SQL student table because none exists yet.
+- The SQL account backfill copies `student_id` after validating that it is a well-formed string. It does not cross-check the value against the student collection, check duplicate account-to-student links, or reconcile it against each student's `user_id`.
+- The account backfill tests establish account-record validation, not a complete two-way student/account ownership reconciliation.
+- `drizzle/0009_staff_attendance_account_foreign_keys.sql` adds foreign keys for staff attendance and QR credentials to `app_accounts`; it does not add or validate a student relationship.
+- SQL authentication returns `app_accounts.student_id` as the account's student link. That is currently an account attribute, not a relationally verified ownership edge.
+
+### Required reconciliation before student FK cutover
+
+The read-only preflight must compare both directions, without using names or phone numbers to guess matches:
+
+1. For every JSON student with non-null `user_id`, verify exactly one matching SQL account exists and its `student_id` equals that student's exact `id`.
+2. For every SQL account with non-null `student_id`, verify exactly one JSON student exists with that exact `id`, and that the student's `user_id` points back to the same account.
+3. Report duplicate SQL accounts pointing to one student, duplicate JSON students pointing to one account, missing account/student counterparts, and one-sided or conflicting links as separate blocking categories.
+4. Keep student accounts with no linked student and students without login accounts valid only where the business policy explicitly permits them; do not invent a link during migration.
+5. Once the canonical SQL `students` table exists and the report is clean, enforce the intended cardinality with a nullable unique `students.user_id` FK to `app_accounts(id)`, and a matching unique/foreign-key strategy for `app_accounts.student_id` if both directions must remain stored. Prefer one authoritative stored edge if the application can be changed to avoid duplicated relationship state.
+6. Keep the identity/ownership checks in the same SQL transaction as student status and tuition eligibility decisions. A student account must not gain access merely because its free-text `student_id` happens to match a tuition row.
+
+### Decision
+
+Do not add a student FK to `app_accounts.student_id` or tuition tables yet. The schema confirms that the two existing link fields are currently unconstrained and can disagree. First implement a read-only, fail-closed reconciliation report and decide which side is authoritative; then add the canonical student master and enforce the chosen one-to-one link policy in an additive migration.
+
+This was a source-only review and documentation update. No SQL migration, account backfill, route, production data, or runtime setting was changed.

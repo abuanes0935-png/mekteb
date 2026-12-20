@@ -7768,7 +7768,13 @@ async function startServer() {
       return;
     }
 
-    if (linkedStudent && role === 'supervisor') {
+    if (role === 'supervisor') {
+      // Supervisors must have a verifiable student record to enforce group or
+      // registration ownership; an orphaned student account must not bypass scope.
+      if (!linkedStudent) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
       const ownGroups = new Set(db.groups.filter((g) => g.supervisor_id === user.id).map((g) => g.id));
       const allowed =
         (linkedStudent.group_id && ownGroups.has(linkedStudent.group_id)) ||

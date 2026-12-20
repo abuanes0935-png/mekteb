@@ -5,7 +5,8 @@ export interface PayrollRunPreflightResult {
   inconsistentApprovalMetadata: number; inconsistentPaymentMetadata: number;
   malformedLines: number; duplicateLinePayees: number; invalidMoneyValues: number;
   inconsistentNetAmounts: number; inconsistentLinePaymentState: number;
-  zeroTotalPaidRuns: number; safeToApply: boolean;
+  zeroTotalPaidRuns: number; emptyLineCollections: number; excessDeductionLines: number;
+  unsafeArithmeticTotals: number; safeToApply: boolean;
 }
 type RecordValue = Record<string, unknown>;
 function isRecord(value: unknown): value is RecordValue {
@@ -77,7 +78,8 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
     invalidMonths: 0, duplicateMonths: 0, invalidStatuses: 0, malformedTimestamps: 0,
     inconsistentApprovalMetadata: 0, inconsistentPaymentMetadata: 0, malformedLines: 0,
     duplicateLinePayees: 0, invalidMoneyValues: 0, inconsistentNetAmounts: 0,
-    inconsistentLinePaymentState: 0, zeroTotalPaidRuns: 0, safeToApply: false,
+    inconsistentLinePaymentState: 0, zeroTotalPaidRuns: 0, emptyLineCollections: 0,
+    excessDeductionLines: 0, unsafeArithmeticTotals: 0, safeToApply: false,
   };
   const runIds = new Set<string>();
   const months = new Set<string>();
@@ -106,6 +108,7 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
       if (typeof value.paid_by !== 'string' || !value.paid_by.trim() || !validTimestamp(value.paid_at)) result.inconsistentPaymentMetadata++;
     } else if (value.paid_by != null || value.paid_at != null) result.inconsistentPaymentMetadata++;
     if (!Array.isArray(value.lines)) { result.malformedLines++; continue; }
+    if (value.lines.length === 0) result.emptyLineCollections++;
     const payees = new Set<string>();
     let runTotalCents = 0;
     for (const line of value.lines) {
@@ -120,8 +123,16 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
       const deductions = moneyInCents(line.deductions), net = moneyInCents(line.net);
       if (base === null || bonuses === null || deductions === null || net === null) result.invalidMoneyValues++;
       else {
-        if (net !== Math.max(0, base + bonuses - deductions)) result.inconsistentNetAmounts++;
+        const grossCents = base + bonuses;
+        const expectedNetCents = Math.max(0, grossCents - deductions);
+        if (deductions > grossCents) result.excessDeductionLines++;
+        if (!Number.isSafeInteger(grossCents) || !Number.isSafeInteger(expectedNetCents)) {
+          result.unsafeArithmeticTotals++;
+        } else if (net !== expectedNetCents) {
+          result.inconsistentNetAmounts++;
+        }
         runTotalCents += net;
+        if (!Number.isSafeInteger(runTotalCents)) result.unsafeArithmeticTotals++;
       }
       if (paid) {
         if (line.paid !== true || !validTimestamp(line.paid_at)) result.inconsistentLinePaymentState++;
@@ -134,6 +145,8 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
     result.malformedTimestamps === 0 && result.inconsistentApprovalMetadata === 0 &&
     result.inconsistentPaymentMetadata === 0 && result.malformedLines === 0 &&
     result.duplicateLinePayees === 0 && result.invalidMoneyValues === 0 &&
-    result.inconsistentNetAmounts === 0 && result.inconsistentLinePaymentState === 0;
+    result.inconsistentNetAmounts === 0 && result.inconsistentLinePaymentState === 0 &&
+    result.emptyLineCollections === 0 && result.excessDeductionLines === 0 &&
+    result.unsafeArithmeticTotals === 0;
   return result;
 }

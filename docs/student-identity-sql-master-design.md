@@ -434,3 +434,40 @@ The branch source was inspected in `StudentsPage.tsx`, `WebsiteCmsPage.tsx`, `Me
 6. Extend synthetic tests for these exact UI semantics, but do not claim staging parity until a consistent staging snapshot has actually been checked.
 
 No route was changed, no migration was created or applied, and no production data was accessed during this audit.
+
+
+## Parent-domain relationship audit: groups, courses, Ustaz and leave reasons (2026-12-20)
+
+Verified against `src/shared/types.ts`, student/group routes in `server.ts`, meeting-slot selection and the existing student relation preflight.
+
+### Canonical parent-domain inventory
+
+| Parent domain | Current interface | Student/group relation | SQL target decision |
+|---|---|---|---|
+| Groups | `StudentGroup { id, name, supervisor_id, ustaz_id, created_at }` | `Student.group_id` nullable; group supervisor and Ustaz IDs are nullable | Dedicated `student_groups` table; preserve group ID. Group-to-account FKs only after account role/identity checks are designed. |
+| Courses | `Course { id, title, level, description, monthly_fee_etb?, is_active, created_at }` | `Student.course_id` nullable | Dedicated `courses` table; preserve course ID. Keep inactive courses for historical student associations; do not delete referenced courses. |
+| Ustaz/staff | represented by `Account` records with roles | `Student.ustaz_id` optional; `StudentGroup.ustaz_id` nullable; `UstazSlot.ustaz_id` required | Canonical FK should target `app_accounts(id)` only after confirming that every legacy Ustaz ID is an account ID with the `ustaz` role. Do not create a duplicate Ustaz identity table without evidence of a separate identity domain. |
+| Leave reasons | `LeaveReason { id, name_en, name_am, counts_penalty }` | `Student.leave_reason_id` optional; used when status changes to `left` | Dedicated `leave_reasons` table; preserve IDs and penalty flag. Keep reason rows referenced by lifecycle history; deactivate rather than delete. |
+
+### Important verified runtime behavior
+
+- Student creation resolves supplied non-null `group_id` and `course_id` against the existing JSON collections; an unknown value is currently converted to `null`. A SQL backfill must not imitate this silent loss: it must report missing parent references and block cutover.
+- Student updates similarly normalize unknown group/course IDs to `null`; migration preflight must preserve the original value in diagnostics and require explicit remediation rather than silently nulling it.
+- Group creation/update accepts nullable `supervisor_id` and `ustaz_id`; the inspected route does not establish a complete role-aware parent validation contract. Before SQL FKs are enforced, audit all group writes and reconcile every non-null ID against `app_accounts` plus the required role.
+- Meeting slot selection filters active accounts with the `ustaz` role, and student assignment stores the slot's `ustaz_id`. This supports treating Ustaz as a role-bearing app account, subject to ID reconciliation.
+- A student leaving stores `leave_reason_id`, `leave_note`, and `left_at` on the student record; if the reason has `counts_penalty`, the route may also create a payroll adjustment. The SQL lifecycle-event design must preserve the reason and note and keep the payroll adjustment linked to the same student. Do not recreate penalties from historical status rows during backfill.
+- `Course.monthly_fee_etb` is optional and numeric; it is a course pricing attribute, not a posted tuition payment or a substitute for the student's `fee_amount_etb`.
+
+### Required migration gates
+
+1. Build complete parent ID sets for groups, courses, leave reasons and app accounts from one consistent staging snapshot.
+2. For every student non-null `group_id` and `course_id`, require an exact parent ID match; never auto-null an orphan.
+3. For every non-null `ustaz_id` on a student, group, or slot, require an exact app-account match and the `ustaz` role; report inactive accounts separately and decide whether historical inactive assignments remain valid.
+4. For every non-null group `supervisor_id`, require an exact app-account match and the `supervisor` role; do not infer from names.
+5. For every non-null student `leave_reason_id`, require an exact leave-reason ID match. Preserve `counts_penalty` as historical configuration, but do not retroactively create payroll deductions.
+6. Preserve inactive courses, groups and leave reasons when historical records still reference them; use archival/deactivation rather than cascade deletion.
+7. Add role-aware preflight tests for missing parents, malformed IDs, inactive accounts, wrong-role accounts and nullable relations before authoring FK migrations.
+
+### Scope boundary
+
+This audit is based on source types and route logic, not on a live or staging data snapshot. It does not prove that every deployed record satisfies these relationships. No production records were read or changed; no SQL migration was created or applied.

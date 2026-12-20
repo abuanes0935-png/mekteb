@@ -3884,7 +3884,7 @@ async function startServer() {
       ? db.accounts.find((a) => a.id === linkResolution.accountId)
       : undefined;
 
-    if (account && account.roles.some((r) => r !== 'student')) {
+    if (account && (!account.roles.includes('student') || account.roles.some((r) => r !== 'student'))) {
       return {
         ok: false,
         error: 'Linked account holds staff roles; create a dedicated student account first',

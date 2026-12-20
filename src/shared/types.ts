@@ -517,6 +517,17 @@ export interface UstazSlot {
   created_at: string;
 }
 
+export interface StudentMeetingAssignmentHistoryItem {
+  ustaz_id: string;
+  slot_id: string;
+  scheduled_time: string;
+  end_time: string;
+  slot_label: string;
+  assigned_at: string;
+  ended_at: string;
+  changed_by: string | null;
+}
+
 export interface StudentMeetingAssignment {
   id: string;
   student_user_id: string;
@@ -531,6 +542,7 @@ export interface StudentMeetingAssignment {
   last_link_sent_at: string | null;
   assigned_at: string;
   updated_at: string;
+  history?: StudentMeetingAssignmentHistoryItem[];
 }
 
 export type StaffAttendanceStatus = 'present' | 'late' | 'absent' | 'excused' | 'remote';

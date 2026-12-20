@@ -273,3 +273,6 @@ The helper is intentionally generic and does not read production data or execute
 - Account-owned learner activity and bookmarks must be reconciled through authenticated account ownership, not by copied names or phone numbers.
 
 The CI test is wired as `test:student-relations-preflight`. This verifies the helper's behavior with synthetic fixtures only; it is not evidence that any production or staging dataset has passed preflight.
+
+
+A convenience adapter, `inspectLegacyStudentRelationSnapshot`, now names the exact legacy JSON collections and their current nullable policy. It accepts a complete snapshot and runs the required/nullable student-reference checks in one call. It is still a pure function over caller-supplied data: no database access, logging, mutation, or production execution is performed. Its nullable policy is based on the current TypeScript interfaces and must be re-reviewed if those interfaces or routes change.

@@ -42,3 +42,22 @@ test('blocks malformed lines, unsupported statuses, and invalid periods', () => 
   assert.equal(result.safeToApply, false); assert.equal(result.invalidMonths, 1);
   assert.equal(result.invalidStatuses, 1); assert.equal(result.malformedLines, 1);
 });
+
+test('blocks duplicate payroll run IDs and duplicate monthly runs', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [
+    baseRun,
+    { ...baseRun, id: 'run-2' },
+    { ...baseRun, month: '2027-01' },
+  ] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.duplicateMonths, 2);
+  assert.equal(result.duplicateRunIds, 0);
+});
+test('blocks duplicate staff payees within one payroll run', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{
+    ...baseRun,
+    lines: [line, { ...line, base: 500, net: 500 }],
+  }] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.duplicateLinePayees, 1);
+});

@@ -54,7 +54,8 @@
     "backup:app-json": "tsx scripts/backup-app-json.ts",
     "backup:postgres": "tsx scripts/backup-postgres.ts",
     "test:firestore-backup-format": "tsx --test scripts/firestore-backup-format.test.ts",
-    "decrypt:postgres-backup": "tsx scripts/decrypt-postgres-backup.ts"
+    "decrypt:postgres-backup": "tsx scripts/decrypt-postgres-backup.ts",
+    "test:account-patch-validation": "tsx --test src/shared/accountPatchValidation.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

@@ -70,7 +70,7 @@ function businessDate(value: string | null | undefined): string | null {
 
 /** Pure, read-only comparison of source payment records to their exact ledger references. */
 export function buildFinanceReconciliation(input: {
-  tuitionPayments: StudentTuitionPayment[];
+  tuitionPayments: Array<Pick<StudentTuitionPayment, 'id' | 'amount_etb' | 'paid_at'>>;
   examPayments: StudyExamPayment[];
   payrollRuns: PayrollRun[];
   transactions: FinanceTransaction[];

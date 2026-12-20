@@ -21,12 +21,12 @@ Scope: source inspection of the current branch; design/audit only.
 | Path | Source | Account/session effect | Persistence |
 |---|---|---|---|
 | Edit account | `PATCH /api/users/:id` | Updates name, phone, active flag, roles, password, student link/PIN; password/PIN changes advance `sessions_revoked_before`; deactivation revokes links and sessions | JSON `saveDb()` |
-| Delete account | `DELETE /api/users/:id` | Revokes links/sessions, removes related references, deletes account | JSON `saveDb()` |
+| Deactivate account (compatibility DELETE route) | `DELETE /api/users/:id` | Calls `deactivateAccountRecord`; marks inactive, advances session-revocation cutoff, revokes portal links and recorded sessions; preserves account ID and operational history. Protects self and exclusive admin. Returns `{ ok: true, deactivated: true }` | JSON `saveDb()` |
 | Password reset | `POST /api/auth/reset-password` | Authorized via verified owner Google token, active session plus current password/admin privilege, or configured recovery key; hashes new password, advances session cutoff, deletes sessions, optionally creates refreshed session | JSON `saveDb()` |
 | Owner password change | `POST /api/auth/admin-security/password` | Hashes password, advances session cutoff, revokes sessions according to option, creates replacement session | JSON `saveDb()` |
 | Owner revoke-all | `POST /api/auth/admin-security/revoke-all` | Revokes portal links and all sessions, advances account cutoff, creates replacement session | JSON `saveDb()` |
 | Transfer-code sign-in | Admin security transfer-code route | Consumes one-time transfer code and registers a role session | JSON `saveDb()` |
-| Startup normalization | `ensureStudyCollections()` and related startup routines | Normalizes legacy/demo account activation and role state | JSON store rewrite when normalization is persisted |
+| Startup normalization | `ensureStudyCollections()` in `server/store.ts` | Production: deactivates accounts retaining the exact legacy demo password `Demo1234!`. Repairs/promotes the exclusive owner/admin account (or legacy aliases), strips owner/admin roles from non-exclusive accounts, filters out accounts left with no roles and legacy admin aliases, and deletes recorded sessions with missing roles, removed-account IDs, or unauthorized privileged roles. Also creates missing default salary rows for active Ustaz accounts. These are in-memory mutations to the loaded JSON state and become durable when a later `saveDb()` persists the state. | JSON `saveDb()` on subsequent persistence |
 
 ## Session resolution and lifecycle
 
@@ -64,3 +64,18 @@ Scope: source inspection of the current branch; design/audit only.
 - No live account routes have been switched.
 - No QR issue/scan endpoint is enabled.
 - No deployment is claimed.
+
+
+## Startup-normalization migration hazards (rechecked 2026-12-20)
+
+The startup routine is a data mutation path, not merely a schema/default-field normalizer. Before SQL account cutover:
+
+- Capture a read-only, counts-only classification of each account condition from a verified copy of the JSON snapshot; never run the preflight against a live writable application store.
+- Define explicit reviewed outcomes for legacy demo-password accounts, exclusive-admin repair/aliases, non-exclusive privileged roles, role-less accounts, and stale session rows.
+- Do not translate the current JSON `filter()` behavior into SQL hard deletes. Preserve account IDs and all operational references; any deactivation or role correction must be a separately approved business decision.
+- Decide whether default Ustaz salary-row creation belongs in startup normalization or a one-time idempotent repair. Reconcile the resulting rows against existing salary history before cutover.
+- The current account-reference scan covers direct reads in `server.ts` only; it does not prove that all writers, startup routines, or other modules have been inventoried.
+
+## Verified current deactivation contract
+
+The compatibility `DELETE /api/users/:id` endpoint is currently a soft-deactivation operation, not permanent deletion. `src/shared/accountDeactivation.ts` preserves the account record and operational history, invalidates sessions and portal links, and marks the account inactive. Existing tests cover the deactivation primitive and PATCH deactivate/reactivate path. A focused HTTP-level test for the DELETE compatibility alias remains outstanding.

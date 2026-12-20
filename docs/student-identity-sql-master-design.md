@@ -260,3 +260,16 @@ A rehearsal passes only if all of the following are true:
 ### Stop conditions
 Stop the rehearsal and do not proceed when a backup cannot be restored, any identity link is ambiguous, an orphan remains unexplained, row counts drift, a second run is not idempotent, or financial totals differ. Production migration, deployment, feature-flag enablement and PR merge remain separately approval-gated.
 
+
+
+## Executable student-reference preflight
+
+Added `src/db/studentRelationPreflight.ts` with privacy-minimal aggregate diagnostics and tests in `src/db/studentRelationPreflight.test.ts`. The helper accepts explicit relationship definitions, validates each non-null student reference against the canonical student-ID set, distinguishes documented nullable rows from malformed or orphaned references, and returns counts only. It never tries to match names, phone numbers or display labels.
+
+The helper is intentionally generic and does not read production data or execute migrations. A staging snapshot adapter must explicitly enumerate the verified source arrays and nullable policy before it can be used for a real rehearsal. Based on the source interfaces inspected, the initial staging adapter should include:
+- Required student links: leave requests, tuition payments, tuition proofs, exam results.
+- Explicitly nullable links: student cases, meeting assignments, Quran study schedules, payroll adjustments.
+- Separately validated relationships: tuition proof `payment_id` to payment IDs; case notes to case IDs; meeting assignments to account and Ustaz slot IDs; student/group/course/staff references.
+- Account-owned learner activity and bookmarks must be reconciled through authenticated account ownership, not by copied names or phone numbers.
+
+The CI test is wired as `test:student-relations-preflight`. This verifies the helper's behavior with synthetic fixtures only; it is not evidence that any production or staging dataset has passed preflight.

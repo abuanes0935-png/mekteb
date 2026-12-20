@@ -138,3 +138,40 @@ Remaining before SQL becomes authoritative:
 3. Keep JSON and PostgreSQL reconciliation reports clearly distinguished until the source-of-truth transition is complete.
 
 No production records were read or changed for this audit. No SQL migration or deployment was performed.
+
+## Payroll pay-route idempotency assessment — 2026-12-20
+
+Inspected the current POST /api/payroll/runs/:id/pay handler, the shared finance_idempotency_keys helper, and the transaction-scoped tuition proof-review service.
+
+### Confirmed current behavior and risks
+
+- The handler accepts a run only while its JSON status is exactly approved. A repeated request after a successful response returns HTTP 400 rather than replaying the original successful result.
+- There is no request idempotency key or request-hash check in the route.
+- The handler mutates the shared JSON state before calling saveDb(): it marks the run paid, creates an aggregate ledger row if no exact reference exists, marks every line paid, and appends notifications.
+- The exact-reference check prevents a second aggregate ledger row in the ordinary sequential retry case, but it is not a transaction or concurrency lock. The JSON store has atomic file replacement, not an atomic read-modify-write transaction or cross-process compare-and-swap.
+- The route persists JSON first and only then starts a fire-and-forget SQL payroll-run upsert. It does not commit the payroll row, aggregate SQL ledger row, and idempotency response in one SQL transaction.
+- The existing claimFinanceIdempotency / completeFinanceIdempotency helpers are transaction-scoped. The normalized tuition proof-review service demonstrates the correct pattern: canonical SHA-256 request hash, claim, domain writes, saved response, all on the same SQL transaction.
+- Adding only a SQL idempotency claim to the current JSON-first handler would not solve the cross-store atomicity problem. A process failure between JSON persistence and SQL commit (or vice versa) could still leave the two stores inconsistent.
+
+### Safe implementation boundary
+
+Do not wire SQL idempotency into the current JSON-first route as a superficial patch. Before changing the live route, choose and approve one source-of-truth transition:
+
+1. SQL-authoritative pay operation: in one PostgreSQL transaction, lock the payroll run, validate its current approved state and immutable run identity, claim a deterministic operation key such as payroll-pay:<runId> with a canonical request hash, mark it paid, insert-or-verify the aggregate PAYROLL:<runId> expense, append durable notification/outbox records, and complete the idempotency response. Repeated identical requests replay the saved response; a different request hash is rejected. JSON then becomes a projection updated from committed SQL state, not a second authority.
+2. Temporary JSON-authoritative operation: keep the pay transition entirely within a single-writer JSON service with explicit serialization and durable operation records, and treat SQL as a rebuildable projection. This requires a durable JSON idempotency/outbox design and a documented single-process deployment constraint; the current shared mutable cache alone is insufficient for multi-instance safety.
+
+### Required invariants and tests before implementation
+
+- Exactly one paid transition per payroll run ID and month; another run ID must never take ownership of the month.
+- Exactly one aggregate expense for a positive payroll total, with exact PAYROLL:<runId> reference; zero total creates no expense.
+- Repeated same-key/same-hash request returns the original successful response and does not duplicate line notifications or ledger entries.
+- Same key with a different canonical request hash is rejected.
+- Concurrent requests serialize on the same run and cannot both create side effects.
+- Failure at every write boundary rolls back the SQL operation (or leaves a recoverable outbox event in the selected JSON-authoritative design).
+- The saved response is completed in the same transaction as the state transition and ledger posting.
+- Tests cover retry after success, concurrent retry, conflicting payload, wrong state, different run ID for same month, zero total, ledger conflict, notification/outbox deduplication, and rollback.
+- Route permission checks remain in place; the authenticated actor identity is part of the canonical request context and audit record.
+
+### Decision
+
+This assessment is documentation-only. No route behavior was changed because the current JSON-first source-of-truth boundary cannot safely be repaired by adding the SQL idempotency helper alone. The next implementation step is to design and test the selected authority/outbox boundary before wiring the pay endpoint. No migration, production database operation, deployment, or merge was performed.

@@ -953,7 +953,7 @@ export function MeetingsPage() {
                                   return (
                                     <div key={`${item.assigned_at}-${item.slot_id}-${index}`} className="rounded-lg border border-border bg-muted/30 p-2 text-xs">
                                       <p className="font-semibold text-foreground">
-                                        {previousUstaz?.full_name || item.ustaz_id}
+                                        {previousUstaz?.full_name || t('ustaz')}
                                       </p>
                                       <p className="text-muted-foreground">{item.slot_label}</p>
                                       <p className="font-mono text-muted-foreground">
@@ -964,7 +964,7 @@ export function MeetingsPage() {
                                       </p>
                                       {item.changed_by && (
                                         <p className="text-[11px] text-muted-foreground">
-                                          {t('author')}: {changedBy?.full_name || item.changed_by}
+                                          {t('author')}: {changedBy?.full_name || '—'}
                                         </p>
                                       )}
                                     </div>

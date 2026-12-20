@@ -175,3 +175,11 @@ Do not wire SQL idempotency into the current JSON-first route as a superficial p
 ### Decision
 
 This assessment is documentation-only. No route behavior was changed because the current JSON-first source-of-truth boundary cannot safely be repaired by adding the SQL idempotency helper alone. The next implementation step is to design and test the selected authority/outbox boundary before wiring the pay endpoint. No migration, production database operation, deployment, or merge was performed.
+
+## Reconciliation preflight hardening — 2026-12-20
+
+- Exact-reference collisions in the source collections are now surfaced as duplicate-source discrepancies instead of allowing multiple source rows to appear individually matched against one ledger row.
+- ETB-to-cents conversion now rejects values outside JavaScript's safe-integer range. Payroll aggregation checks each running total, so unsafe arithmetic is classified as review required rather than compared using a rounded/unsafe amount.
+- A paid payroll run with an empty line collection is review required; it is not silently treated as a zero-value payroll run.
+- Added deterministic tests for duplicate source references, unsafe payroll arithmetic, and empty paid payroll lines.
+- These changes are confined to the pure reconciliation engine and tests. They do not read or change production data, trigger synchronization, or repair ledger entries.

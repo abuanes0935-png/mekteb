@@ -177,13 +177,15 @@ export function buildFinanceReconciliation(input: {
     const flags: FinanceReconciliationFlag[] = [];
     const invalidSourceReference = !source.source_id.trim();
     const duplicateSourceReference = (expectedReferenceCounts.get(source.reference) ?? 0) > 1;
-    const invalidExpectedAmount = cents(source.amount) === null || cents(source.amount)! < 0;
+    const sourceCents = cents(source.amount);
+    const invalidExpectedAmount = sourceCents === null || sourceCents <= 0;
+    const invalidExpectedDate = source.date === null;
     if (invalidSourceReference) flags.push('review_required');
     if (duplicateSourceReference) flags.push('duplicate');
-    if (invalidExpectedAmount) flags.push('review_required');
+    if (invalidExpectedAmount || invalidExpectedDate) flags.push('review_required');
     if (linked.length === 0) {
       if (!sourceAvailability.ledger) flags.push('review_required');
-      else if (!invalidExpectedAmount && !invalidSourceReference) flags.push('missing_ledger');
+      else if (!invalidExpectedAmount && !invalidExpectedDate && !invalidSourceReference && !duplicateSourceReference) flags.push('missing_ledger');
     } else {
       if (linked.length > 1) flags.push('duplicate');
       const ledger = linked[0];

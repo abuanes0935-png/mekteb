@@ -123,3 +123,33 @@
 5. ብዙ server instance ከተጠቀሙ shared rate limiter ማዘጋጀትና የscanner device authorization/physical access ሂደት መግለጽ።
 
 ይህ ምርመራ ስለሆነ UI ወይም auth cutover አልተቀየረም። በአሁኑ የauth ሁኔታ ውስጥ UI ማያያዝ የማይሰራ ወይም የተሳሳተ session የሚጠቀም ባህሪ ሊፈጥር ስለሚችል በደህንነት ምክንያት ተቆጥቧል።
+
+## የSQL account/session cutover የመግቢያ መንገዶች ኦዲት — 2026-12-21
+
+በserver.ts ውስጥ የauth መንገዶችና middleware በቅርብ ተከታትለዋል። SQL session resolver መኖሩ ብቻ የSQL auth cutover እንደተፈጸመ አያሳይም። ዋናው middleware አሁንም JSON loadDb/resolveSessionFromToken ይጠቀማል፤ requireSqlAuth በQR router ላይ ብቻ ተጠቅሟል።
+
+### በአሁኑ ጊዜ የተረጋገጡ የJSON-authoritative መንገዶች
+
+- POST /api/auth/login — account/password ከdb.accounts ይፈትሻል፤ registerSession() የJSON db.sessions ይፈጥራል እና saveDb() ይጠራል። SQL app_sessions አይፈጥርም።
+- POST /api/auth/student-pin-login — student ID/PIN ከJSON account ይፈትሻል፤ JSON session ይመዘግባል።
+- POST /api/auth/login-link እና /api/auth/student-link — portal link/account መረጃ በJSON ላይ ይመሠረታል፤ session በJSON registerSession() ነው።
+- POST /api/auth/firebase — Firebase identity ከተረጋገጠ በኋላ JSON account ይፈልጋል/ይፈጥራል እና JSON session ይመዘግባል።
+- POST /api/auth/admin-transfer-login — transfer-code/account ሁኔታን በJSON ይጠቀማል፤ session በJSON ይመዘገባል።
+- POST /api/auth/logout — token ከdb.sessions ይሰርዛል እና JSON ይቀመጣል፤ revokeSqlAppSession() አይጠራም።
+- POST /api/auth/admin-security/password — requireAuth የJSON session ይጠቀማል፤ JSON password/session cutoff ይቀይራል፣ SQL password hash እና SQL sessions በአንድ transaction አያዘምንም።
+- POST /api/auth/admin-security/revoke-all — JSON session/link ይሰርዛል እና JSON revocation cutoff ያዘምናል፤ SQL sessions በቀጥታ አይሰርዝም።
+
+### ያሉ የSQL መሠረቶችና ያልተያያዙ ክፍሎች
+
+src/db/appAccount.ts ውስጥ SQL account lookup፣ normalized email lookup፣ role replacement፣ password update፣ activation/deactivation እና soft-delete አገልግሎቶች አሉ። src/db/appSession.ts ውስጥ session create/find/revoke መሠረቶች አሉ። src/db/sqlSessionAuth.ts ደግሞ signed token ከSQL account/session ጋር ያረጋግጣል። ነገር ግን እነዚህ መሠረቶች ከላይ በተዘረዘሩት live login/logout/password መንገዶች ጋር አልተያያዙም።
+
+### የcutover የማይዘለሉ መስፈርቶች
+
+1. ሁሉም login issuer-ዎች (password፣ student PIN፣ portal link፣ Firebase፣ admin transfer) በአንድ የSQL session creation እና account authority ላይ መዋሃድ።
+2. ዋናው requireAuth middleware ወደ SQL session resolver በተቆጣጠረ እና በstaging በተፈተሸ መንገድ መቀየር፤ role selection እና exclusive-admin ገደቦች እንዳይዳከሙ ሙከራ ማድረግ።
+3. Logout፣ password rotation፣ revoke-all፣ account deactivation/deletion፣ role changes እና login-link መፍጠር/መሻር በSQL transaction ውስጥ እንዲጣጣሙ ማድረግ።
+4. Student PIN እና portal-link መለያዎች በSQL ውስጥ በትክክል መወከላቸውን እና brute-force መከላከያዎች በብዙ instance የሚሰሩ መሆናቸውን ማረጋገጥ።
+5. JSON እና SQL መለያዎች መካከል duplicate email/ID፣ role mismatch፣ inactive/deleted accounts፣ password hash compatibility እና orphan sessions የሚፈትሽ read-only reconciliation report ማዘጋጀት።
+6. Staging backup/restore፣ የሁሉም login ዓይነቶች E2E፣ logout/revoke/password-change concurrency፣ role change፣ deactivation እና rollback ሙከራዎች ከተሳኩ በኋላ ብቻ cutover መፍቀድ።
+
+የውሳኔ ማስታወሻ፦ በዚህ review ደረጃ የauth መንገዶችን በከፊል ወደ SQL አልቀየርኩም። ከላይ ያሉት መንገዶች በአንድ ጊዜ ካልተቀየሩ አንዳንድ ተጠቃሚዎች 401/403 ሊያጋጥማቸው፣ logout በአንዱ store ብቻ ሊሰራ ወይም የተሰረዘ session በሌላ store ሊቀጥል ይችላል። ይህ የኦዲት ሰነድ ማሻሻያ ብቻ ነው፤ auth cutover፣ migration ወይም production ለውጥ አይደለም።

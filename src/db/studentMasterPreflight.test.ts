@@ -129,3 +129,20 @@ test('rejects missing required profile fields and malformed nullable identity re
   assert.equal(result.invalidNullableIdentityReferences, 1);
   assert.equal(result.safeToApply, false);
 });
+
+test('requires nullable identity fields while allowing omitted optional identity fields', () => {
+  const { referrer_id: _referrer, registered_by: _registeredBy, ...withoutRequiredRefs } = validStudent;
+  const result = inspectLegacyStudentMaster({
+    students: [withoutRequiredRefs],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidNullableIdentityReferences, 2);
+  assert.equal(result.safeToApply, false);
+
+  const optionalFieldsOmitted = inspectLegacyStudentMaster({
+    students: [{ ...validStudent, ustaz_id: undefined, user_id: undefined }],
+    groupIds, courseIds,
+  });
+  assert.equal(optionalFieldsOmitted.invalidNullableIdentityReferences, 0);
+  assert.equal(optionalFieldsOmitted.safeToApply, true);
+});

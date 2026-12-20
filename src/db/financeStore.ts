@@ -12,6 +12,7 @@ import type {
   StudyExamPayment,
 } from '../shared/types.ts';
 import { db } from './index.ts';
+import { inspectPayrollRunIdentitySnapshot } from './payrollRunPreflight.ts';
 import { withSqlTransaction } from './transaction.ts';
 import {
   financeAdjustments,
@@ -112,6 +113,10 @@ export async function upsertSqlAdjustment(adj: PayrollAdjustment): Promise<void>
 }
 
 export async function upsertSqlPayrollRun(run: PayrollRun): Promise<void> {
+  if (typeof run.id !== 'string' || !run.id.trim() || run.id.trim() !== run.id || run.id.length > 256 ||
+      typeof run.month !== 'string' || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(run.month)) {
+    throw new Error('Payroll run identity is invalid.');
+  }
   try {
     const linesJson = JSON.stringify(run.lines ?? []);
     await db
@@ -132,7 +137,6 @@ export async function upsertSqlPayrollRun(run: PayrollRun): Promise<void> {
       .onConflictDoUpdate({
         target: financePayrollRuns.month,
         set: {
-          externalId: run.id,
           status: run.status,
           preparedBy: run.prepared_by,
           preparedAt: run.prepared_at,
@@ -143,7 +147,18 @@ export async function upsertSqlPayrollRun(run: PayrollRun): Promise<void> {
           linesJson,
           updatedAt: new Date(),
         },
+        // A month collision may update only the exact same external run.
+        setWhere: eq(financePayrollRuns.externalId, run.id),
       });
+
+    const [stored] = await db
+      .select({ externalId: financePayrollRuns.externalId })
+      .from(financePayrollRuns)
+      .where(eq(financePayrollRuns.month, run.month))
+      .limit(1);
+    if (stored?.externalId !== run.id) {
+      throw new Error('Payroll month already belongs to a different run ID.');
+    }
   } catch (error) {
     sanitizeDbError('upsertSqlPayrollRun', error);
   }
@@ -442,6 +457,10 @@ export async function syncFinanceSnapshotToSql(input: {
   courses: Course[];
   transactions: FinanceTransaction[];
 }): Promise<void> {
+  const identityCheck = inspectPayrollRunIdentitySnapshot({ payrollRuns: input.runs });
+  if (!identityCheck.safeToApply) {
+    throw new Error('Payroll snapshot contains invalid or duplicate run IDs/months; SQL finance sync was stopped before any writes.');
+  }
   try {
     await upsertSqlPayrollSettings(input.settings);
     for (const s of input.salaries) {

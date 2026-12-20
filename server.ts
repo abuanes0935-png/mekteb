@@ -5354,7 +5354,9 @@ async function startServer() {
         report,
         consistency: 'single_postgresql_snapshot',
         read_only: true,
-        limitations: snapshot.tuitionAvailable ? [] : ['Normalized tuition payment table is not available in this database schema; tuition reconciliation is incomplete.'],
+        limitations: snapshot.tuitionAvailable
+          ? ['Only normalized tuition_payments rows are included; the legacy JSON proof-review route is not yet wired to this SQL source, so older tuition records may be absent from this database report.']
+          : ['Normalized tuition payment table is not available in this database schema; tuition reconciliation is incomplete.'],
       });
     } catch (error) {
       console.error('[finance:reconciliation-database-report]', error);

@@ -74,12 +74,12 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   assert.equal(resolvedFirst?.role, 'ustaz');
   const changedPasswordHash = 'scrypt:' + 'e'.repeat(32) + ':' + 'f'.repeat(128);
   await withSqlTransaction((client) => client.query(
-    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    'UPDATE app_accounts SET password_hash = $2, sessions_revoked_before = NULL WHERE id = $1',
     [userId, changedPasswordHash]
   ));
   assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)), null);
   await withSqlTransaction((client) => client.query(
-    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    'UPDATE app_accounts SET password_hash = $2, sessions_revoked_before = NULL WHERE id = $1',
     [userId, passwordHash]
   ));
   assert.equal((await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)))?.role, 'ustaz');
@@ -110,7 +110,7 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   assert.equal(await withSqlTransaction((client) =>
     resolveSqlSessionFromToken(client, passwordRotationToken, secret)), null);
   await withSqlTransaction((client) => client.query(
-    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    'UPDATE app_accounts SET password_hash = $2, sessions_revoked_before = NULL WHERE id = $1',
     [userId, passwordHash]
   ));
 

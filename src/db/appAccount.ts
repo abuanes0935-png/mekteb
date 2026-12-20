@@ -261,6 +261,43 @@ export async function replaceSqlAppAccountRoles(
 }
 
 /**
+ * Replace an account password and invalidate every previously issued SQL
+ * session atomically. The caller must run this inside a transaction and may
+ * create a replacement session only after this function returns.
+ */
+export async function updateSqlAppAccountPassword(
+  client: PoolClient,
+  userIdInput: string,
+  passwordHashInput: unknown
+): Promise<boolean> {
+  const userId = requireId(userIdInput, 'User ID');
+  if (
+    typeof passwordHashInput !== 'string' ||
+    !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(passwordHashInput)
+  ) {
+    throw new Error('Account password hash is malformed.');
+  }
+  const account = await lockSqlAppAccount(client, userId);
+  if (!account || !account.is_active) return false;
+
+  await client.query(
+    `UPDATE app_accounts
+        SET password_hash = $2,
+            sessions_revoked_before = clock_timestamp(),
+            updated_at = clock_timestamp()
+      WHERE id = $1 AND is_active = TRUE AND deleted_at IS NULL`,
+    [userId, passwordHashInput]
+  );
+  await client.query(
+    `UPDATE app_sessions
+        SET revoked_at = COALESCE(revoked_at, clock_timestamp())
+      WHERE user_id = $1 AND revoked_at IS NULL`,
+    [userId]
+  );
+  return true;
+}
+
+/**
  * Activate/deactivate an account under the caller's transaction. Deactivation
  * revokes every SQL session and any active staff QR credential atomically.
  */

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Link2, Pencil, Plus, ShieldOff, Trash2, WandSparkles } from 'lucide-react';
+import { Check, Copy, Link2, Pencil, Plus, ShieldOff, WandSparkles } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
   Button,
@@ -43,7 +43,7 @@ export function UsersPage() {
   const toast = useToast();
 
   const activeRole = isValidRole(role) ? role : 'admin';
-  const canDelete = perms.deleteAccounts(activeRole);
+  const canDeactivate = perms.createAccounts(activeRole);
   const canIssueLink = perms.issueUserLoginLink(activeRole);
 
   const [users, setUsers] = useState<PublicUser[]>([]);
@@ -406,7 +406,7 @@ export function UsersPage() {
                     <Button size="sm" variant="ghost" onClick={() => openEdit(u)} aria-label={t('edit')}>
                       <Pencil className="size-3.5" />
                     </Button>
-                    {canDelete &&
+                    {canDeactivate &&
                       u.id !== appData?.user.id &&
                       u.is_active &&
                       !u.roles.some((r) => isAdminOrOwnerRole(r)) && (

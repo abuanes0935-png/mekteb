@@ -58,6 +58,21 @@ test('accepts the normalized SQL tuition payment projection and reconciles its c
   assert.equal(report.snapshot_scope, 'postgresql_snapshot');
 });
 
+test('does not call ledger rows orphan when their source collection is unavailable', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    transactions: [
+      ledger('TUITION:legacy-1'),
+      ledger('EXAM:legacy-2', { amount_etb: 50 }),
+      ledger('PAYROLL:legacy-3', { type: 'expense', amount_etb: 75 }),
+    ],
+    sourceAvailability: { tuition: false, exam: false, payroll: false, ledger: true },
+  });
+  assert.equal(report.rows.length, 3);
+  assert.ok(report.rows.every((row) => row.flags.includes('review_required')));
+  assert.ok(report.rows.every((row) => !row.flags.includes('orphan_ledger')));
+});
+
 test('flags missing, duplicate, amount, type, date and orphan ledger records', () => {
   const report = buildFinanceReconciliation({
     ...empty,

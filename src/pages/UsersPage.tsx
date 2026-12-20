@@ -774,7 +774,7 @@ export function UsersPage() {
                     {t('revokeUserLinks')}
                   </Button>
                 )}
-                {canDelete &&
+                {canDeactivate &&
                   detailUser.id !== appData?.user.id &&
                   detailUser.is_active &&
                   !detailUser.roles.some((r) => isAdminOrOwnerRole(r)) && (

@@ -101,6 +101,11 @@ test('flags missing, duplicate, amount, type, date and orphan ledger records', (
   });
   assert.ok(report.rows.find((row) => row.reference === 'TUITION:missing')?.flags.includes('missing_ledger'));
   assert.ok(report.rows.find((row) => row.reference === 'TUITION:duplicate')?.flags.includes('duplicate'));
+  const duplicateLedgerRows = report.rows.filter((row) =>
+    row.reference === 'TUITION:duplicate' && row.source_type === 'ledger'
+  );
+  assert.equal(duplicateLedgerRows.length, 1);
+  assert.ok(duplicateLedgerRows[0].flags.includes('duplicate'));
   const mismatch = report.rows.find((row) => row.reference === 'TUITION:mismatch');
   assert.ok(mismatch?.flags.includes('amount_mismatch'));
   assert.ok(mismatch?.flags.includes('type_mismatch'));
@@ -354,4 +359,19 @@ test('requires the canonical ledger category for tuition, exam and payroll sourc
     assert.ok(row?.flags.includes('category_mismatch'), id);
     assert.ok(!row?.flags.includes('matched'), id);
   }
+});
+
+
+test('duplicate orphan ledger references expose every duplicate row', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    transactions: [
+      ledger('EXAM:orphan-duplicate', { id: 'fin-a', amount_etb: 50 }),
+      ledger('EXAM:orphan-duplicate', { id: 'fin-b', amount_etb: 50 }),
+    ],
+  });
+  const duplicates = report.rows.filter((row) => row.reference === 'EXAM:orphan-duplicate');
+  assert.equal(duplicates.length, 2);
+  assert.ok(duplicates.every((row) => row.flags.includes('duplicate')));
+  assert.ok(duplicates.every((row) => row.flags.includes('orphan_ledger')));
 });

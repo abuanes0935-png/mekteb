@@ -205,3 +205,13 @@ A future read-only comparator should accept an immutable copied JSON snapshot an
 7. Archive report metadata, snapshot checksum, code commit, schema version and aggregate results under restricted access. Never archive raw account data in CI artifacts.
 
 **Decision:** the current branch has source preflight and guarded initial backfill, but does not yet have JSON-to-SQL parity verification. No live snapshot was supplied or inspected in this review, and no database was queried. Account/session cutover remains blocked; do not infer parity from successful unit tests or disposable migration smoke tests.
+
+## Read-only comparator implementation — 2026-12-21
+
+Added `src/db/accountSnapshotReconciliation.ts` as a pure comparator. It accepts an explicitly supplied source-account snapshot and SQL account/role rows; it does not create a database connection or execute SQL. The report compares stable account IDs, normalized email, active state, role sets, student links, and SQL soft-deletion state. It reports duplicate IDs/emails and unexpected/missing account rows.
+
+Mismatch identifiers are HMAC-SHA-256 fingerprints keyed by a caller-supplied audit secret (minimum 32 characters); raw email, student ID, and account ID values are not returned. The key must be generated and held outside the report, must not be committed or logged, and must be protected as an audit credential. The comparator does not export password hashes, PIN hashes, bearer tokens, or session contents. An optional SQL active-session count is context only: no source-session parity is claimed because the legacy signed-session reconstruction behavior and post-cutover re-login policy require a separate reviewed session assessment.
+
+Portal-link parity is explicitly marked `not_compared`; the JSON portal-link lifecycle has no corresponding SQL table in the current draft schema. A report can pass only for the account fields compared by this module and only when there are no mismatches and account counts agree. It is not a cutover approval or proof of complete account/session parity.
+
+Tests cover exact parity, missing/unexpected rows, email/status/role/student-link/deletion mismatches, duplicate IDs/emails, and keyed fingerprint privacy. The test command is included in the PR verification workflow. Tests use synthetic fixtures only. No live snapshot, SQL connection, production data, migration, or write path was used.

@@ -9,6 +9,8 @@ const validStudent = {
   full_name: 'Test Student',
   phone: '0911000000',
   source: 'staff',
+  referrer_id: null,
+  registered_by: null,
   status: 'approved',
   enrollment_type: 'regular',
   group_id: 'g-1',

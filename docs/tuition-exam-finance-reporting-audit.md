@@ -76,3 +76,12 @@ No production or live data was read or changed. No route, schema, migration, dat
 - Duplicate source references without a ledger row remain classified as duplicate/review cases and are not additionally reported as missing-ledger, because the source identity is ambiguous.
 - Added unit tests for zero/sub-cent tuition amounts, invalid source dates, and duplicate source references with no ledger row.
 - These checks only classify reconciliation output. They do not change payment acceptance, source records, ledger records, or production behavior.
+
+
+### Ledger category validation follow-up — 2026-12-20
+
+- Reconciliation now verifies the canonical category as well as amount, transaction type, and business date: tuition = `Student tuition`, Safinat exam = `Safinat exam`, and payroll = `Payroll`.
+- A linked transaction with the wrong category receives `category_mismatch` and cannot be classified as matched.
+- The report UI displays expected and recorded categories so finance reviewers can identify the exact mismatch.
+- Added a unit test covering category mismatch for tuition, exam, and payroll.
+- This is a read-only reporting validation; no transaction category or financial record is rewritten.

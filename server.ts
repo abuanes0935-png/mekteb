@@ -1804,7 +1804,8 @@ function assignStudentToSlot(
   db: ReturnType<typeof loadDb>,
   account: AccountRecord,
   slot: UstazSlot,
-  timeInfo: { time: string; date: string; minutes: number }
+  timeInfo: { time: string; date: string; minutes: number },
+  changedBy: string | null = null
 ): { assignment: StudentMeetingAssignment; linkDispatched: boolean } {
   const st = ensureStudentRecordForAccount(db, account, slot.ustaz_id);
   // A meeting-slot assignment must not silently move a student into another
@@ -1829,6 +1830,26 @@ function assignStudentToSlot(
     };
     db.studentMeetingAssignments.push(assignment);
   } else {
+    const assignmentChanged =
+      assignment.ustaz_id !== slot.ustaz_id || assignment.slot_id !== slot.id;
+    if (assignmentChanged) {
+      assignment.history ??= [];
+      assignment.history.push({
+        ustaz_id: assignment.ustaz_id,
+        slot_id: assignment.slot_id,
+        scheduled_time: assignment.scheduled_time,
+        end_time: assignment.end_time,
+        slot_label: assignment.slot_label,
+        assigned_at: assignment.assigned_at,
+        ended_at: nowIso,
+        changed_by: changedBy,
+      });
+      // Keep the embedded audit trail bounded while retaining recent changes.
+      if (assignment.history.length > 100) {
+        assignment.history.splice(0, assignment.history.length - 100);
+      }
+      assignment.assigned_at = nowIso;
+    }
     assignment.student_id = st.id;
     assignment.ustaz_id = slot.ustaz_id;
     assignment.slot_id = slot.id;
@@ -7902,7 +7923,7 @@ async function startServer() {
       if (!linkedStudent.preferred_end_time) linkedStudent.preferred_end_time = chosenSlot.end_time;
     }
 
-    const result = assignStudentToSlot(db, targetUser, chosenSlot, timeInfo);
+    const result = assignStudentToSlot(db, targetUser, chosenSlot, timeInfo, user.id);
     saveDb();
     const ustaz = db.accounts.find((a) => a.id === chosenSlot!.ustaz_id);
     res.json({

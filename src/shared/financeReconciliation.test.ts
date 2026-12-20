@@ -40,6 +40,24 @@ test('marks exact tuition reference and amount/type/date as matched', () => {
   assert.equal(report.matched, 1);
 });
 
+test('accepts the normalized SQL tuition payment projection and reconciles its canonical ledger reference', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [{
+      id: 'sql-tuition-1',
+      amount_etb: 275,
+      paid_at: '2026-12-18T08:00:00.000Z',
+    }],
+    transactions: [ledger('TUITION:sql-tuition-1', { amount_etb: 275 })],
+    snapshotScope: 'postgresql_snapshot',
+    sourceAvailability: { tuition: true, exam: true, payroll: true, ledger: true },
+  });
+  assert.deepEqual(report.rows[0].flags, ['matched']);
+  assert.equal(report.source_counts.tuition, 1);
+  assert.equal(report.source_availability.tuition, true);
+  assert.equal(report.snapshot_scope, 'postgresql_snapshot');
+});
+
 test('flags missing, duplicate, amount, type, date and orphan ledger records', () => {
   const report = buildFinanceReconciliation({
     ...empty,

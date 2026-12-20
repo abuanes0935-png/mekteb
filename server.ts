@@ -5347,7 +5347,7 @@ async function startServer() {
         transactions: snapshot.transactions,
         generatedAt: snapshot.snapshotAt,
         snapshotScope: 'postgresql_snapshot',
-        sourceAvailability: { tuition: false, exam: true, payroll: true, ledger: true },
+        sourceAvailability: { tuition: snapshot.tuitionAvailable, exam: true, payroll: true, ledger: true },
       });
       res.setHeader('Cache-Control', 'no-store');
       res.json({

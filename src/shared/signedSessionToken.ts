@@ -55,7 +55,8 @@ export function verifySignedSessionToken(
     ) {
       return null;
     }
-    if (nowMs > value.exp) return null;
+    // Reject tokens issued in the future and treat exp as an exclusive boundary.
+    if (value.iat > nowMs || nowMs >= value.exp) return null;
 
     return {
       uid: value.uid,

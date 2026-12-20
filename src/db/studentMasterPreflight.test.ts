@@ -6,6 +6,9 @@ const groupIds = new Set(['g-1']);
 const courseIds = new Set(['c-1']);
 const validStudent = {
   id: 's-1',
+  full_name: 'Test Student',
+  phone: '0911000000',
+  source: 'staff',
   status: 'approved',
   enrollment_type: 'regular',
   group_id: 'g-1',

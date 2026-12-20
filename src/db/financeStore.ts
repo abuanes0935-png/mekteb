@@ -447,7 +447,7 @@ export async function readSqlFinanceTransactions(): Promise<FinanceTransaction[]
   }
 }
 
-async function writePayrollRunAndLedgerInTransaction(
+export async function upsertSqlPayrollRunAndLedgerInTransaction(
   client: import('pg').PoolClient,
   run: PayrollRun,
   ledgerTransaction?: FinanceTransaction
@@ -521,7 +521,7 @@ export async function syncSqlPayrollRunAndLedger(
 ): Promise<void> {
   try {
     await withSqlTransaction((client) =>
-      writePayrollRunAndLedgerInTransaction(client, run, ledgerTransaction)
+      upsertSqlPayrollRunAndLedgerInTransaction(client, run, ledgerTransaction)
     );
   } catch (error) {
     sanitizeDbError('syncSqlPayrollRunAndLedger', error);

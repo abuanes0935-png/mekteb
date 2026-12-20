@@ -64,3 +64,13 @@ test('does not infer matches from names or phone numbers and returns no personal
   assert.equal(serialized.includes('Private Name'), false);
   assert.equal(serialized.includes('555-0100'), false);
 });
+
+
+test('rejects a missing required student ID', () => {
+  const result = inspectStudentAccountIdentity(
+    [student({ id: null, user_id: null })],
+    [account({ student_id: null })],
+  );
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.issues.invalidStudentIds, 1);
+});

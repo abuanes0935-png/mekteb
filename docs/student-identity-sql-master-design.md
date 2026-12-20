@@ -486,3 +486,29 @@ Added `src/db/studentParentDomainPreflight.ts` with aggregate-only checks and te
 Account references are checked against the expected role (`supervisor` or `ustaz`) where applicable. Inactive but role-correct accounts are counted separately as historical references; they are not treated as missing parents and do not alone block FK creation. Missing IDs, malformed/duplicate parent IDs, and wrong-role account references fail closed. Results contain aggregate counts only, never row IDs or personal data.
 
 The test script `test:student-parent-domain-preflight` is wired into `.github/workflows/verify.yml`. This is a pure read-only validator: it does not load production data, write records, or create/apply migrations. The caller and snapshot acquisition path remain intentionally separate and must be reviewed before any staging rehearsal.
+
+
+## Dependent student-domain relationship audit (2026-12-20)
+
+The source interfaces and existing student-relation preflight confirm that student-owned records span more than the immediate group/course parents:
+
+| Dependent collection | Student reference | Other important references / policy |
+|---|---|---|
+| Leave requests | Required `student_id` | `requested_by` and optional `decided_by` are account references; retain request status and decision timestamps as workflow history. |
+| Exam results | Required `student_id` | Required `exam_id` and `recorded_by`; preserve result history and do not cascade-delete academic evidence. |
+| Meeting assignments | Nullable `student_id` | Required `student_user_id`, `ustaz_id`, and `slot_id`; validate student/Ustaz account roles and exact slot IDs. Embedded assignment history needs a separate normalization decision. |
+| Payroll adjustments | Nullable `student_id` | Required staff `user_id`; penalty adjustments must remain tied to their original student and must not be regenerated from historical leave status. |
+| Student cases | Nullable `student_id` and `group_id` | Case notes reference the case and author; preserve unlinked/legacy cases rather than matching by name. |
+| Quran study schedules | Nullable `student_id` | Keep standalone schedules when no student link exists; do not use name/phone matching. |
+| Tuition payments/proofs | Required `student_id` | Existing tuition relation preflight checks exact student IDs; normalized finance tables remain non-canonical until the student master is cut over. |
+
+The existing `inspectLegacyStudentRelationSnapshot` already checks exact student IDs for leave requests, tuition payments/proofs, exam results, student cases, meeting assignments, Quran schedules and payroll adjustments. It allows null student links only for the explicitly nullable case, meeting, Quran schedule and payroll relations. This is a student-link check only; it does not certify all other foreign references in those records.
+
+The parent-domain preflight has now been tightened in two areas:
+
+- Exam `assigned_group_ids` and `assigned_course_ids` are required arrays according to the `Exam` interface. Missing or non-array values now fail closed; explicit empty arrays remain valid.
+- Meeting assignments now validate `student_user_id` against an account with the `student` role, `ustaz_id` against an account with the `ustaz` role, and `slot_id` against the exact Ustaz-slot ID set. Ustaz-slot IDs are also checked for malformed/duplicate parent IDs.
+
+The parent preflight remains aggregate-only and has no production snapshot loader. The separate student-relation preflight still needs to be paired with a consistent complete snapshot; it does not validate leave-request actors, exam-result exam/recorder references, payroll staff references, meeting assignment history, or case-note authors. These actor/parent links remain explicit audit items before any FK migration is designed.
+
+No production data was queried or changed. No migration was created or applied, and no route cutover occurred.

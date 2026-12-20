@@ -122,6 +122,35 @@ export function inspectStudentParentDomains(
   checkRefs('meetingAssignment.student_user_id', snapshot.meetingAssignments, 'student_user_id', accounts.ids, { role: 'student' });
   checkRefs('meetingAssignment.ustaz_id', snapshot.meetingAssignments, 'ustaz_id', accounts.ids, { role: 'ustaz' });
   checkRefs('meetingAssignment.slot_id', snapshot.meetingAssignments, 'slot_id', ustazSlots.ids);
+
+  // Validate historical reassignment references when history is present.
+  const historyUstaz: RecordValue[] = [];
+  const historySlots: RecordValue[] = [];
+  const historyActors: RecordValue[] = [];
+  for (const assignment of snapshot.meetingAssignments) {
+    if (!isRecord(assignment) || assignment.history == null) continue;
+    if (!Array.isArray(assignment.history)) {
+      historyUstaz.push({ id: null });
+      historySlots.push({ id: null });
+      historyActors.push({ id: null });
+      continue;
+    }
+    for (const item of assignment.history) {
+      if (!isRecord(item)) {
+        historyUstaz.push({ id: null });
+        historySlots.push({ id: null });
+        historyActors.push({ id: null });
+        continue;
+      }
+      historyUstaz.push({ id: item.ustaz_id });
+      historySlots.push({ id: item.slot_id });
+      historyActors.push({ id: item.changed_by });
+    }
+  }
+  checkRefs('meetingAssignment.history.ustaz_id', historyUstaz, 'id', accounts.ids, { role: 'ustaz' });
+  checkRefs('meetingAssignment.history.slot_id', historySlots, 'id', ustazSlots.ids);
+  checkRefs('meetingAssignment.history.changed_by', historyActors, 'id', accounts.ids, { nullable: true });
+
   checkRefs('exam.course_id', snapshot.exams, 'course_id', courses.ids);
   checkRefs('exam.created_by', snapshot.exams, 'created_by', accounts.ids);
   checkRefs('leaveRequest.requested_by', snapshot.leaveRequests, 'requested_by', accounts.ids);

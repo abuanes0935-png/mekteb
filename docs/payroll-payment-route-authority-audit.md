@@ -78,3 +78,57 @@ Before changing behavior, the next implementation should define one explicit own
 
 Until that design is implemented and tested against disposable PostgreSQL, retain this as a documented production risk rather than making a partial route or mirror change.
 
+## Concrete version and locking contract for the future SQL owner
+
+The current `finance_payroll_runs` schema has no version column and stores all payroll lines in `lines_json`. The following is the minimum contract for a future migration and command service; it is not a claim that the schema is already ready.
+
+### Run version
+
+- Add a non-null integer `version` with default 1 only after a verified backfill plan. Existing rows begin at version 1; every accepted state-changing command increments it exactly once.
+- Treat `external_id` as the stable run identity and `month` as a separately unique period. Never resolve a run by month alone when a run ID is supplied.
+- A command reads the row `FOR UPDATE`, checks the expected version and allowed prior status, then writes with a predicate on both identity and version. A zero-row update is a conflict, not a success.
+- A read projection carries the version it observed. A projection may update only when its version is strictly newer than the persisted projection version and must never update canonical command-owned fields in the SQL-authoritative phase.
+- Version is not a substitute for row locking in a multi-write payment transaction; it is an additional stale-write guard for commands and projections.
+
+### State transition rules
+
+| Command | Required prior state | New state | Version |
+|---|---|---|---|
+| Prepare new run | No run for month | prepared | 1 |
+| Re-prepare | prepared | prepared | +1 |
+| Approve | prepared | approved | +1 |
+| Pay | approved | paid | +1 |
+| Edit/prepare after approval | Not allowed | No change | No change |
+| Reverse/correct paid run | paid | Separate linked reversal/correction workflow; never downgrade original run | Separate event/version policy |
+
+Every transition must preserve prior actor/timestamp audit data. A repeated identical pay request is handled by idempotency replay, not by applying a second `approved -> paid` transition.
+
+### Projection fencing and current transitional mode
+
+A version check cannot safely fence the current JSON-to-SQL mirror until JSON records also carry a durable monotonic version that every JSON writer increments atomically. Today, prepare/approve/pay mutate JSON objects and the read-triggered snapshot sync later mirrors their state. Introducing a SQL-only version while JSON remains authoritative would make the two stores disagree about which version is newer.
+
+Therefore:
+- Do not add a SQL version column as a standalone hotfix while JSON remains the source of truth.
+- Before SQL cutover, freeze legacy payroll writes during final backfill and reconcile JSON/SQL run IDs, months, statuses, actors, timestamps, line IDs, line amounts, paid flags, and aggregate ledger links.
+- After cutover, SQL commands own status and line changes. JSON is rebuilt as a read projection; it must not be accepted as a command source.
+- If a temporary projection remains, use an explicit source version and conditional update so stale projection jobs cannot overwrite newer SQL state.
+
+### Required disposable-PostgreSQL race tests
+
+1. **Stale projection:** pause a projection after it reads version N; commit approval/payment at N+1; resume projection; assert the canonical row remains N+1 and no line/payment metadata regresses.
+2. **Concurrent approve/pay:** race approval and payment against the same run; payment succeeds only if it observes the committed approved state and all transitions have unique sequential versions.
+3. **Two pay requests:** start two transactions against the same approved run; exactly one transition and one ledger/outbox set commit; the second receives idempotent replay or a defined already-paid conflict.
+4. **Re-prepare versus approve:** only one command may win the row lock/version check; approved lines cannot be replaced by a stale prepared snapshot.
+5. **Multi-run sync failure:** inject a failure on the second run and prove the selected snapshot strategy is all-or-nothing, or that durable per-run progress is explicit and safely resumable.
+6. **Identity collision:** attempt a different external run ID for an occupied month; fail without changing the existing row.
+7. **Version overflow/invalid state:** reject invalid or exhausted versions and unknown status values without partial writes.
+
+### Migration and rollout gates
+
+1. Confirm the deployed PostgreSQL schema and account/session readiness in a controlled environment; source files alone do not establish production migration state.
+2. Design normalized payroll lines and audit/outbox tables; decide whether `lines_json` remains a compatibility projection or is retired after parity.
+3. Add constraints and indexes in an additive migration, then run migration smoke tests only against disposable/staging databases.
+4. Build SQL prepare, approve, pay, and read commands around one transaction boundary and locked canonical rows.
+5. Run deterministic parity reports and concurrency tests against representative legacy periods.
+6. Obtain Finance/owner sign-off, verified backups, a cutover window, and a rollback plan before any production migration, route switch, merge, or deployment.
+

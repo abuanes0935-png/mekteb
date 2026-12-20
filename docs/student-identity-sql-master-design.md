@@ -133,3 +133,31 @@ The authenticated `PATCH /api/students/:id` route casts the request body to `Par
 ### Migration implication
 
 The SQL student repository must not reproduce either behavior. It should resolve both legacy link directions explicitly, reject mismatches, enforce the approved ownership invariant at the database boundary, and validate lifecycle/enrollment values at the API/service boundary before any writes. These findings are source-review results only; no runtime code or production data was changed in this audit.
+
+
+## Additional route and enrollment validation audit
+
+The route inventory also confirms these student-data consumers:
+
+- `GET /api/groups` returns the complete student collection only to admin/owner roles.
+- `GET /api/website/manage` returns a capped website-registration projection with profile, course, lifecycle and schedule fields.
+- Public registration status lookup requires both a reference code and a phone match, then returns a limited registration projection. This route remains JSON-backed.
+- Public registration creates a pending student and a Quran study schedule in the same JSON-store mutation; the SQL finance mirror is started asynchronously afterward.
+
+### Enrollment type validation gap — corrected in branch
+
+Before this fix, `sanitizeEnrollmentType` mapped every value other than `trial` to `regular`. This meant malformed or unsupported values supplied to authenticated student create/update or public registration could silently become regular enrollment. That is unsafe for billing and trial eligibility because invalid input is indistinguishable from an intentional regular selection.
+
+The API now rejects any explicitly supplied enrollment type other than `trial` or `regular` on:
+- `POST /api/students`;
+- `PATCH /api/students/:id`;
+- `POST /api/public/students/register`.
+
+A pure validator and regression tests are included in CI. Omitted enrollment type continues to follow the existing legacy default behavior; deciding how to normalize missing values during SQL backfill remains an explicit migration policy decision.
+
+### Remaining model-boundary work
+
+- Validate numeric/date/time values consistently instead of silently converting malformed values to null or defaults where that could alter tuition or scheduling meaning.
+- Review all student-associated collections (Quran schedules, meeting assignments, leave requests, cases, support calls and tuition records) for FK and deletion/retention policy before schema freeze.
+- Add route-level tests proving invalid status/enrollment payloads cause no student, payroll, notification, schedule or SQL-mirror side effects.
+- Keep SQL cutover blocked until these side effects are represented transactionally; current JSON writes and asynchronous SQL finance mirroring are not an atomic dual-write.

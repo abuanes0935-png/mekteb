@@ -5341,7 +5341,7 @@ async function startServer() {
     try {
       const snapshot = await readSqlFinanceReconciliationSnapshot();
       const report = buildFinanceReconciliation({
-        tuitionPayments: [],
+        tuitionPayments: snapshot.tuitionPayments,
         examPayments: snapshot.examPayments,
         payrollRuns: snapshot.payrollRuns,
         transactions: snapshot.transactions,

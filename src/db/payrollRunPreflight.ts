@@ -150,3 +150,71 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
     result.unsafeArithmeticTotals === 0;
   return result;
 }
+
+/**
+ * Cross-check legacy payroll payees against the exact IDs from a validated
+ * app-account backfill plan. This is a pure snapshot check: it emits counts
+ * only and never maps by mutable personal attributes or writes to SQL.
+ */
+export interface PayrollPayeeIdentityPreflightResult {
+  payrollRuns: number;
+  payrollLines: number;
+  invalidAccountIds: number;
+  duplicateAccountIds: number;
+  malformedRuns: number;
+  malformedLines: number;
+  invalidPayeeIds: number;
+  duplicatePayeesWithinRuns: number;
+  missingAccountReferences: number;
+  safeToApply: boolean;
+}
+export function inspectPayrollPayeeIdentitySnapshot(input: {
+  payrollRuns: readonly unknown[];
+  canonicalAccountIds: readonly unknown[];
+}): PayrollPayeeIdentityPreflightResult {
+  const result: PayrollPayeeIdentityPreflightResult = {
+    payrollRuns: input.payrollRuns.length, payrollLines: 0,
+    invalidAccountIds: 0, duplicateAccountIds: 0, malformedRuns: 0,
+    malformedLines: 0, invalidPayeeIds: 0, duplicatePayeesWithinRuns: 0,
+    missingAccountReferences: 0, safeToApply: false,
+  };
+  const accountCounts = new Map<string, number>();
+  for (const rawId of input.canonicalAccountIds) {
+    if (typeof rawId !== 'string' || !rawId.trim() || rawId.trim() !== rawId || rawId.length > 256) {
+      result.invalidAccountIds++;
+      continue;
+    }
+    accountCounts.set(rawId, (accountCounts.get(rawId) ?? 0) + 1);
+  }
+  const validAccounts = new Set<string>();
+  for (const [id, count] of accountCounts) {
+    if (count === 1) validAccounts.add(id);
+    else result.duplicateAccountIds += count;
+  }
+  for (const rawRun of input.payrollRuns) {
+    if (!isRecord(rawRun) || !Array.isArray(rawRun.lines)) {
+      result.malformedRuns++;
+      continue;
+    }
+    const payeesInRun = new Set<string>();
+    for (const rawLine of rawRun.lines) {
+      result.payrollLines++;
+      if (!isRecord(rawLine)) {
+        result.malformedLines++;
+        continue;
+      }
+      const payeeId = rawLine.user_id;
+      if (typeof payeeId !== 'string' || !payeeId.trim() || payeeId.trim() !== payeeId || payeeId.length > 256) {
+        result.invalidPayeeIds++;
+        continue;
+      }
+      if (payeesInRun.has(payeeId)) result.duplicatePayeesWithinRuns++;
+      else payeesInRun.add(payeeId);
+      if (!validAccounts.has(payeeId)) result.missingAccountReferences++;
+    }
+  }
+  result.safeToApply = result.invalidAccountIds === 0 && result.duplicateAccountIds === 0 &&
+    result.malformedRuns === 0 && result.malformedLines === 0 && result.invalidPayeeIds === 0 &&
+    result.duplicatePayeesWithinRuns === 0 && result.missingAccountReferences === 0;
+  return result;
+}

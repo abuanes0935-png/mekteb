@@ -96,7 +96,7 @@ export function inspectStudentAccountIdentity(
     if (rows.length > 1) issues.duplicateStudentIds += rows.length;
   }
   for (const count of studentUserLinks.values()) {
-    if (count > 1) issues.duplicateStudentUserLinks += count;
+    if (count > 1) issues.duplicateStudentUserLinks += count - 1;
   }
 
   for (const raw of rawAccounts) {
@@ -119,7 +119,7 @@ export function inspectStudentAccountIdentity(
     if (rows.length > 1) issues.duplicateAccountIds += rows.length;
   }
   for (const count of accountStudentLinks.values()) {
-    if (count > 1) issues.duplicateAccountStudentLinks += count;
+    if (count > 1) issues.duplicateAccountStudentLinks += count - 1;
   }
 
   for (const [studentId, rows] of students) {

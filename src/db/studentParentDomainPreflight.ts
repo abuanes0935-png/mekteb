@@ -6,6 +6,7 @@ export interface ParentDomainPreflightSnapshot {
   students: readonly unknown[];
   ustazSlots: readonly unknown[];
   exams: readonly unknown[];
+  meetingAssignments: readonly unknown[];
 }
 
 export interface ParentDomainCheck {
@@ -24,6 +25,7 @@ export interface ParentDomainPreflightResult {
     groups: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
     courses: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
     leaveReasons: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
+    ustazSlots: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
   };
   checks: ParentDomainCheck[];
   inactiveAccountReferences: number;
@@ -60,6 +62,7 @@ export function inspectStudentParentDomains(
   const groups = buildIdSet(snapshot.groups);
   const courses = buildIdSet(snapshot.courses);
   const leaveReasons = buildIdSet(snapshot.leaveReasons);
+  const ustazSlots = buildIdSet(snapshot.ustazSlots);
 
   const accountRows = new Map<string, RecordValue>();
   for (const row of snapshot.accounts) {
@@ -111,6 +114,9 @@ export function inspectStudentParentDomains(
   checkRefs('group.supervisor_id', snapshot.groups, 'supervisor_id', accounts.ids, { nullable: true, role: 'supervisor' });
   checkRefs('group.ustaz_id', snapshot.groups, 'ustaz_id', accounts.ids, { nullable: true, role: 'ustaz' });
   checkRefs('ustazSlot.ustaz_id', snapshot.ustazSlots, 'ustaz_id', accounts.ids, { role: 'ustaz' });
+  checkRefs('meetingAssignment.student_user_id', snapshot.meetingAssignments, 'student_user_id', accounts.ids, { role: 'student' });
+  checkRefs('meetingAssignment.ustaz_id', snapshot.meetingAssignments, 'ustaz_id', accounts.ids, { role: 'ustaz' });
+  checkRefs('meetingAssignment.slot_id', snapshot.meetingAssignments, 'slot_id', ustazSlots.ids);
   checkRefs('exam.course_id', snapshot.exams, 'course_id', courses.ids);
   checkRefs('exam.created_by', snapshot.exams, 'created_by', accounts.ids);
 
@@ -136,6 +142,7 @@ export function inspectStudentParentDomains(
     groups: groups.summary,
     courses: courses.summary,
     leaveReasons: leaveReasons.summary,
+    ustazSlots: ustazSlots.summary,
   };
   const parentIdsSafe = Object.values(parentDomains).every(
     (item) => item.invalidIds === 0 && item.duplicateIds === 0,

@@ -65,7 +65,7 @@ export function buildPayrollPayCommand(input: {
   if (run.status !== 'approved') {
     throw new Error('Only an approved payroll run can be paid.');
   }
-  if (!Array.isArray(run.lines)) throw new Error('Payroll lines must be an array.');
+  if (!Array.isArray(run.lines) || run.lines.length === 0) throw new Error('At least one payroll line is required.');
 
   const seenPayees = new Set<string>();
   const lines: PayrollPayCommandLine[] = [];
@@ -86,7 +86,8 @@ export function buildPayrollPayCommand(input: {
     const bonusesCents = toCents(line.bonuses, `Payroll line ${index + 1} bonuses`);
     const deductionsCents = toCents(line.deductions, `Payroll line ${index + 1} deductions`);
     const netCents = toCents(line.net, `Payroll line ${index + 1} net`);
-    if (baseCents + bonusesCents - deductionsCents !== netCents) {
+    const grossCents = baseCents + bonusesCents;
+    if (!Number.isSafeInteger(grossCents) || grossCents < deductionsCents || grossCents - deductionsCents !== netCents) {
       throw new Error(`Payroll line ${index + 1} net does not reconcile to base, bonuses, and deductions.`);
     }
     totalCents += netCents;

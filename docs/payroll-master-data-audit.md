@@ -92,3 +92,34 @@ The preflight must be read-only and must not emit personal data beyond stable in
 ## Explicit boundary
 
 This audit made no schema migration, no route change, no production database query or write, no deployment, and no merge.
+
+## Follow-up identity-source trace (2026-12-20)
+
+The source trace confirms the identifier path more precisely:
+
+- `PayrollRunLine.user_id` is the application account ID used by the JSON account collection. The payroll preparation route builds lines from `db.accounts` and stores the selected account's `id` as each line's `user_id`.
+- The same account ID is used by salary and payroll-adjustment records, and by the authenticated actor fields on payroll runs.
+- The draft SQL account backfill preserves each valid legacy account's `id` unchanged as `app_accounts.id`; it does not generate a replacement ID. The SQL account/session migration defines `app_accounts.id` as a text primary key.
+- The separate legacy Drizzle `users` table has a serial integer primary key and a distinct `uid`. Its presence in the schema is not evidence that payroll `user_id` refers to `users.id`; do not map payroll lines to that table.
+- The current payroll SQL mirror stores line JSON as opaque text and does not enforce a foreign key from line payee IDs to `app_accounts`. Therefore a successful payroll mirror upsert does not prove that every line payee exists in the canonical SQL account set.
+
+### Safe identity rule
+
+For a future normalized `payroll_run_lines.staff_account_id` foreign key:
+
+1. Preserve the exact legacy `PayrollRunLine.user_id` value.
+2. Match it only to `app_accounts.id` produced by the approved account backfill, which itself preserves the legacy account ID.
+3. Require exactly one matching account row. Missing IDs, duplicate source IDs, malformed IDs, and any collision with a different canonical identity must be quarantined.
+4. Do not match by full name, email, phone, role, or the legacy `users` table's integer ID/`uid`.
+5. Do not require the account to remain active or retain a payroll role for historical lines. Historical payroll lines are immutable financial snapshots; current eligibility is relevant to new payroll preparation, not historical identity resolution.
+6. Before adding the foreign key, compare the complete set of payroll payee IDs with the complete, verified account-backfill ID set in a controlled snapshot. Report missing-account counts and affected run counts without exposing names or other personal fields in ordinary logs.
+
+### Additional preflight gap
+
+The existing `inspectPayrollRunSnapshot` validates line shape, duplicate payees, money arithmetic, and payment-state consistency, but it does not receive the canonical account snapshot and therefore cannot establish payee existence. Its `safeToApply` result must not be interpreted as identity-safe for normalized line insertion. A separate identity preflight should accept both payroll runs and the approved account-ID set, report missing/invalid/duplicate account references, and emit candidate line mappings only after the account backfill has passed its own preflight. It must remain pure and read-only.
+
+### No normalized line mapper yet
+
+A payroll line mapper was deliberately not added in this pass. Although the intended key is clear, a safe mapper needs the account-backfill result and the full controlled payroll snapshot together; neither a live account inventory nor an authorized production snapshot is available here. Building candidates from payroll JSON alone would create false confidence about foreign-key readiness. The existing `lines_json` mirror remains unchanged.
+
+This follow-up was source inspection and documentation only. No production account or payroll data was queried, no database or migration was changed, and no route, merge, or deployment was performed.

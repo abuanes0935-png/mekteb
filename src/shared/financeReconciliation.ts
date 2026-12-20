@@ -52,8 +52,10 @@ interface ExpectedSource {
 
 function cents(value: number): number | null {
   if (!Number.isFinite(value)) return null;
-  const rounded = Math.round((value + Number.EPSILON) * 100);
-  return Number.isSafeInteger(rounded) ? rounded : null;
+  const scaled = value * 100;
+  const rounded = Math.round(scaled);
+  if (!Number.isSafeInteger(rounded) || Math.abs(scaled - rounded) > 1e-7) return null;
+  return rounded;
 }
 
 function businessDate(value: string | null | undefined): string | null {

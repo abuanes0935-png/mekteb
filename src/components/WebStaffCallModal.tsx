@@ -173,11 +173,8 @@ export function WebStaffCallModal({
     setMessages([]);
     callTonePlayer.startRingback();
 
-    const wsUrl = buildSupportCallWsUrl({
-      mode: refCode.trim() ? 'student' : 'caller',
-      ref: refCode.trim() || undefined,
-      phone: cleanPhone,
-    });
+    // Reference and phone are sent in the encrypted call-start message, never in the URL.
+    const wsUrl = buildSupportCallWsUrl({ mode: 'caller' });
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 

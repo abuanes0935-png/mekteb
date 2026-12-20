@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
 import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
+import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
 import fs from 'node:fs';
@@ -11103,7 +11104,8 @@ async function startServer() {
   const supportStaffClients = new Map<WebSocket, SupportStaffClient>();
   const supportPublicSockets = new Set<WebSocket>();
   const supportActiveCalls = new Map<string, SupportActiveCall>();
-  const supportStudentWatchers = new Map<string, Set<{ ws: WebSocket; phone: string }>>();
+  const supportStudentWatchers = new Map<string, Set<{ ws: WebSocket }>>();
+  const supportStudentWatchTickets = new Map<string, { studentId: string; expiresAt: number }>();
 
   function sendSupportWsJson(ws: WebSocket | null | undefined, payload: unknown): boolean {
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -11427,6 +11429,36 @@ async function startServer() {
       enrollmentType: cleanEnrollmentType,
       feeAmountEtb: computedFeeEtb,
     });
+  });
+
+  app.post('/api/public/students/support-watch-ticket', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (!checkPublicSubmissionRateLimit(`support-watch-ticket:${ipKey}`)) {
+      res.status(429).json({ error: 'Too many live status connections. Please try again shortly.' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+    const referenceCode = typeof body.reference_code === 'string' ? body.reference_code.trim().toUpperCase() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    if (referenceCode.length < 3 || referenceCode.length > 80 || phone.replace(/\D+/g, '').length < 6 || phone.length > 40) {
+      res.status(400).json({ error: 'Reference code and valid phone number are required.' });
+      return;
+    }
+    const db = loadDb();
+    const student = db.students.find(
+      (entry) => entry.id.toUpperCase() === referenceCode && phonesMatchForStatusLookup(entry.phone, phone)
+    );
+    if (!student) {
+      res.status(404).json({ error: 'No registration matched that reference code and phone number.' });
+      return;
+    }
+    const ticket = crypto.randomBytes(32).toString('hex');
+    if (!issueSupportWatchTicket(supportStudentWatchTickets, ticket, student.id)) {
+      res.status(503).json({ error: 'Live status connection is temporarily unavailable.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ticket, expiresInSeconds: 60 });
   });
 
   app.post('/api/public/students/check-status', (req, res) => {
@@ -12704,7 +12736,7 @@ async function startServer() {
     let boundCallId: string | null = null;
     let staffInfo: SupportStaffClient | null = null;
     let watchedRef: string | null = null;
-    let watchedEntry: { ws: WebSocket; phone: string } | null = null;
+    let watchedEntry: { ws: WebSocket } | null = null;
 
     // Public WebSocket clients can open sockets without authenticating. Bound
     // connection attempts per source IP to limit socket exhaustion and
@@ -12755,33 +12787,35 @@ async function startServer() {
       });
       broadcastSupportPresence();
     } else if (mode === 'student') {
-      const refRaw = (reqUrl.searchParams.get('ref') ?? '').trim().toUpperCase();
-      const phoneRaw = (reqUrl.searchParams.get('phone') ?? '').trim();
-      supportPublicSockets.add(ws);
-      if (refRaw.length >= 3 && phoneRaw.replace(/\D+/g, '').length >= 6) {
-        const db = loadDb();
-        const student = db.students.find(
-          (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, phoneRaw)
-        );
-        if (student) {
-          watchedRef = student.id.toUpperCase();
-          watchedEntry = { ws, phone: phoneRaw };
-          let set = supportStudentWatchers.get(watchedRef);
-          if (!set) {
-            set = new Set();
-            supportStudentWatchers.set(watchedRef, set);
-          }
-          set.add(watchedEntry);
-          sendSupportWsJson(ws, {
-            type: 'student:reply',
-            referenceCode: watchedRef,
-            status: student.status,
-            websiteReply: student.website_reply ?? null,
-            websiteRepliedAt: student.website_replied_at ?? null,
-            websiteTrialLink: student.website_trial_link ?? null,
-          });
-        }
+      const ticket = (reqUrl.searchParams.get('ticket') ?? '').trim();
+      const studentId = consumeSupportWatchTicket(supportStudentWatchTickets, ticket);
+      if (!studentId) {
+        ws.close(1008, 'Invalid or expired watch ticket');
+        return;
       }
+      const db = loadDb();
+      const student = db.students.find((entry) => entry.id === studentId);
+      if (!student) {
+        ws.close(1008, 'Student record unavailable');
+        return;
+      }
+      supportPublicSockets.add(ws);
+      watchedRef = student.id.toUpperCase();
+      watchedEntry = { ws };
+      let set = supportStudentWatchers.get(watchedRef);
+      if (!set) {
+        set = new Set();
+        supportStudentWatchers.set(watchedRef, set);
+      }
+      set.add(watchedEntry);
+      sendSupportWsJson(ws, {
+        type: 'student:reply',
+        referenceCode: watchedRef,
+        status: student.status,
+        websiteReply: student.website_reply ?? null,
+        websiteRepliedAt: student.website_replied_at ?? null,
+        websiteTrialLink: student.website_trial_link ?? null,
+      });
       sendSupportWsJson(ws, {
         type: 'presence',
         onlineStaffCount: getOnlineSupportStaffCount(),

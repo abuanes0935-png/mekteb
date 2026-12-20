@@ -109,7 +109,7 @@ export function buildFinanceReconciliation(input: {
     if (run.status !== 'paid') continue;
     const values = run.lines.map((line) => line.net);
     let aggregate = 0;
-    if (!values.every((value) => Number.isFinite(value))) {
+    if (values.length === 0 || !values.every((value) => Number.isFinite(value))) {
       aggregate = Number.NaN;
     } else {
       for (const value of values) {

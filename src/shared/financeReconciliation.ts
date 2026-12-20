@@ -11,6 +11,7 @@ export type FinanceReconciliationFlag =
   | 'duplicate'
   | 'amount_mismatch'
   | 'type_mismatch'
+  | 'category_mismatch'
   | 'date_mismatch'
   | 'orphan_ledger'
   | 'review_required';
@@ -23,6 +24,8 @@ export interface FinanceReconciliationRow {
   ledger_amount_etb: number | null;
   expected_type: 'income' | 'expense' | null;
   ledger_type: 'income' | 'expense' | null;
+  expected_category: string | null;
+  ledger_category: string | null;
   expected_date: string | null;
   ledger_date: string | null;
   flags: FinanceReconciliationFlag[];
@@ -47,6 +50,7 @@ interface ExpectedSource {
   reference: string;
   amount: number;
   type: 'income' | 'expense';
+  category: string;
   date: string | null;
 }
 
@@ -92,6 +96,7 @@ export function buildFinanceReconciliation(input: {
       reference: `TUITION:${payment.id}`,
       amount: payment.amount_etb,
       type: 'income',
+      category: 'Student tuition',
       date: businessDate(payment.paid_at),
     });
   }
@@ -107,6 +112,7 @@ export function buildFinanceReconciliation(input: {
       // treat a zero/negative fee as collected income.
       amount: Number.isFinite(payment.amount) && payment.amount > 0 ? payment.amount : Number.NaN,
       type: 'income',
+      category: 'Safinat exam',
       date: typeof payment.reviewed_by === 'string' && payment.reviewed_by.trim()
         ? businessDate(payment.reviewed_at)
         : null,
@@ -137,6 +143,7 @@ export function buildFinanceReconciliation(input: {
         reference: `PAYROLL:${run.id}`,
         amount: Number.NaN,
         type: 'expense',
+        category: 'Payroll',
         date: businessDate(run.paid_at),
       });
     } else if (totalCents === 0) {
@@ -149,6 +156,7 @@ export function buildFinanceReconciliation(input: {
         reference: `PAYROLL:${run.id}`,
         amount: totalCents / 100,
         type: 'expense',
+        category: 'Payroll',
         date: businessDate(run.paid_at),
       });
     }
@@ -193,6 +201,7 @@ export function buildFinanceReconciliation(input: {
         flags.push('amount_mismatch');
       }
       if (ledger.type !== source.type) flags.push('type_mismatch');
+      if (ledger.category !== source.category) flags.push('category_mismatch');
       const actualDate = businessDate(ledger.occurred_at);
       if (!source.date || !actualDate) flags.push('review_required');
       else if (source.date !== actualDate) flags.push('date_mismatch');
@@ -206,6 +215,8 @@ export function buildFinanceReconciliation(input: {
       ledger_amount_etb: linked[0]?.amount_etb ?? null,
       expected_type: source.type,
       ledger_type: linked[0]?.type ?? null,
+      expected_category: source.category,
+      ledger_category: linked[0]?.category ?? null,
       expected_date: source.date,
       ledger_date: businessDate(linked[0]?.occurred_at),
       flags,
@@ -231,6 +242,8 @@ export function buildFinanceReconciliation(input: {
       ledger_amount_etb: transaction.amount_etb,
       expected_type: null,
       ledger_type: transaction.type,
+      expected_category: null,
+      ledger_category: transaction.category,
       expected_date: null,
       ledger_date: businessDate(transaction.occurred_at),
       flags: [isExamNotApproved || isZeroValuePayroll || sourceUnavailable ? 'review_required' : 'orphan_ledger'],

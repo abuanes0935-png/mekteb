@@ -37,6 +37,7 @@ const ethiopiaMonth = () => ethiopiaDate().slice(0, 7);
 
 interface PayrollPayload {
   staffUsers: PublicUser[];
+  activeStaffUsers: PublicUser[];
   salaries: SalaryRecord[];
   adjustments: PayrollAdjustment[];
   settings: PayrollSettings;
@@ -266,8 +267,8 @@ export function PayrollPage() {
         referral_by_role: res?.settings?.referral_by_role ?? {},
         supervisor_penalty: res?.settings?.supervisor_penalty ?? 200,
       });
-      if (res.staffUsers.length > 0) {
-        const firstId = res.staffUsers[0].id;
+      if (res.activeStaffUsers.length > 0) {
+        const firstId = res.activeStaffUsers[0].id;
         setSalaryForm((prev) => (prev.user_id ? prev : { ...prev, user_id: firstId }));
         setAdjForm((prev) => (prev.user_id ? prev : { ...prev, user_id: firstId }));
       }
@@ -1575,7 +1576,7 @@ export function PayrollPage() {
               value={salaryForm.user_id}
               onChange={(e) => setSalaryForm({ ...salaryForm, user_id: e.target.value })}
             >
-              {(data?.staffUsers ?? []).map((u) => (
+              {(data?.activeStaffUsers ?? []).map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.full_name}
                 </option>
@@ -1619,7 +1620,7 @@ export function PayrollPage() {
               value={adjForm.user_id}
               onChange={(e) => setAdjForm({ ...adjForm, user_id: e.target.value })}
             >
-              {(data?.staffUsers ?? []).map((u) => (
+              {(data?.activeStaffUsers ?? []).map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.full_name}
                 </option>

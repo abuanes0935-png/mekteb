@@ -108,6 +108,7 @@ import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.t
 import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
 import { createStaffAttendanceQrRouter } from './src/shared/staffAttendanceQrRouter.ts';
+import { resolveSupportCallStudentLink } from './src/shared/supportCallStudentLink.ts';
 import { resolveSqlSessionFromToken } from './src/db/sqlSessionAuth.ts';
 import { withSqlTransaction } from './src/db/transaction.ts';
 import type {
@@ -11627,18 +11628,21 @@ async function startServer() {
       return;
     }
     const db = loadDb();
-    const matchedStudent =
-      refRaw
-        ? db.students.find(
-            (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, callerPhone)
-          )
-        : undefined;
+    const studentLink = resolveSupportCallStudentLink(
+      db.students,
+      refRaw,
+      callerPhone,
+      phonesMatchForStatusLookup
+    );
+    const matchedStudent = studentLink.studentId
+      ? db.students.find((student) => student.id === studentLink.studentId)
+      : undefined;
     const nowIso = new Date().toISOString();
     const record: SupportCallRecord = {
       id: makeId('call'),
       caller_name: callerName,
       caller_phone: callerPhone,
-      reference_code: matchedStudent ? matchedStudent.id.toUpperCase() : refRaw || null,
+      reference_code: studentLink.referenceCode,
       student_id: matchedStudent?.id ?? null,
       topic: messageText,
       status: 'callback',
@@ -11732,12 +11736,8 @@ async function startServer() {
     persistSupportCallRecord(db, target);
 
     let updatedStudent: Student | null = null;
-    if (target.student_id || target.reference_code) {
-      const st = db.students.find(
-        (s) =>
-          (target.student_id && s.id === target.student_id) ||
-          (target.reference_code && s.id.toUpperCase() === target.reference_code.toUpperCase())
-      );
+    if (target.student_id) {
+      const st = db.students.find((s) => s.id === target.student_id);
       if (st) {
         st.website_reply = replyText;
         st.website_replied_at = nowIso;
@@ -12829,10 +12829,14 @@ async function startServer() {
           return;
         }
         const db = loadDb();
-        const matchedStudent = refRaw
-          ? db.students.find(
-              (s) => s.id.toUpperCase() === refRaw && phonesMatchForStatusLookup(s.phone, callerPhone)
-            )
+        const studentLink = resolveSupportCallStudentLink(
+          db.students,
+          refRaw,
+          callerPhone,
+          phonesMatchForStatusLookup
+        );
+        const matchedStudent = studentLink.studentId
+          ? db.students.find((student) => student.id === studentLink.studentId)
           : undefined;
         const callId = makeId('call');
         const record: SupportCallRecord = {
@@ -13008,13 +13012,8 @@ async function startServer() {
           active.record.reply_message = text;
           active.record.replied_at = nowIso;
           active.record.replied_by_name = staffInfo!.name;
-          if (active.record.student_id || active.record.reference_code) {
-            const st = db.students.find(
-              (s) =>
-                (active.record.student_id && s.id === active.record.student_id) ||
-                (active.record.reference_code &&
-                  s.id.toUpperCase() === active.record.reference_code.toUpperCase())
-            );
+          if (active.record.student_id) {
+            const st = db.students.find((s) => s.id === active.record.student_id);
             if (st) {
               st.website_reply = text;
               st.website_replied_at = nowIso;

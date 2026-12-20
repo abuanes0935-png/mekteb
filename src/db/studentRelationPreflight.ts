@@ -118,23 +118,45 @@ export interface LegacyStudentRelationSnapshot {
   payrollAdjustments: readonly unknown[];
 }
 
+export interface LegacyStudentRelationPreflightSummary extends StudentRelationPreflightSummary {
+  studentIdentity: {
+    rowCount: number;
+    validIds: number;
+    duplicateIds: number;
+    invalidIds: number;
+  };
+}
+
 /**
  * Maps the currently verified legacy JSON collection names and nullability
  * into the generic preflight. The caller must supply a complete snapshot.
+ * Missing/malformed IDs and duplicate IDs fail closed rather than silently
+ * disappearing from the parent set.
  */
 export function inspectLegacyStudentRelationSnapshot(
   snapshot: LegacyStudentRelationSnapshot,
-): StudentRelationPreflightSummary {
+): LegacyStudentRelationPreflightSummary {
   const studentIds = new Set<string>();
+  let duplicateIds = 0;
+  let invalidIds = 0;
   for (const student of snapshot.students) {
-    if (!isRecord(student)) continue;
-    const id = student.id;
-    if (typeof id === 'string' && id.trim() === id && id.length > 0 && id.length <= 256) {
-      studentIds.add(id);
+    if (!isRecord(student)) {
+      invalidIds++;
+      continue;
     }
+    const id = student.id;
+    if (typeof id !== 'string' || !id.trim() || id.trim() !== id || id.length > 256) {
+      invalidIds++;
+      continue;
+    }
+    if (studentIds.has(id)) {
+      duplicateIds++;
+      continue;
+    }
+    studentIds.add(id);
   }
 
-  return inspectStudentRelations([
+  const relations = inspectStudentRelations([
     { name: 'leaveRequests', rows: snapshot.leaveRequests, parentIds: studentIds },
     { name: 'tuitionPayments', rows: snapshot.tuitionPayments, parentIds: studentIds },
     { name: 'tuitionProofs', rows: snapshot.tuitionProofs, parentIds: studentIds },
@@ -144,4 +166,14 @@ export function inspectLegacyStudentRelationSnapshot(
     { name: 'quranStudySchedules', rows: snapshot.quranStudySchedules, parentIds: studentIds, nullable: true },
     { name: 'payrollAdjustments', rows: snapshot.payrollAdjustments, parentIds: studentIds, nullable: true },
   ]);
+  return {
+    ...relations,
+    studentIdentity: {
+      rowCount: snapshot.students.length,
+      validIds: studentIds.size,
+      duplicateIds,
+      invalidIds,
+    },
+    safeToApply: relations.safeToApply && duplicateIds === 0 && invalidIds === 0,
+  };
 }

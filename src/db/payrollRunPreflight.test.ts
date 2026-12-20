@@ -162,3 +162,11 @@ test('payee identity preflight blocks runs without a valid line collection', () 
   assert.equal(result.safeToApply, false);
   assert.equal(result.malformedRuns, 2);
 });
+
+test('blocks payroll runs with missing or blank preparation actor metadata', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [
+    { ...baseRun, prepared_by: '' },
+  ] });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.inconsistentPreparationMetadata, 1);
+});

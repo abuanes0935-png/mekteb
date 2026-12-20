@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inspectPayrollRunSnapshot } from './payrollRunPreflight.ts';
+const paidAt = '2026-12-02T10:00:00.000Z';
+const line = { user_id: 'staff-1', base: 1000, bonuses: 100, deductions: 50, net: 1050, paid: true, paid_at: paidAt };
+const baseRun = { id: 'run-1', month: '2026-12', status: 'paid', prepared_by: 'admin-1',
+  prepared_at: '2026-12-01T08:00:00.000Z', approved_by: 'owner-1',
+  approved_at: '2026-12-01T09:00:00.000Z', paid_by: 'finance-1', paid_at: paidAt, lines: [line] };
+test('accepts complete paid payroll run with reconciled line amounts', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [baseRun] });
+  assert.equal(result.safeToApply, true); assert.equal(result.rows, 1); assert.equal(result.zeroTotalPaidRuns, 0);
+});
+test('accepts prepared runs with no approval or payment metadata', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun, status: 'prepared',
+    approved_by: null, approved_at: null, paid_by: null, paid_at: null,
+    lines: [{ ...line, paid: false, paid_at: null }] }] });
+  assert.equal(result.safeToApply, true);
+});
+test('blocks inconsistent approval and payment metadata', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun, approved_at: null, paid_by: null, paid_at: null }] });
+  assert.equal(result.safeToApply, false); assert.equal(result.inconsistentApprovalMetadata, 1);
+  assert.equal(result.inconsistentPaymentMetadata, 1);
+});
+test('blocks invalid money values and reports invalid net separately', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun,
+    lines: [{ ...line, base: -10, net: 999 }] }] });
+  assert.equal(result.safeToApply, false); assert.equal(result.invalidMoneyValues, 1);
+});
+test('blocks paid runs with unpaid lines or malformed paid timestamps', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun,
+    lines: [{ ...line, paid: false, paid_at: 'bad' }] }] });
+  assert.equal(result.safeToApply, false); assert.equal(result.inconsistentLinePaymentState, 1);
+});
+test('reports zero-total paid runs without exposing identities or amounts', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun,
+    lines: [{ user_id: 'private-staff-id', base: 0, bonuses: 0, deductions: 0, net: 0, paid: true, paid_at: paidAt }] }] });
+  assert.equal(result.safeToApply, true); assert.equal(result.zeroTotalPaidRuns, 1);
+  assert.equal(JSON.stringify(result).includes('private-staff-id'), false);
+});
+test('blocks malformed lines, unsupported statuses, and invalid periods', () => {
+  const result = inspectPayrollRunSnapshot({ payrollRuns: [{ ...baseRun, month: '2026-13', status: 'draft', lines: 'invalid' }] });
+  assert.equal(result.safeToApply, false); assert.equal(result.invalidMonths, 1);
+  assert.equal(result.invalidStatuses, 1); assert.equal(result.malformedLines, 1);
+});

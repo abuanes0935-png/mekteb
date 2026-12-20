@@ -50,8 +50,8 @@ test('blocks duplicate payroll run IDs and duplicate monthly runs', () => {
     { ...baseRun, month: '2027-01' },
   ] });
   assert.equal(result.safeToApply, false);
-  assert.equal(result.duplicateMonths, 2);
-  assert.equal(result.duplicateRunIds, 0);
+  assert.equal(result.duplicateMonths, 1);
+  assert.equal(result.duplicateRunIds, 1);
 });
 test('blocks duplicate staff payees within one payroll run', () => {
   const result = inspectPayrollRunSnapshot({ payrollRuns: [{

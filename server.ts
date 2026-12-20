@@ -87,6 +87,7 @@ import {
 } from './src/db/financeStore.ts';
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
+import { validateAccountPatchPayload } from './src/shared/accountPatchValidation.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -3645,6 +3646,11 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
+    const patchValidation = validateAccountPatchPayload(req.body);
+    if (!patchValidation.ok) {
+      res.status(400).json({ error: patchValidation.error });
+      return;
+    }
     const db = loadDb();
     const acc = db.accounts.find((a) => a.id === req.params.id);
     if (!acc) {
@@ -3653,7 +3659,11 @@ async function startServer() {
     }
     const { full_name, phone, is_active, roles, password, student_id, student_pin } = req.body as Partial<AccountRecord> & { student_pin?: string };
     const validRoles = roles?.filter((r): r is Role => isValidRole(r));
-    const effectiveRoles = roles && roles.length > 0 ? validRoles! : acc.roles;
+    const effectiveRoles = roles ? validRoles! : acc.roles;
+    if (roles && (validRoles!.length !== roles.length || new Set(validRoles).size !== validRoles!.length)) {
+      res.status(400).json({ error: 'INVALID_ACCOUNT_ROLES' });
+      return;
+    }
     const effectiveStudentId = student_id !== undefined ? student_id : acc.student_id;
     if (effectiveRoles.some((r) => isAdminOrOwnerRole(r)) && !isExclusiveAdminEmail(acc.email)) {
       res.status(403).json({ error: 'ADMIN_EMAIL_RESTRICTED' });
@@ -3677,10 +3687,6 @@ async function startServer() {
     }
     if (student_id && db.students.some((st) => st.id === student_id && st.user_id && st.user_id !== acc.id)) {
       res.status(400).json({ error: 'This student record is already linked to another account' });
-      return;
-    }
-    if (student_id !== undefined && student_id !== acc.student_id && student_id && (acc.roles.includes('student') || roles?.includes('student')) && student_pin === undefined) {
-      res.status(400).json({ error: 'Set a new six-digit PIN when changing the linked student record' });
       return;
     }
     if (full_name !== undefined) acc.full_name = full_name.trim();

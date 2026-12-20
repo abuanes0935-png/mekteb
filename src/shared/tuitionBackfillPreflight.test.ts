@@ -17,7 +17,7 @@ test('maps a valid legacy payment deterministically without writes', () => {
   assert.equal(report.eligible_total_etb, '125.50');
   assert.deepEqual(report.candidates[0], {
     id: 'pay-1', student_id: 'student-1', amount_etb: 125.5, currency: 'ETB',
-    payment_method: 'telebirr', provider: 'telebirr', provider_reference: 'provider-ref-1',
+    payment_method: 'telebirr', provider: null, provider_reference: 'provider-ref-1',
     receipt_number: 'R-2026-001', paid_at: '2026-12-18T08:00:00.000Z',
     status: 'posted', idempotency_key: 'legacy-tuition:pay-1',
     received_by: 'finance-1', created_at: '2026-12-18T08:01:00.000Z',

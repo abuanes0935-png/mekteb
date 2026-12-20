@@ -67,3 +67,12 @@ No production or live data was read or changed. No route, schema, migration, dat
 - Approved exam payment amounts must be positive exact-cent ETB values. Zero, negative, and sub-cent source amounts are review-required and cannot be marked matched, even if a corresponding ledger row exists.
 - Added unit tests for missing reviewer/time, zero/negative/sub-cent amounts, and proof that the approval timestamp—not submission time—is used for the business date.
 - This is a pure read-only reconciliation change. It does not reject or alter legacy records, block payment approvals, or change cash ledger entries. The current SQL reconciliation input remains scoped to normalized posted ETB tuition records and does not imply legacy JSON tuition coverage.
+
+
+### Reconciliation source validation follow-up — 2026-12-20
+
+- Tuition source amounts now require a positive exact-cent ETB value. Zero, negative, and sub-cent values are review-required and cannot be marked matched.
+- A source with an invalid or missing business date is review-required even when no ledger row exists; it is not mislabeled as a simple missing-ledger case.
+- Duplicate source references without a ledger row remain classified as duplicate/review cases and are not additionally reported as missing-ledger, because the source identity is ambiguous.
+- Added unit tests for zero/sub-cent tuition amounts, invalid source dates, and duplicate source references with no ledger row.
+- These checks only classify reconciliation output. They do not change payment acceptance, source records, ledger records, or production behavior.

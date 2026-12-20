@@ -195,7 +195,7 @@ test('HTTP account patch rejects a student PIN without a linked student account'
       body: JSON.stringify({ roles: ['student'], student_pin: '12345' }),
     });
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'A six-digit PIN requires a linked student account' });
+    assert.deepEqual(await response.json(), { error: 'INVALID_STUDENT_PIN' });
   });
   assert.deepEqual(db.accounts[0].roles, ['ustaz']);
   assert.equal(db.accounts[0].student_pin_hash, undefined);

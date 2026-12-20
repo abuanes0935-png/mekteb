@@ -10,6 +10,7 @@ export interface ParentDomainPreflightSnapshot {
   leaveRequests: readonly unknown[];
   examResults: readonly unknown[];
   payrollAdjustments: readonly unknown[];
+  payrollRuns: readonly unknown[];
   studentCases: readonly unknown[];
   caseNotes: readonly unknown[];
 }
@@ -160,6 +161,24 @@ export function inspectStudentParentDomains(
   checkRefs('payrollAdjustment.user_id', snapshot.payrollAdjustments, 'user_id', accounts.ids);
   checkRefs('payrollAdjustment.created_by', snapshot.payrollAdjustments, 'created_by', accounts.ids);
   checkRefs('payrollAdjustment.waived_by', snapshot.payrollAdjustments, 'waived_by', accounts.ids, { nullable: true });
+  checkRefs('payrollRun.prepared_by', snapshot.payrollRuns, 'prepared_by', accounts.ids);
+  checkRefs('payrollRun.approved_by', snapshot.payrollRuns, 'approved_by', accounts.ids, { nullable: true });
+  checkRefs('payrollRun.paid_by', snapshot.payrollRuns, 'paid_by', accounts.ids, { nullable: true });
+  const payrollLines: RecordValue[] = [];
+  for (const run of snapshot.payrollRuns) {
+    if (!isRecord(run)) {
+      payrollLines.push({ user_id: null });
+      continue;
+    }
+    if (!Array.isArray(run.lines)) {
+      payrollLines.push({ user_id: null });
+      continue;
+    }
+    for (const line of run.lines) {
+      payrollLines.push(isRecord(line) ? line : { user_id: null });
+    }
+  }
+  checkRefs('payrollRun.lines[].user_id', payrollLines, 'user_id', accounts.ids);
   checkRefs('studentCase.group_id', snapshot.studentCases, 'group_id', groups.ids, { nullable: true });
   checkRefs('studentCase.created_by', snapshot.studentCases, 'created_by', accounts.ids);
   checkRefs('caseNote.case_id', snapshot.caseNotes, 'case_id', buildIdSet(snapshot.studentCases).ids);

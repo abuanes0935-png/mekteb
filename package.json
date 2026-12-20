@@ -56,7 +56,8 @@
     "test:firestore-backup-format": "tsx --test scripts/firestore-backup-format.test.ts",
     "decrypt:postgres-backup": "tsx scripts/decrypt-postgres-backup.ts",
     "test:account-patch-validation": "tsx --test src/shared/accountPatchValidation.test.ts",
-    "test:account-patch-router": "tsx --test src/shared/accountPatchRouter.test.ts"
+    "test:account-patch-router": "tsx --test src/shared/accountPatchRouter.test.ts",
+    "test:account-deactivation": "tsx --test src/shared/accountDeactivation.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

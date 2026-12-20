@@ -93,6 +93,23 @@ Insert outbox rows in the same transaction as the paid transition. Do not create
 6. Keep a documented rollback plan that does not allow both stores to accept writes simultaneously.
 7. Only after sign-off, deploy the SQL-authoritative route and outbox worker. No dual-write period with two independent authorities.
 
+
+## Actor authorization and SQL session readiness review
+
+The follow-up inspection confirms that the repository already has reusable SQL account/session primitives, but they are not yet a safe basis for switching the payroll pay route by themselves:
+
+- `src/shared/roles.ts` defines `perms.markPayrollPaid` for exactly `owner`, `admin`, and `finance`. The current route checks this permission against `req.activeRole`.
+- `src/db/appAccount.ts` provides transaction-scoped `lockSqlAppAccount`, which locks the account row and reads canonical role rows. It rejects inactive/deleted or malformed account state through its callers; the payroll command must explicitly require an active account and one of the three payroll-paying roles.
+- `src/db/appSession.ts` and `src/db/sqlSessionAuth.ts` validate a signed token against a hashed token identifier, active SQL session, current account roles, account-wide revocation cutoff, expiry, and password version. These functions require the caller to own a SQL transaction.
+- `drizzle/0008_app_accounts_and_sessions.sql` explicitly labels itself a draft migration and says it is not part of production rollout until preflight, backfill rehearsal, and route cutover are complete. Therefore, the existence of these source files does not prove the live database has canonical account/session data.
+- The current `POST /api/payroll/runs/:id/pay` route still calls the existing `requireAuth` middleware, checks `perms.markPayrollPaid(req.activeRole)`, and then mutates the JSON snapshot. It does not lock/revalidate the actor through `lockSqlAppAccount` inside the same SQL transaction as the payroll command.
+
+Implementation gate: before a SQL-authoritative payroll command can be enabled, confirm the account/session migration and backfill have been safely completed in a controlled environment, confirm the route's authentication middleware is resolving the intended canonical session, and perform the role check using the locked SQL account rows in the command transaction. Never infer deployment or migration state from source code alone.
+
+## Follow-up implementation boundary
+
+The next safe code task is a pure, database-independent payroll command input/line validation module with unit tests (including money precision and stable request-hash inputs). It must not perform writes, assume SQL payroll lines already exist, or be wired into the live route. The SQL command service and schema work remain blocked on a reviewed canonical payroll-line model and a controlled account/session cutover plan.
+
 ## Acceptance tests
 
 - Approved run transitions to paid exactly once; prepared or already-paid run cannot be newly paid.

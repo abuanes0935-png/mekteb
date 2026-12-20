@@ -7,6 +7,11 @@ export interface ParentDomainPreflightSnapshot {
   ustazSlots: readonly unknown[];
   exams: readonly unknown[];
   meetingAssignments: readonly unknown[];
+  leaveRequests: readonly unknown[];
+  examResults: readonly unknown[];
+  payrollAdjustments: readonly unknown[];
+  studentCases: readonly unknown[];
+  caseNotes: readonly unknown[];
 }
 
 export interface ParentDomainCheck {
@@ -119,6 +124,17 @@ export function inspectStudentParentDomains(
   checkRefs('meetingAssignment.slot_id', snapshot.meetingAssignments, 'slot_id', ustazSlots.ids);
   checkRefs('exam.course_id', snapshot.exams, 'course_id', courses.ids);
   checkRefs('exam.created_by', snapshot.exams, 'created_by', accounts.ids);
+  checkRefs('leaveRequest.requested_by', snapshot.leaveRequests, 'requested_by', accounts.ids);
+  checkRefs('leaveRequest.decided_by', snapshot.leaveRequests, 'decided_by', accounts.ids, { nullable: true });
+  checkRefs('examResult.exam_id', snapshot.examResults, 'exam_id', buildIdSet(snapshot.exams).ids);
+  checkRefs('examResult.recorded_by', snapshot.examResults, 'recorded_by', accounts.ids);
+  checkRefs('payrollAdjustment.user_id', snapshot.payrollAdjustments, 'user_id', accounts.ids);
+  checkRefs('payrollAdjustment.created_by', snapshot.payrollAdjustments, 'created_by', accounts.ids);
+  checkRefs('payrollAdjustment.waived_by', snapshot.payrollAdjustments, 'waived_by', accounts.ids, { nullable: true });
+  checkRefs('studentCase.group_id', snapshot.studentCases, 'group_id', groups.ids, { nullable: true });
+  checkRefs('studentCase.created_by', snapshot.studentCases, 'created_by', accounts.ids);
+  checkRefs('caseNote.case_id', snapshot.caseNotes, 'case_id', buildIdSet(snapshot.studentCases).ids);
+  checkRefs('caseNote.author_id', snapshot.caseNotes, 'author_id', accounts.ids);
 
   // These arrays are required by the Exam interface. A missing/non-array field
   // is a malformed row, not an empty assignment list; empty arrays are valid.

@@ -26,6 +26,7 @@ const base = {
   leaveRequests: [{ id: 'leave-1', requested_by: 'admin-1', decided_by: null }],
   examResults: [{ id: 'result-1', exam_id: 'exam-1', recorded_by: 'admin-1' }],
   payrollAdjustments: [{ id: 'adj-1', user_id: 'ust-1', created_by: 'admin-1', waived_by: null }],
+  payrollRuns: [{ id: 'run-1', prepared_by: 'admin-1', approved_by: null, paid_by: null, lines: [{ user_id: 'ust-1', base: 100, bonuses: 0, deductions: 0, net: 100, paid: false }] }],
   studentCases: [{ id: 'case-1', group_id: 'g-1', created_by: 'admin-1' }],
   caseNotes: [{ id: 'note-1', case_id: 'case-1', author_id: 'admin-1' }],
 };
@@ -33,7 +34,7 @@ const base = {
 test('accepts verified parent IDs and role-correct account references', () => {
   const result = inspectStudentParentDomains(base);
   assert.equal(result.safeToApply, true);
-  assert.equal(result.checks.length, 28);
+  assert.equal(result.checks.length, 32);
 });
 
 test('allows nullable student/group relations', () => {
@@ -170,6 +171,43 @@ test('blocks orphaned actors and dependent parents in leave, exam, payroll and c
   assert.equal(result.checks.find((c) => c.name === 'payrollAdjustment.waived_by')?.missingParent, 1);
   assert.equal(result.checks.find((c) => c.name === 'studentCase.group_id')?.missingParent, 1);
   assert.equal(result.checks.find((c) => c.name === 'caseNote.case_id')?.missingParent, 1);
+});
+
+test('validates payroll run preparer, approver, payer and nested staff lines', () => {
+  const result = inspectStudentParentDomains({
+    ...base,
+    payrollRuns: [{
+      id: 'run-1',
+      prepared_by: 'missing-preparer',
+      approved_by: 'missing-approver',
+      paid_by: 'missing-payer',
+      lines: [{ user_id: 'missing-payee' }],
+    }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.checks.find((c) => c.name === 'payrollRun.prepared_by')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'payrollRun.approved_by')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'payrollRun.paid_by')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'payrollRun.lines[].user_id')?.missingParent, 1);
+});
+
+test('blocks malformed payroll run lines and accepts explicit nullable approver and payer', () => {
+  const valid = inspectStudentParentDomains({
+    ...base,
+    payrollRuns: [{
+      id: 'run-1', prepared_by: 'admin-1', approved_by: null, paid_by: null, lines: [],
+    }],
+  });
+  assert.equal(valid.safeToApply, true);
+
+  const malformed = inspectStudentParentDomains({
+    ...base,
+    payrollRuns: [{
+      id: 'run-1', prepared_by: 'admin-1', lines: 'not-an-array',
+    }],
+  });
+  assert.equal(malformed.safeToApply, false);
+  assert.equal(malformed.checks.find((c) => c.name === 'payrollRun.lines[].user_id')?.malformed, 1);
 });
 
 test('allows nullable reviewer, case group and waiver references only when explicitly null', () => {

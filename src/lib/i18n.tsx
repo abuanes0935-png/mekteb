@@ -1117,6 +1117,12 @@ const DICT: Record<string, [string, string]> = {
     'Delete this user account permanently? Active sessions and login links will be removed.',
     'ይህን የስታፍ/ኡስታዝ/ተማሪ አካውንት እስከመጨረሻው ይጥፋ? ንቁ መግቢያዎችና ሊንኮችም ይሰረዛሉ።',
   ],
+  deactivateAccount: ['Deactivate account', 'አካውንቱን አቦዝን'],
+  accountDeactivated: ['Account deactivated; history was preserved.', 'አካውንቱ ቦዝኗል፤ ታሪኩ ተጠብቋል።'],
+  confirmDeactivateAccount: [
+    'Deactivate this account? Its login access will be revoked, but its history will be preserved.',
+    'ይህን አካውንት ላቦዝነው? የመግቢያ ፈቃዱ ይቋረጣል፣ የቀድሞ ታሪኩ ግን ይጠበቃል።',
+  ],
   copyUserLoginLinkTitle: [
     'Copy passwordless login link for this user',
     'ያለ ፓስወርድ የሚያስገባ ሊንክ ቅዳ',

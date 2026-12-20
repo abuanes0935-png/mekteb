@@ -111,3 +111,23 @@ The payroll write path only creates a ledger expense when the aggregate net amou
 - This is schema/code alignment only. The migration has not been executed, no legacy JSON tuition payments have been imported, and no existing tuition-payment route has been switched to SQL.
 - The PostgreSQL reconciliation endpoint continues to mark tuition unavailable until the normalized table exists and a safe transactional read path is implemented.
 - Do not apply the migration to staging or production until the documented backup, staging rehearsal, student-ID reconciliation, receipt policy, and Finance sign-off requirements are met.
+
+## Payroll-to-SQL mirror audit — 2026-12-20
+
+The payroll payment handler and the SQL mirror path have different responsibilities:
+
+- `POST /api/payroll/runs/:id/pay` marks the run paid, creates the aggregate `PAYROLL:<run.id>` expense in the JSON `financeTransactions` collection when the total is positive, persists the JSON snapshot, and asynchronously calls `upsertSqlPayrollRun(run)`.
+- That handler does not directly call `upsertSqlFinanceTransaction` for the generated payroll expense. Therefore the SQL reconciliation endpoint can temporarily show the paid run without its ledger row.
+- This is not necessarily a permanently missing mirror: the authorized all-payroll `GET /api/payroll`, `GET /api/finance/transactions`, and `GET /api/finance/overview` paths call `syncFinanceSnapshotToSql`, which also iterates the JSON finance transactions. The SQL reconciliation endpoint deliberately does not invoke that synchronization, so it reports the SQL mirror as it currently exists.
+- The snapshot sync is sequential and fails on the first SQL write error; it is not one SQL transaction across all collections. Do not interpret a partially completed sync as a complete mirror. The Finance transactions and overview handlers have fallback/error handling, but the SQL reconciliation endpoint remains a read-only observer.
+- `finance_payroll_runs.month` is unique. `upsertSqlPayrollRun` currently uses `ON CONFLICT(month) DO UPDATE` and replaces `external_id` with the incoming run ID. If legacy JSON contains two runs for one month, a sync can overwrite the SQL identity of the earlier run instead of preserving both. The payroll preflight detects duplicate monthly runs and marks the snapshot unsafe, but the existing read-triggered sync does not yet enforce that preflight before writing.
+- A similar collision is possible for duplicate run IDs, although the SQL `external_id` uniqueness constraint will reject or redirect the conflicting write depending on the conflicting unique key.
+
+Required follow-up before relying on SQL payroll reconciliation or migration:
+1. Make payroll SQL synchronization reject duplicate/invalid run IDs and duplicate/invalid months before it writes any finance rows.
+2. Change the payroll upsert conflict policy so a month conflict can update only the same external run ID; never replace one run's identity with another.
+3. Add integration tests for two distinct run IDs sharing one month, retries of the same run, and failure without partial payroll/ledger mirror updates.
+4. Consider moving the paid-run state transition and its aggregate finance transaction into one SQL transaction with an idempotency key before SQL becomes authoritative.
+5. Keep the JSON report and PostgreSQL report clearly distinguished until a fully consistent write path exists.
+
+No production records were read or changed for this audit. No SQL migration or deployment was performed.

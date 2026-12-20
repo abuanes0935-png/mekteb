@@ -239,3 +239,48 @@ test('tuition reconciliation rejects negative and sub-cent source amounts for re
     assert.ok(!row?.flags.includes('missing_ledger'));
   }
 });
+
+
+test('approved exam payment requires a positive exact-cent amount and recorded reviewer evidence', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    examPayments: [
+      exam('zero-fee', 'approved'),
+      { ...exam('missing-reviewer', 'approved'), reviewed_by: null },
+      { ...exam('missing-review-time', 'approved'), reviewed_at: null },
+      { ...exam('sub-cent', 'approved'), amount: 50.001 },
+      { ...exam('negative', 'approved'), amount: -1 },
+    ],
+    transactions: [
+      ledger('EXAM:zero-fee', { amount_etb: 0 }),
+      ledger('EXAM:missing-reviewer', { amount_etb: 50 }),
+      ledger('EXAM:missing-review-time', { amount_etb: 50 }),
+      ledger('EXAM:sub-cent', { amount_etb: 50 }),
+      ledger('EXAM:negative', { amount_etb: -1 }),
+    ],
+  });
+
+  for (const id of ['zero-fee', 'missing-reviewer', 'missing-review-time', 'sub-cent', 'negative']) {
+    const row = report.rows.find((item) => item.reference === `EXAM:${id}`);
+    assert.ok(row?.flags.includes('review_required'), id);
+    assert.ok(!row?.flags.includes('matched'), id);
+  }
+  assert.equal(report.rows.find((item) => item.reference === 'EXAM:missing-review-time')?.expected_date, null);
+});
+
+test('approved exam payment date comes from review timestamp, never submission timestamp', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    examPayments: [{
+      ...exam('review-date', 'approved'),
+      created_at: '2026-12-17T08:00:00.000Z',
+      reviewed_at: '2026-12-18T08:00:00.000Z',
+    }],
+    transactions: [ledger('EXAM:review-date', {
+      amount_etb: 50,
+      occurred_at: '2026-12-18T08:00:00.000Z',
+    })],
+  });
+  assert.deepEqual(report.rows[0].flags, ['matched']);
+  assert.equal(report.rows[0].expected_date, '2026-12-18');
+});

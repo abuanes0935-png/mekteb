@@ -67,4 +67,15 @@ Static source review of direct tuition payment entry, student payment-proof subm
 - Updated the normalized SQL proof-review service to write `TUITION:<payment-id>` as the ledger reference. The external provider reference remains stored in `tuition_payments.provider_reference`, where it belongs for duplicate-reference checks and audit.
 - Added unit and PostgreSQL integration assertions for the canonical source-to-ledger reference.
 - Important: the normalized SQL proof-review service is not currently called by the existing Express proof-review route. The live route still uses the JSON snapshot path. This code change prepares the SQL service contract but does not switch the application route or make SQL authoritative.
-- The PostgreSQL reconciliation snapshot still marks tuition unavailable because the normalized tuition migration/read path is not yet wired into that snapshot reader. Do not interpret the SQL reconciliation view as a complete tuition reconciliation until that is implemented and the schema is verified.
+- The PostgreSQL reconciliation snapshot now detects `public.tuition_payments` within its repeatable-read, read-only transaction. When present, it reads posted ETB payment IDs, amounts, and paid dates and compares them to canonical `TUITION:<payment-id>` ledger references. If the table is absent, tuition availability remains false and the endpoint reports the limitation instead of failing.
+- Added a pure reconciliation test using the minimal normalized SQL payment projection. The SQL read path does not write, synchronize, or migrate any records.
+- Important remaining limitation: only records in the normalized `tuition_payments` table are included. The existing Express JSON proof-review/direct-entry flows are not yet fully wired to that SQL source, so older or legacy JSON tuition payments may be absent from the database report. An orphan tuition ledger reference in that report must therefore be investigated, not automatically treated as a confirmed missing payment.
+- This is a read-path improvement only; it does not switch source of truth or make SQL reconciliation complete across legacy and normalized payment flows.
+
+
+## Normalized tuition read-path follow-up — 2026-12-20
+
+- Extended the SQL reconciliation snapshot with a read-only table-presence check for `public.tuition_payments` and included posted ETB payments when the table exists.
+- The table-presence check and payment query run inside the same repeatable-read, read-only PostgreSQL transaction as exam, payroll, and ledger reads.
+- The SQL reconciliation endpoint now supplies normalized tuition payments to the pure reconciliation engine and reports table availability accurately.
+- Legacy JSON tuition flows remain outside this SQL source until a separately reviewed authority/cutover change is approved. No route write path, migration, production database, or deployment was changed.

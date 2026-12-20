@@ -23,6 +23,8 @@ export interface OfflineMutationItem {
   createdAt: number;
   retries: number;
   dedupeKey?: string;
+  /** SHA-256 fingerprint of the exact bearer token that created this mutation. */
+  authTokenFingerprint?: string | null;
 }
 
 export interface OfflineSyncState {
@@ -266,12 +268,22 @@ export async function refreshOfflinePendingCount(): Promise<number> {
   return items.length;
 }
 
+export async function fingerprintOfflineAuthToken(token: string | null): Promise<string | null> {
+  if (!token) return null;
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('Secure token fingerprinting is unavailable; authenticated offline writes are disabled.');
+  }
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export async function enqueueOfflineMutation(opts: {
   url: string;
   method: string;
   body?: string;
   role?: Role;
   dedupeKey?: string;
+  authTokenFingerprint: string | null;
 }): Promise<OfflineMutationItem> {
   const id = `mut-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const item: OfflineMutationItem = {
@@ -283,6 +295,7 @@ export async function enqueueOfflineMutation(opts: {
     createdAt: Date.now(),
     retries: 0,
     dedupeKey: opts.dedupeKey,
+    authTokenFingerprint: opts.authTokenFingerprint,
   };
 
   const db = await openOfflineDb();
@@ -383,8 +396,25 @@ export async function flushOfflineOutbox(getToken: () => string | null): Promise
 
   try {
     const token = getToken();
+    let currentFingerprint: string | null;
+    try {
+      currentFingerprint = await fingerprintOfflineAuthToken(token);
+    } catch {
+      // Never replay authenticated mutations if the current session cannot be bound safely.
+      emitState({ syncing: false });
+      return { synced: 0, failed: 0, remaining: (await listOfflineMutations()).length };
+    }
     for (const item of items) {
       if (!isBrowserOnline()) break;
+      // Legacy queue records have no identity binding; discard them rather than risk
+      // replaying one user's operation under another user's session.
+      if (!Object.prototype.hasOwnProperty.call(item, 'authTokenFingerprint')) {
+        await deleteOfflineMutation(item.id);
+        failed += 1;
+        continue;
+      }
+      // Keep operations for their originating session; never submit them as another user.
+      if (item.authTokenFingerprint !== currentFingerprint) continue;
       const headers = new Headers();
       if (item.body !== undefined) {
         headers.set('Content-Type', 'application/json');

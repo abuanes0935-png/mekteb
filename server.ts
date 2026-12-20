@@ -5,6 +5,7 @@ import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
+import { isEnrollmentType } from './src/shared/enrollmentType.ts';
 import { resolveStudentAccountLink } from './src/shared/studentAccountLink.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
@@ -3960,6 +3961,10 @@ async function startServer() {
       preferred_end_time,
       preferred_time_note,
     } = req.body as Partial<Student>;
+    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
+      res.status(400).json({ error: 'Invalid enrollment type' });
+      return;
+    }
     if (!full_name?.trim()) {
       res.status(400).json({ error: 'Student name required' });
       return;
@@ -4050,6 +4055,11 @@ async function startServer() {
       preferred_end_time,
       preferred_time_note,
     } = req.body as Partial<Student>;
+
+    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
+      res.status(400).json({ error: 'Invalid enrollment type' });
+      return;
+    }
 
     if (status !== undefined && !isStudentStatus(status)) {
       res.status(400).json({ error: 'Invalid student status' });
@@ -11361,7 +11371,7 @@ async function startServer() {
       cleanPrefStartInput === null ||
       cleanPrefEndInput === null ||
       cleanPrefNote === null ||
-      (enrollment_type !== undefined && typeof enrollment_type !== 'string')
+      (enrollment_type !== undefined && !isEnrollmentType(enrollment_type))
     ) {
       res.status(400).json({ error: 'Invalid registration field format.' });
       return;

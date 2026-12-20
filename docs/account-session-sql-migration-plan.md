@@ -146,3 +146,17 @@ The current server falls back to a newly generated random signing secret when `S
 GitHub Actions run [50351762895](https://github.com/abuanes0935-png/mekteb/actions/runs/50351762895) passed the TypeScript/build verification and both disposable PostgreSQL service integration suites on commit `7ad73637c121c609ce7fb8a57ce356b53ce98f9d`.
 
 The guarded backfill preparation and CLI safety tests also passed in GitHub Actions run [50352764541](https://github.com/abuanes0935-png/mekteb/actions/runs/50352764541), which passed both the full verification and disposable PostgreSQL integration jobs on commit `908c474638b6a3f2e9493bf01425333bb540ed2a`.
+
+
+## Additional blocker: startup account normalization is mutating
+
+A recheck of `server/store.ts` found that the current JSON startup-normalization path is not read-only:
+
+- In production it marks accounts with the legacy demo password `Demo1234!` inactive.
+- It promotes/repairs the exclusive owner/admin record and strips owner/admin roles from non-exclusive accounts.
+- It filters account rows out when their roles become empty or their email matches legacy admin aliases; the associated IDs are then used to remove JSON sessions.
+- It also creates default salary rows for active Ustaz accounts during normalization.
+
+This behavior must be explicitly accounted for before SQL account/session cutover. A SQL backfill must not run alongside this JSON normalizer as if the source snapshot were immutable, and a new SQL-backed startup path must not silently re-run JSON mutations or discard account identities. Before cutover, define a one-time, reviewed reconciliation policy for each legacy account condition (including role-less accounts and legacy admin aliases), preserve a before/after report, and retain account IDs and operational-history references. Do not automatically translate the JSON filter into SQL DELETEs. The existing production behavior was not changed in this review because changing startup normalization without a verified snapshot and regression plan could affect live authentication.
+
+The existing account-reference scan only counts `server.ts` direct reads; it does not detect all account mutations in `server/store.ts`. Add a separate mutation scan/test for startup normalization and account/session lifecycle writers before declaring the migration inventory complete.

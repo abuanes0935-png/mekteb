@@ -1,7 +1,7 @@
 export interface PayrollRunPreflightSnapshot { payrollRuns: readonly unknown[]; }
 export interface PayrollRunPreflightResult {
   rows: number; invalidRunIds: number; duplicateRunIds: number; invalidMonths: number;
-  duplicateMonths: number; invalidStatuses: number; malformedTimestamps: number;
+  duplicateMonths: number; invalidStatuses: number; malformedTimestamps: number; inconsistentPreparationMetadata: number;
   inconsistentApprovalMetadata: number; inconsistentPaymentMetadata: number;
   malformedLines: number; duplicateLinePayees: number; invalidMoneyValues: number;
   inconsistentNetAmounts: number; inconsistentLinePaymentState: number;
@@ -76,7 +76,7 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
   const result: PayrollRunPreflightResult = {
     rows: snapshot.payrollRuns.length, invalidRunIds: 0, duplicateRunIds: 0,
     invalidMonths: 0, duplicateMonths: 0, invalidStatuses: 0, malformedTimestamps: 0,
-    inconsistentApprovalMetadata: 0, inconsistentPaymentMetadata: 0, malformedLines: 0,
+    inconsistentPreparationMetadata: 0, inconsistentApprovalMetadata: 0, inconsistentPaymentMetadata: 0, malformedLines: 0,
     duplicateLinePayees: 0, invalidMoneyValues: 0, inconsistentNetAmounts: 0,
     inconsistentLinePaymentState: 0, zeroTotalPaidRuns: 0, emptyLineCollections: 0,
     excessDeductionLines: 0, unsafeArithmeticTotals: 0, safeToApply: false,
@@ -99,6 +99,7 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
     const status = value.status;
     if (!['prepared', 'approved', 'paid'].includes(String(status))) result.invalidStatuses++;
     if (!validTimestamp(value.prepared_at)) result.malformedTimestamps++;
+    if (typeof value.prepared_by !== 'string' || !value.prepared_by.trim()) result.inconsistentPreparationMetadata++;
     const approved = status === 'approved' || status === 'paid';
     const paid = status === 'paid';
     if (approved) {
@@ -142,7 +143,8 @@ export function inspectPayrollRunSnapshot(snapshot: PayrollRunPreflightSnapshot)
   }
   result.safeToApply = result.invalidRunIds === 0 && result.duplicateRunIds === 0 &&
     result.invalidMonths === 0 && result.duplicateMonths === 0 && result.invalidStatuses === 0 &&
-    result.malformedTimestamps === 0 && result.inconsistentApprovalMetadata === 0 &&
+    result.malformedTimestamps === 0 && result.inconsistentPreparationMetadata === 0 &&
+    result.inconsistentApprovalMetadata === 0 &&
     result.inconsistentPaymentMetadata === 0 && result.malformedLines === 0 &&
     result.duplicateLinePayees === 0 && result.invalidMoneyValues === 0 &&
     result.inconsistentNetAmounts === 0 && result.inconsistentLinePaymentState === 0 &&

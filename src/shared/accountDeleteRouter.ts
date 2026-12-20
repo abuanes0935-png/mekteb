@@ -9,7 +9,7 @@ interface AuthedRequest extends Request {
 
 type Dependencies = {
   requireAuth: RequestHandler;
-  loadDb: () => AccountDeactivationDb & { accounts: AccountRecord[] };
+  loadDb: () => Omit<AccountDeactivationDb, 'accounts'> & { accounts: AccountRecord[] };
   saveDb: () => void;
   canDeleteAccounts: (role: Role) => boolean;
   isExclusiveAdminEmail: (email: string) => boolean;

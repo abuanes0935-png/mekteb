@@ -33,7 +33,7 @@ const base = {
 test('accepts verified parent IDs and role-correct account references', () => {
   const result = inspectStudentParentDomains(base);
   assert.equal(result.safeToApply, true);
-  assert.equal(result.checks.length, 25);
+  assert.equal(result.checks.length, 28);
 });
 
 test('allows nullable student/group relations', () => {
@@ -126,6 +126,32 @@ test('blocks meeting assignments with wrong-role accounts or missing slots', () 
   assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.student_user_id')?.wrongRole, 1);
   assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.ustaz_id')?.missingParent, 1);
   assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.slot_id')?.missingParent, 1);
+});
+
+test('validates historical meeting assignment Ustaz, slot and changer references', () => {
+  const result = inspectStudentParentDomains({
+    ...base,
+    meetingAssignments: [{
+      ...base.meetingAssignments[0],
+      history: [
+        { ustaz_id: 'missing-ustaz', slot_id: 'slot-1', changed_by: 'admin-1' },
+        { ustaz_id: 'ust-1', slot_id: 'missing-slot', changed_by: 'missing-actor' },
+      ],
+    }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.history.ustaz_id')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.history.slot_id')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.history.changed_by')?.missingParent, 1);
+});
+
+test('blocks malformed non-array meeting assignment history', () => {
+  const result = inspectStudentParentDomains({
+    ...base,
+    meetingAssignments: [{ ...base.meetingAssignments[0], history: 'bad' }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.history.ustaz_id')?.malformed, 1);
 });
 
 test('blocks orphaned actors and dependent parents in leave, exam, payroll and case records', () => {

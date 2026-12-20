@@ -95,3 +95,29 @@ The existing `payrollFinanceMirror.integration.test.ts` currently demonstrates t
 No helper or test behavior was changed in this pass. A correction must first distinguish an authorized state transition from a stale snapshot projection, and must define how a paid run is reconciled if the legacy JSON snapshot conflicts with SQL. Until that transition design exists, do not add a superficial line-total guard that could reject legitimate historical corrections or conceal stale-source races. The existing integration test should be rewritten as a regression test only alongside the selected authority/transition contract.
 
 Static source and test inspection only. No live payroll or ledger data was read; no schema, runtime route, database, migration, or production state was changed.
+
+## Follow-up: payroll reconciliation validates aggregate totals, not every line invariant (2026-12-20)
+
+### Confirmed limitation in the read-only reconciliation
+
+`buildFinanceReconciliation` includes only paid payroll runs and calculates the expected `PAYROLL:<runId>` expense as the sum of line `net` values. It rejects empty line arrays, non-finite values, unsafe totals, and sub-cent aggregate arithmetic. It correctly excludes zero-total payroll from cash-ledger matching and classifies a ledger row for such a run as `review_required`.
+
+However, the reconciliation helper's `cents` conversion accepts negative values. The payroll aggregate check does not validate each line independently for:
+- non-negative base, bonus, deduction, and net values;
+- exact-cent precision of each component (it checks the running net aggregate, not all source components);
+- `base + bonuses - deductions = net`;
+- unique staff/payee IDs;
+- paid line state and line paid timestamps consistent with the run's paid state.
+
+Consequently, a malformed or manually altered paid run can still reconcile as matched if its aggregate net total equals the ledger amount, even when individual payroll lines violate the payment command's stricter validation contract. This is a gap in reconciliation assurance, not evidence that any production payroll record is malformed.
+
+### Required invariant for a future reconciliation hardening
+
+Before a paid run can be marked fully reconciled, validate every line with the same canonical integer-cent rules as the payment command, including unique non-empty payee identity, non-negative exact-cent components, arithmetic equality, and paid-state consistency. Then sum validated `net_cents` with safe-integer overflow checks and compare that exact total to exactly one linked payroll expense. Keep the report read-only and return `review_required` for malformed lines rather than silently normalizing or rounding them.
+
+The validator should be shared or contract-tested against `buildPayrollPayCommand` so payment and reconciliation cannot drift into different definitions of a valid payroll snapshot. Add tests for negative line values, sub-cent base/bonus/deduction values whose net aggregate happens to be cent-aligned, duplicate payees, incorrect line arithmetic with unchanged aggregate, and unpaid lines inside a paid run.
+
+### Scope
+
+Static source and test inspection only. No production payroll or ledger records were accessed; no runtime code, test behavior, schema, migration, or deployment was changed.
+

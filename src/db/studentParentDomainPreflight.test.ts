@@ -23,12 +23,17 @@ const base = {
     assigned_group_ids: ['g-1'], assigned_course_ids: ['c-1'],
   }],
   meetingAssignments: [{ id: 'ma-1', student_user_id: 'student-user-1', ustaz_id: 'ust-1', slot_id: 'slot-1' }],
+  leaveRequests: [{ id: 'leave-1', requested_by: 'admin-1', decided_by: null }],
+  examResults: [{ id: 'result-1', exam_id: 'exam-1', recorded_by: 'admin-1' }],
+  payrollAdjustments: [{ id: 'adj-1', user_id: 'ust-1', created_by: 'admin-1', waived_by: null }],
+  studentCases: [{ id: 'case-1', group_id: 'g-1', created_by: 'admin-1' }],
+  caseNotes: [{ id: 'note-1', case_id: 'case-1', author_id: 'admin-1' }],
 };
 
 test('accepts verified parent IDs and role-correct account references', () => {
   const result = inspectStudentParentDomains(base);
   assert.equal(result.safeToApply, true);
-  assert.equal(result.checks.length, 14);
+  assert.equal(result.checks.length, 24);
 });
 
 test('allows nullable student/group relations', () => {
@@ -121,4 +126,32 @@ test('blocks meeting assignments with wrong-role accounts or missing slots', () 
   assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.student_user_id')?.wrongRole, 1);
   assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.ustaz_id')?.missingParent, 1);
   assert.equal(result.checks.find((c) => c.name === 'meetingAssignment.slot_id')?.missingParent, 1);
+});
+
+test('blocks orphaned actors and dependent parents in leave, exam, payroll and case records', () => {
+  const result = inspectStudentParentDomains({
+    ...base,
+    leaveRequests: [{ id: 'leave-1', requested_by: 'missing', decided_by: null }],
+    examResults: [{ id: 'result-1', exam_id: 'missing-exam', recorded_by: 'admin-1' }],
+    payrollAdjustments: [{ id: 'adj-1', user_id: 'missing-staff', created_by: 'admin-1', waived_by: 'missing-reviewer' }],
+    studentCases: [{ id: 'case-1', group_id: 'missing-group', created_by: 'missing-author' }],
+    caseNotes: [{ id: 'note-1', case_id: 'missing-case', author_id: 'missing-author' }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.checks.find((c) => c.name === 'leaveRequest.requested_by')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'examResult.exam_id')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'payrollAdjustment.user_id')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'payrollAdjustment.waived_by')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'studentCase.group_id')?.missingParent, 1);
+  assert.equal(result.checks.find((c) => c.name === 'caseNote.case_id')?.missingParent, 1);
+});
+
+test('allows nullable reviewer, case group and waiver references only when explicitly null', () => {
+  const result = inspectStudentParentDomains({
+    ...base,
+    leaveRequests: [{ id: 'leave-1', requested_by: 'admin-1', decided_by: null }],
+    payrollAdjustments: [{ id: 'adj-1', user_id: 'ust-1', created_by: 'admin-1', waived_by: null }],
+    studentCases: [{ id: 'case-1', group_id: null, created_by: 'admin-1' }],
+  });
+  assert.equal(result.safeToApply, true);
 });

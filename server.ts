@@ -5272,7 +5272,10 @@ async function startServer() {
       }).catch((err) => console.error('[cloudsql:finance:payroll-sync]', err));
 
       res.json({
+        // Keep the complete staff list for historical salary review, but expose
+        // a separate active-only list for new salary and adjustment targets.
         staffUsers,
+        activeStaffUsers: staffUsers.filter((account) => account.is_active),
         salaries: db.salaries,
         adjustments: db.payrollAdjustments,
         settings: db.payrollSettings,
@@ -5281,8 +5284,10 @@ async function startServer() {
       return;
     }
 
+    const ownStaffAccount = sanitizeAccount(user, { maskExclusiveEmail: true });
     res.json({
-      staffUsers: [sanitizeAccount(user, { maskExclusiveEmail: true })],
+      staffUsers: [ownStaffAccount],
+      activeStaffUsers: ownStaffAccount.is_active ? [ownStaffAccount] : [],
       salaries: db.salaries.filter((s) => s.user_id === user.id),
       adjustments: db.payrollAdjustments.filter((a) => a.user_id === user.id),
       // Staff viewing their own payslip must not receive center-wide payroll rates.

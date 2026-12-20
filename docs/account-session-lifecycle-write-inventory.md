@@ -120,6 +120,23 @@ account/role administration, and rollback behavior must move as one reviewed
 source-of-truth transition. A partial switch could create sessions that one
 side cannot see or revoke.
 
+
+### SQL password-rotation primitive added on the review branch
+
+The SQL account service now exposes `updateSqlAppAccountPassword()`. Within
+the caller's transaction it validates the stored scrypt hash format, locks the
+account, rejects missing/inactive accounts, updates the password hash and
+account-wide session cutoff, and revokes all active SQL sessions. Unit tests
+cover valid rotation, malformed hashes, and missing/inactive accounts. The
+optional PostgreSQL integration test also exercises rotation against a real
+SQL session.
+
+This is a tested service primitive, not a live password-change route migration.
+The current HTTP password-change handler remains JSON-authoritative until the
+complete authentication source-of-truth transition is approved and implemented.
+A replacement session must be created only after password rotation in the same
+transaction and with an issue time later than the updated revocation cutoff.
+
 ## SQL cutover blockers
 
 1. The global authentication middleware and login routes are not yet wired to

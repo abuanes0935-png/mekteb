@@ -5330,8 +5330,8 @@ async function startServer() {
     }
   });
 
-  // Database-side report: all three SQL collections are read in one repeatable-read,
-  // read-only PostgreSQL snapshot. Tuition payment rows are not normalized in SQL yet.
+  // Database-side report: all source collections and ledger rows are read in one
+  // repeatable-read, read-only PostgreSQL snapshot. Older schemas may not have tuition yet.
   app.get('/api/finance/reconciliation/database', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     if (!['finance', 'admin', 'owner'].includes(role)) {

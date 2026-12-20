@@ -51,10 +51,18 @@ function fakeClient(options: {
         return { rows: session ? [{ user_id: 'staff-1' }] : [] };
       }
       if (sql.includes('SELECT id, is_active')) {
-        return { rows: [{ id: 'staff-1', is_active: true, deleted_at: null, sessions_revoked_before: null }] };
+        return { rows: [{
+          id: 'staff-1',
+          is_active: true,
+          deleted_at: null,
+          sessions_revoked_before: account?.sessions_revoked_before ?? null,
+        }] };
       }
       if (sql.includes('SELECT s.user_id')) {
-        return { rows: session ? [session] : [] };
+        const cutoff = values?.[2];
+        const isBeforeCutoff = cutoff instanceof Date && session?.issued_at instanceof Date &&
+          session.issued_at.getTime() < cutoff.getTime();
+        return { rows: session && !isBeforeCutoff ? [session] : [] };
       }
       if (sql.includes('FROM app_accounts a LEFT JOIN app_account_roles')) {
         // findSqlAccountForAuth filters inactive accounts in SQL; model that WHERE clause.

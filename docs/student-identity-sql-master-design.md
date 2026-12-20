@@ -284,7 +284,7 @@ Added `src/db/tuitionFinanceRelationPreflight.ts` and synthetic tests. This sepa
 
 - Charges and payments must reference an existing student.
 - Allocations must reference an existing payment and charge, and all three student IDs must agree.
-- Proofs must reference an existing student; a nullable payment link is allowed for pending/rejected proofs, but any populated payment link must exist and belong to the same student.
+- Proofs must reference an existing student; pending/rejected proofs must have no payment link, approved proofs must have reviewer metadata and a payment link, and any populated payment link must exist and belong to the same student.
 - Adjustments must reference an existing student and charge, and the charge must belong to that same student.
 - Duplicate or malformed row IDs, malformed rows, orphan links and cross-student mismatches fail closed.
 

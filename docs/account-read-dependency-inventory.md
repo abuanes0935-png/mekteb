@@ -84,3 +84,11 @@ Reviewed the current branch implementation on 2026-12-20. This is a code-path re
 4. Add route and UI tests for deactivate/reactivate, payroll preparation, salary/adjustment target selection, attendance history visibility, and meeting assignment retention.
 
 No source behavior was changed in this review step.
+
+
+## Latest branch recheck (2026-12-20)
+
+- Re-ran the same direct-reference pattern against the current review-branch `server.ts` at commit `4e9d00f7466f6031321446cae6815a7139fa7547`: **74 direct JSON account references** remain. This is a source scan, not a SQL cutover test; the count can change as routes are refactored.
+- The payroll active-target issue identified above is already addressed in the current branch: `GET /api/payroll` returns both `staffUsers` (including inactive staff for historical salary review) and `activeStaffUsers` (active accounts only). `PayrollPage` uses `activeStaffUsers` to initialize and populate new salary/adjustment targets while retaining `staffUsers` for historical salary display. No additional payroll behavior change was made in this recheck.
+- The QR route remains guarded by `STAFF_ATTENDANCE_QR_SQL_ENABLED` and SQL account/session cutover checks. The remaining JSON account references mean that gate must not be enabled yet.
+- No live account snapshot, staging database, or production data was accessed or modified.

@@ -154,6 +154,8 @@ jobs:
         run: npm run test:student-parent-domain-preflight
       - name: Payroll run migration preflight tests
         run: npm run test:payroll-run-preflight
+      - name: Payroll payment command validation tests
+        run: npm run test:payroll-payment-command
       - name: Tuition finance relation preflight tests
         run: npm run test:tuition-finance-relation-preflight
       - name: Student lifecycle status validation tests

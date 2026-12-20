@@ -74,3 +74,33 @@ test('rejects a missing required student ID', () => {
   assert.equal(result.safeToApply, false);
   assert.equal(result.issues.invalidStudentIds, 1);
 });
+
+test('reports both sides when student and account ownership links disagree', () => {
+  const result = inspectStudentAccountIdentity(
+    [student({ user_id: 'account-2' })],
+    [account({ id: 'account-1', student_id: 'student-1' }), account({ id: 'account-2', student_id: null })],
+  );
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.issues.studentLinksMismatchedAccount, 1);
+  assert.equal(result.issues.accountLinksMismatchedStudent, 1);
+});
+
+test('detects a single account claimed by multiple student records and a student claimed by multiple accounts', () => {
+  const result = inspectStudentAccountIdentity(
+    [student(), student({ id: 'student-2', user_id: 'account-1' })],
+    [account(), account({ id: 'account-2', student_id: 'student-1' })],
+  );
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.issues.duplicateStudentUserLinks, 1);
+  assert.equal(result.issues.duplicateAccountStudentLinks, 1);
+});
+
+test('rejects whitespace-padded ownership IDs without returning identifiers', () => {
+  const result = inspectStudentAccountIdentity(
+    [student({ user_id: ' account-1 ' })],
+    [account()],
+  );
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.issues.invalidStudentUserIds, 1);
+  assert.equal(JSON.stringify(result).includes('account-1'), false);
+});

@@ -12137,10 +12137,20 @@ async function startServer() {
       };
     });
 
-    const monthlySummary = staffAccounts.map((acc) => ({
+    // Include inactive staff in the monthly history only when they have
+    // attendance records in the selected month. Keep the daily marking roster
+    // active-only so archived accounts cannot receive new attendance entries.
+    const monthlyStaffAccounts = db.accounts.filter((acc) =>
+      acc.roles.some((r) => r !== 'student')
+      && (acc.is_active || db.staffAttendance.some(
+        (record) => record.user_id === acc.id && record.date.startsWith(reqMonth)
+      ))
+    );
+    const monthlySummary = monthlyStaffAccounts.map((acc) => ({
       user_id: acc.id,
       full_name: acc.full_name,
       roles: acc.roles.filter((r) => r !== 'student'),
+      is_active: acc.is_active,
       ...summarizeUser(acc.id),
     }));
 

@@ -33,6 +33,7 @@ interface MonthlySummaryRow {
   user_id: string;
   full_name: string;
   roles: Role[];
+  is_active: boolean;
   present: number;
   late: number;
   remote: number;
@@ -451,6 +452,7 @@ export function AttendancePage() {
                       <p className="font-medium text-foreground">{r.full_name}</p>
                       <p className="text-xs text-muted-foreground">
                         {r.roles.map((rl) => roleLabel(rl)).join(' · ')}
+                        {!r.is_active ? ' · Inactive' : ''}
                       </p>
                     </div>
                   ),

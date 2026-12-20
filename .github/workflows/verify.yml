@@ -138,6 +138,8 @@ jobs:
         run: npm run test:account-backfill
       - name: Student/account identity reconciliation preflight tests
         run: npm run test:student-account-identity-preflight
+      - name: Student lifecycle status validation tests
+        run: npm run test:student-status
       - name: SQL account backfill CLI safety tests
         run: npm run test:account-backfill-cli
       - name: Account PATCH payload validation tests

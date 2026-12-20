@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
 import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';

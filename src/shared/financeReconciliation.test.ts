@@ -131,3 +131,33 @@ test('paid payroll with no ledger entry is reported as missing', () => {
   const report = buildFinanceReconciliation({ ...empty, payrollRuns: [run] });
   assert.ok(report.rows[0].flags.includes('missing_ledger'));
 });
+
+
+test('duplicate source records sharing one exact reference are both flagged', () => {
+  const report = buildFinanceReconciliation({
+    ...empty,
+    tuitionPayments: [tuition('same-id'), tuition('same-id')],
+    transactions: [ledger('TUITION:same-id')],
+  });
+  const duplicates = report.rows.filter((row) => row.reference === 'TUITION:same-id');
+  assert.equal(duplicates.length, 2);
+  assert.ok(duplicates.every((row) => row.flags.includes('duplicate')));
+  assert.equal(report.matched, 0);
+});
+
+test('unsafe payroll aggregate cents are review-required, not silently rounded or marked missing', () => {
+  const run: PayrollRun = {
+    id: 'unsafe-payroll', month: '2026-12', status: 'paid',
+    prepared_by: 'a', prepared_at: '2026-12-01T00:00:00.000Z',
+    approved_by: 'a', approved_at: '2026-12-02T00:00:00.000Z',
+    paid_by: 'a', paid_at: '2026-12-18T08:00:00.000Z',
+    lines: [{
+      user_id: 'staff1', base: 90071992547409.92, bonuses: 0, deductions: 0,
+      net: 90071992547409.92, paid: true,
+    }],
+  };
+  const report = buildFinanceReconciliation({ ...empty, payrollRuns: [run] });
+  assert.ok(report.rows[0].flags.includes('review_required'));
+  assert.ok(!report.rows[0].flags.includes('missing_ledger'));
+  assert.equal(report.rows[0].expected_amount_etb, null);
+});

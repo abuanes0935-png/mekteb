@@ -77,6 +77,20 @@ test('allows nullable group/course/date workflow fields but validates supplied v
   assert.equal(result.safeToApply, true);
 });
 
+test('rejects impossible calendar dates instead of accepting Date.parse normalization', () => {
+  const result = inspectLegacyStudentMaster({
+    students: [{
+      ...validStudent,
+      created_at: '2026-02-31T03:04:05.000Z',
+      start_date: '2026-02-31',
+    }],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidCreatedAt, 1);
+  assert.equal(result.invalidStartDates, 1);
+  assert.equal(result.safeToApply, false);
+});
+
 test('rejects invalid dates and negative or non-finite finance values', () => {
   const result = inspectLegacyStudentMaster({
     students: [{

@@ -7,7 +7,7 @@ const valid = {
   charges: [{ id: 'ch-1', student_id: 'stu-1' }],
   payments: [{ id: 'pay-1', student_id: 'stu-1' }],
   allocations: [{ id: 'al-1', payment_id: 'pay-1', charge_id: 'ch-1', student_id: 'stu-1' }],
-  proofs: [{ id: 'proof-1', student_id: 'stu-1', payment_id: 'pay-1' }],
+  proofs: [{ id: 'proof-1', student_id: 'stu-1', payment_id: 'pay-1', status: 'approved', reviewed_by: 'finance-1', reviewed_at: '2026-01-01T00:00:00Z' }],
   adjustments: [{ id: 'adj-1', student_id: 'stu-1', charge_id: 'ch-1' }],
 };
 
@@ -46,12 +46,12 @@ test('detects duplicate primary IDs and malformed rows', () => {
 test('allows pending proof with null payment but rejects broken non-null proof payment links', () => {
   const pending = inspectTuitionFinanceRelations({
     ...valid,
-    proofs: [{ id: 'proof-1', student_id: 'stu-1', payment_id: null }],
+    proofs: [{ id: 'proof-1', student_id: 'stu-1', payment_id: null, status: 'pending', reviewed_by: null, reviewed_at: null }],
   });
   assert.equal(pending.safeToApply, true);
   const broken = inspectTuitionFinanceRelations({
     ...valid,
-    proofs: [{ id: 'proof-1', student_id: 'stu-1', payment_id: 'missing' }],
+    proofs: [{ id: 'proof-1', student_id: 'stu-1', payment_id: 'missing', status: 'approved', reviewed_by: 'finance-1', reviewed_at: '2026-01-01T00:00:00Z' }],
   });
   assert.equal(broken.safeToApply, false);
   assert.equal(broken.totals.missingPaymentLinks, 1);
@@ -83,4 +83,14 @@ test('detects duplicate allocation IDs as primary-key collisions', () => {
   });
   assert.equal(result.safeToApply, false);
   assert.equal(result.totals.duplicateIds, 1);
+});
+
+
+test('rejects approved or rejected proof rows with inconsistent review metadata', () => {
+  const result = inspectTuitionFinanceRelations({
+    ...valid,
+    proofs: [{ id: 'proof-1', student_id: 'stu-1', payment_id: null, status: 'approved', reviewed_by: null, reviewed_at: null }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.checks.find((item) => item.name === 'proofs')?.invalidRows, 1);
 });

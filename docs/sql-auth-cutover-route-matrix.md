@@ -58,7 +58,7 @@ issuer with JSON middleware would create sessions the middleware cannot see.
   within the same transaction, using a consistent clock strategy. The
   existing primitive rejects an issue time earlier than the cutoff; exact
   equality is accepted, so tests should define and enforce the intended
-  boundary explicitly.
+  boundary explicitly. The resolver currently rejects `iat < cutoff` and accepts `iat === cutoff`; a focused test now locks in that equality behavior for the replacement-session case.
 - SQL role changes, account deactivation and session resolution must preserve
   the account-before-session lock order to avoid introducing deadlocks.
 

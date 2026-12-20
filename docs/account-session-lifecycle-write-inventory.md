@@ -87,6 +87,39 @@ The read-only active-link filter/count must not be treated as a write. Link
 issuance, revocation, expiry, usage tracking, and pruning do need a SQL
 lifecycle design.
 
+
+### Current SQL lifecycle coverage versus live routes
+
+A follow-up review of the authentication handlers and SQL session helpers
+confirms the following boundary on this branch:
+
+- `POST /api/auth/login` still loads the JSON store, verifies the JSON
+  account/password/role, optionally re-hashes the JSON password, creates a
+  signed token, and calls `registerSession()` to persist the JSON session.
+  It does not call `findSqlAccountByEmailForAuth()` or
+  `createSqlAppSession()`.
+- `POST /api/auth/logout` still deletes the token from `db.sessions` and
+  saves the JSON store. It does not call `revokeSqlAppSession()`.
+- `POST /api/auth/admin-security/password` still changes the JSON password,
+  advances the JSON `sessions_revoked_before` cutoff, removes JSON sessions,
+  and issues a replacement JSON session. It does not update
+  `app_accounts.password_hash` or revoke SQL sessions in the same
+  transaction.
+- The SQL primitives already exist: `findSqlAccountByEmailForAuth()`,
+  `createSqlAppSession()`, `findSqlAppSession()`,
+  `revokeSqlAppSession()`, and `resolveSqlSessionFromToken()`. Unit tests
+  cover their core validation and revocation behavior, and the optional
+  PostgreSQL integration test covers password-version invalidation, role
+  removal, deactivation, soft deletion, and individual revocation.
+
+Therefore, passing SQL helper tests does not establish that browser sign-in,
+sign-out, or password changes are SQL-authoritative. The live routes remain
+JSON-authoritative. Do not enable the SQL auth feature gate or switch only
+one route: login, middleware/session resolution, logout, password change,
+account/role administration, and rollback behavior must move as one reviewed
+source-of-truth transition. A partial switch could create sessions that one
+side cannot see or revoke.
+
 ## SQL cutover blockers
 
 1. The global authentication middleware and login routes are not yet wired to

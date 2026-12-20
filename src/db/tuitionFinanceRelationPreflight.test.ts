@@ -73,3 +73,14 @@ test('does not leak student identifiers, names, phones or provider references', 
 test('is deterministic for identical input snapshots', () => {
   assert.deepEqual(inspectTuitionFinanceRelations(valid), inspectTuitionFinanceRelations(valid));
 });
+
+
+test('detects duplicate allocation IDs as primary-key collisions', () => {
+  const allocation = { id: 'same-allocation', payment_id: 'pay-1', charge_id: 'ch-1', student_id: 'stu-1' };
+  const result = inspectTuitionFinanceRelations({
+    ...valid,
+    allocations: [allocation, allocation],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.totals.duplicateIds, 1);
+});

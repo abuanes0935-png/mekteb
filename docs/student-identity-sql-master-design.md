@@ -526,3 +526,12 @@ The parent preflight also validates exact account/exam/group references on depen
 - Student cases may retain a null student link as legacy/unmatched history. Case notes are retained through their case; no name/phone matching or cascade deletion is permitted.
 
 These checks remain offline preflight logic. The caller must supply a consistent complete snapshot of every listed collection. No production loader, SQL migration, or live route cutover has been added.
+
+
+### Meeting assignment history integrity checks
+
+The parent-domain preflight now validates embedded StudentMeetingAssignment.history entries when present. Each historical row must reference an exact Ustaz account and Ustaz slot; a non-null changed_by must reference an existing account. An absent/null history remains compatible with legacy assignments, while a present non-array value or malformed history entry fails closed. These are exact-ID checks only and do not infer identity from names.
+
+Payroll run headers and nested payroll run lines are not yet included in the preflight snapshot. Before SQL migration design, the next audit must verify the live database-state collection name and validate prepared_by, optional approved_by/paid_by, and each line's user_id; payroll adjustment links alone do not certify payroll-run history.
+
+No production data was queried or changed. No migration was created or applied.

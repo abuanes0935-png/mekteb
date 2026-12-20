@@ -291,3 +291,24 @@ Added `src/db/tuitionFinanceRelationPreflight.ts` and synthetic tests. This sepa
 The report contains aggregate counts only. It does not return student IDs, names, phone numbers, payment references, receipt numbers, or proof metadata. CI runs this synthetic test suite via `test:tuition-finance-relation-preflight`.
 
 This check does not yet validate payment allocation sums against payment totals or charge balances; those are transaction/business-rule invariants and remain covered by the SQL posting service and its integration tests. It also does not inspect live data. A staging adapter must read a consistent snapshot and supply its canonical student ID set before any rehearsal decision can be made.
+
+
+## Direct-payment and proof-submission service gate (2026-12-20)
+
+A further service-boundary review confirms that the existing SQL proof-review service is transaction-scoped and already coordinates proof finalization, payment creation, allocation, charge status, finance ledger posting, receipt sequence, audit event, provider-reference locking, and idempotency. Its PostgreSQL integration test now also exercises the rejection path and verifies that rejection creates no payment, leaves the proof unlinked, and records the audit event.
+
+Do not implement or expose a standalone SQL direct-payment or public proof-submission route yet. The current schema has no canonical SQL `students` table, so those services cannot authoritatively verify that a student exists, is approved, has an eligible enrollment, or owns the authenticated student account. The legacy finance summary mirror is not a substitute. A service that accepts a caller-supplied student ID at this point would create a second identity authority and could post money against an orphan or ineligible student.
+
+### Required contract before either service is enabled
+
+1. Resolve the student from the canonical SQL student repository, never from a request-body student ID alone.
+2. For public proof submission, bind the authenticated student-only SQL account to exactly one approved student; reject missing, inactive, conflicting, or staff-role accounts.
+3. For staff direct payment, require the finance permission and validate the selected canonical student and eligible charge inside the same transaction.
+4. Lock the charge row and enforce the approved allocation policy; do not permit overpayment, duplicate posting, or cross-student allocations.
+5. Require an idempotency key bound to a canonical request hash; retries with changed amount, student, charge, method or reference must conflict.
+6. Acquire a transaction-scoped provider-reference lock and check collisions across tuition payments, pending proofs and the finance ledger.
+7. Generate receipt numbers from the SQL sequence and create the payment, allocation, charge update, ledger entry and audit event atomically.
+8. Store proof files only through a verified private-storage service with ownership, immutable key, MIME/size checks and server-side object verification. Never trust a client-supplied storage key.
+9. Keep all direct-payment, proof-submission, review, summary and reporting routes on the legacy JSON path until the full coordinated cutover has staging parity and explicit production approval.
+
+This is a deliberate safety gate, not an implementation omission: the current normalized tuition schema cannot yet enforce canonical student identity. No direct-payment route, public proof route, production data, migration or feature flag was changed by this review.

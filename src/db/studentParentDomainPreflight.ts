@@ -1,0 +1,144 @@
+export interface ParentDomainPreflightSnapshot {
+  accounts: readonly unknown[];
+  groups: readonly unknown[];
+  courses: readonly unknown[];
+  leaveReasons: readonly unknown[];
+  students: readonly unknown[];
+  ustazSlots: readonly unknown[];
+  exams: readonly unknown[];
+}
+
+export interface ParentDomainCheck {
+  name: string;
+  rows: number;
+  linked: number;
+  nullable: number;
+  malformed: number;
+  missingParent: number;
+  wrongRole: number;
+}
+
+export interface ParentDomainPreflightResult {
+  parentDomains: {
+    accounts: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
+    groups: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
+    courses: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
+    leaveReasons: { rows: number; validIds: number; invalidIds: number; duplicateIds: number };
+  };
+  checks: ParentDomainCheck[];
+  inactiveAccountReferences: number;
+  safeToApply: boolean;
+}
+
+type RecordValue = Record<string, unknown>;
+
+function isRecord(value: unknown): value is RecordValue {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function buildIdSet(rows: readonly unknown[]) {
+  const ids = new Set<string>();
+  let invalidIds = 0;
+  let duplicateIds = 0;
+  for (const row of rows) {
+    if (!isRecord(row) || typeof row.id !== 'string' || !row.id.trim() ||
+        row.id.trim() !== row.id || row.id.length > 256) {
+      invalidIds++;
+      continue;
+    }
+    if (ids.has(row.id)) duplicateIds++;
+    else ids.add(row.id);
+  }
+  return { ids, summary: { rows: rows.length, validIds: ids.size, invalidIds, duplicateIds } };
+}
+
+/** Aggregate-only, read-only parent FK and account-role preflight. */
+export function inspectStudentParentDomains(
+  snapshot: ParentDomainPreflightSnapshot,
+): ParentDomainPreflightResult {
+  const accounts = buildIdSet(snapshot.accounts);
+  const groups = buildIdSet(snapshot.groups);
+  const courses = buildIdSet(snapshot.courses);
+  const leaveReasons = buildIdSet(snapshot.leaveReasons);
+
+  const accountRows = new Map<string, RecordValue>();
+  for (const row of snapshot.accounts) {
+    if (isRecord(row) && typeof row.id === 'string' && accounts.ids.has(row.id)) {
+      accountRows.set(row.id, row);
+    }
+  }
+
+  const checks: ParentDomainCheck[] = [];
+  let inactiveAccountReferences = 0;
+  const checkRefs = (
+    name: string,
+    rows: readonly unknown[],
+    field: string,
+    parentIds: ReadonlySet<string>,
+    options: { nullable?: boolean; role?: string } = {},
+  ) => {
+    const result: ParentDomainCheck = {
+      name, rows: rows.length, linked: 0, nullable: 0,
+      malformed: 0, missingParent: 0, wrongRole: 0,
+    };
+    for (const row of rows) {
+      if (!isRecord(row)) { result.malformed++; continue; }
+      const value = row[field];
+      if (value == null && options.nullable) { result.nullable++; continue; }
+      if (typeof value !== 'string' || !value.trim() || value.trim() !== value || value.length > 256) {
+        result.malformed++;
+        continue;
+      }
+      if (!parentIds.has(value)) { result.missingParent++; continue; }
+      if (options.role) {
+        const account = accountRows.get(value);
+        const roles = account?.roles;
+        if (!Array.isArray(roles) || !roles.includes(options.role)) {
+          result.wrongRole++;
+          continue;
+        }
+        if (account?.is_active === false) inactiveAccountReferences++;
+      }
+      result.linked++;
+    }
+    checks.push(result);
+  };
+
+  checkRefs('student.group_id', snapshot.students, 'group_id', groups.ids, { nullable: true });
+  checkRefs('student.course_id', snapshot.students, 'course_id', courses.ids, { nullable: true });
+  checkRefs('student.ustaz_id', snapshot.students, 'ustaz_id', accounts.ids, { nullable: true, role: 'ustaz' });
+  checkRefs('student.leave_reason_id', snapshot.students, 'leave_reason_id', leaveReasons.ids, { nullable: true });
+  checkRefs('group.supervisor_id', snapshot.groups, 'supervisor_id', accounts.ids, { nullable: true, role: 'supervisor' });
+  checkRefs('group.ustaz_id', snapshot.groups, 'ustaz_id', accounts.ids, { nullable: true, role: 'ustaz' });
+  checkRefs('ustazSlot.ustaz_id', snapshot.ustazSlots, 'ustaz_id', accounts.ids, { role: 'ustaz' });
+  checkRefs('exam.course_id', snapshot.exams, 'course_id', courses.ids);
+  checkRefs('exam.created_by', snapshot.exams, 'created_by', accounts.ids);
+  // Array references are expanded into synthetic rows without exposing their values.
+  const assignedGroups = snapshot.exams.flatMap((exam) =>
+    isRecord(exam) && Array.isArray(exam.assigned_group_ids)
+      ? exam.assigned_group_ids.map((id) => ({ id })) : []);
+  const assignedCourses = snapshot.exams.flatMap((exam) =>
+    isRecord(exam) && Array.isArray(exam.assigned_course_ids)
+      ? exam.assigned_course_ids.map((id) => ({ id })) : []);
+  checkRefs('exam.assigned_group_ids[]', assignedGroups, 'id', groups.ids);
+  checkRefs('exam.assigned_course_ids[]', assignedCourses, 'id', courses.ids);
+
+  const parentDomains = {
+    accounts: accounts.summary,
+    groups: groups.summary,
+    courses: courses.summary,
+    leaveReasons: leaveReasons.summary,
+  };
+  const parentIdsSafe = Object.values(parentDomains).every(
+    (item) => item.invalidIds === 0 && item.duplicateIds === 0,
+  );
+  const relationsSafe = checks.every((item) =>
+    item.malformed === 0 && item.missingParent === 0 && item.wrongRole === 0,
+  );
+  return {
+    parentDomains,
+    checks,
+    inactiveAccountReferences,
+    safeToApply: parentIdsSafe && relationsSafe,
+  };
+}

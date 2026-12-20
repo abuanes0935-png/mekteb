@@ -114,6 +114,38 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
     [userId, passwordHash]
   ));
 
+  // A failed password-rotation transaction must preserve both the old hash
+  // and the previously valid SQL session.
+  const rollbackJti = randomBytes(8).toString('hex');
+  const rollbackHash = hashSessionTokenId(rollbackJti);
+  const rollbackIssuedAt = new Date();
+  const rollbackExpiresAt = new Date(rollbackIssuedAt.getTime() + 60 * 60 * 1000);
+  await withSqlTransaction((client) => createSqlAppSession(client, {
+    tokenIdHash: rollbackHash,
+    userId,
+    activeRole: 'ustaz',
+    issuedAt: rollbackIssuedAt,
+    expiresAt: rollbackExpiresAt,
+  }));
+  const rollbackToken = signSignedSessionToken({
+    uid: userId, role: 'ustaz', pv: passwordVersionTag(passwordHash),
+    iat: rollbackIssuedAt.getTime(), exp: rollbackExpiresAt.getTime(), jti: rollbackJti,
+  }, secret);
+  await assert.rejects(() => withSqlTransaction(async (client) => {
+    await updateSqlAppAccountPassword(client, userId, changedPasswordHash);
+    throw new Error('simulated failure after password rotation');
+  }), /simulated failure/);
+  assert.equal((await withSqlTransaction((client) =>
+    findSqlAppSession(client, rollbackHash)))?.user_id, userId);
+  assert.equal((await withSqlTransaction((client) =>
+    resolveSqlSessionFromToken(client, rollbackToken, secret)))?.role, 'ustaz');
+  const rollbackAccount = await pool.query(
+    'SELECT password_hash, sessions_revoked_before FROM app_accounts WHERE id = $1',
+    [userId]
+  );
+  assert.equal(rollbackAccount.rows[0]?.password_hash, passwordHash);
+  assert.equal(rollbackAccount.rows[0]?.sessions_revoked_before, null);
+
   await withSqlTransaction((client) => replaceSqlAppAccountRoles(client, userId, ['student']));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, firstTokenHash)), null);
   assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)), null);

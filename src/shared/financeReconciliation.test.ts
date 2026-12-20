@@ -95,3 +95,39 @@ test('payroll is reconciled as one aggregate; zero aggregate is excluded but lin
   assert.equal(report.source_counts.zero_value_payroll_excluded, 1);
   assert.equal(report.source_counts.payroll, 1);
 });
+
+test('payroll reconciliation flags missing, duplicate, mismatched and orphan ledger references', () => {
+  const run: PayrollRun = {
+    id: 'payroll-2026-12', month: '2026-12', status: 'paid',
+    prepared_by: 'a', prepared_at: '2026-12-01T00:00:00.000Z',
+    approved_by: 'a', approved_at: '2026-12-02T00:00:00.000Z',
+    paid_by: 'a', paid_at: '2026-12-18T08:00:00.000Z',
+    lines: [{ user_id: 'staff1', base: 100, bonuses: 25, deductions: 0, net: 125, paid: true, paid_at: '2026-12-18T08:00:00.000Z' }],
+  };
+  const report = buildFinanceReconciliation({
+    ...empty,
+    payrollRuns: [run],
+    transactions: [
+      ledger('PAYROLL:payroll-2026-12', { type: 'expense', amount_etb: 124, occurred_at: '2026-12-20T08:00:00.000Z' }),
+      ledger('PAYROLL:payroll-2026-12', { id: 'fin2', type: 'expense', amount_etb: 124, occurred_at: '2026-12-20T08:00:00.000Z' }),
+      ledger('PAYROLL:orphan', { type: 'expense', amount_etb: 20 }),
+    ],
+  });
+  const payroll = report.rows.find((row) => row.reference === 'PAYROLL:payroll-2026-12');
+  assert.ok(payroll?.flags.includes('duplicate'));
+  assert.ok(payroll?.flags.includes('amount_mismatch'));
+  assert.ok(payroll?.flags.includes('date_mismatch'));
+  assert.ok(report.rows.find((row) => row.reference === 'PAYROLL:orphan')?.flags.includes('orphan_ledger'));
+});
+
+test('paid payroll with no ledger entry is reported as missing', () => {
+  const run: PayrollRun = {
+    id: 'missing-payroll', month: '2026-12', status: 'paid',
+    prepared_by: 'a', prepared_at: '2026-12-01T00:00:00.000Z',
+    approved_by: 'a', approved_at: '2026-12-02T00:00:00.000Z',
+    paid_by: 'a', paid_at: '2026-12-18T08:00:00.000Z',
+    lines: [{ user_id: 'staff1', base: 80, bonuses: 0, deductions: 0, net: 80, paid: true, paid_at: '2026-12-18T08:00:00.000Z' }],
+  };
+  const report = buildFinanceReconciliation({ ...empty, payrollRuns: [run] });
+  assert.ok(report.rows[0].flags.includes('missing_ledger'));
+});

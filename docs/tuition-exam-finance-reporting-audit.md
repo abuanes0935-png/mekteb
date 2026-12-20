@@ -85,3 +85,12 @@ No production or live data was read or changed. No route, schema, migration, dat
 - The report UI displays expected and recorded categories so finance reviewers can identify the exact mismatch.
 - Added a unit test covering category mismatch for tuition, exam, and payroll.
 - This is a read-only reporting validation; no transaction category or financial record is rewritten.
+
+
+### Duplicate ledger visibility follow-up — 2026-12-20
+
+- When several ledger entries share one canonical source reference, the reconciliation detail now emits a separate row for every additional ledger entry rather than hiding all but the first.
+- Duplicate ledger references with no matching source are each shown as duplicate orphan-ledger rows.
+- For duplicate source identities, expected values are withheld on the additional ledger rows because a unique source cannot safely be selected.
+- Added tests for duplicate linked ledger rows and duplicate orphan ledger rows.
+- This is a read-only reporting change; no financial records are changed or deduplicated automatically.

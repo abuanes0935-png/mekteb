@@ -268,3 +268,24 @@ A fresh inspection of the current `server.ts`, SQL schema, session middleware, a
 5. Cut over all tuition read/write endpoints together behind a disabled feature flag, with parity/reconciliation checks and rollback plan; only enable after staging rehearsal and explicit production approval.
 
 No code route was switched, no migration was applied, and no production records or credentials were accessed during this follow-up.
+
+## Clarification: existing finance tuition mirror is not a canonical student master (2026-12-20)
+
+A further schema pass found an existing Drizzle table, `finance_tuition_records`, which was not called out in the previous section. The earlier wording “no canonical relational students table” remains directionally correct but should be precise: there is a SQL **finance tuition mirror/summary** table, not a normalized student master.
+
+Evidence and implications:
+
+- `finance_tuition_records` has a unique `student_id`, plus copied `student_name`, `phone`, `course_id`, `enrollment_type`, `paid_months`, `fee_amount_etb`, and a free-text `status`.
+- It has no foreign key to a canonical student entity, no database check constraining `enrollment_type` to `trial|regular`, and no database check constraining `status` to the current student lifecycle values (`pending|approved|left|cancelled`). The table therefore cannot, by itself, establish student identity, account ownership, or approved/regular eligibility.
+- The canonical application `Student` model includes additional operational fields (group, assigned ustaz, registration source, approval metadata, user link, etc.) and remains in the JSON `db.students` collection. The SQL finance mirror omits much of this domain state.
+- A targeted scan of the current `server.ts` found no direct references to `finance_tuition_records` / `financeTuitionRecords`; its live synchronization and freshness should not be assumed from the existence of the Drizzle declaration alone.
+- The normalized tuition tables still use free-text `student_id` and their composite foreign keys only prove that payment, allocation, proof, charge, and adjustment rows agree with each other on the same text ID. They do not prove that the ID is a valid, approved student.
+
+### Safer student identity strategy
+
+Do not simply add a foreign key from tuition tables to `finance_tuition_records` and call it canonical. First choose one of two explicit paths:
+
+1. **Preferred long-term:** create a dedicated `students` SQL master preserving the exact legacy student IDs, with constrained lifecycle/enrollment fields and the minimum authoritative identity data. Add a controlled backfill that fails closed on duplicate IDs, missing IDs, conflicting account links, invalid status/enrollment values, or orphaned tuition records. Only after reconciliation should tuition tables receive student foreign keys.
+2. **Transitional only:** if the team explicitly approves `finance_tuition_records` as a temporary tuition eligibility registry, first add strict checks, verified source/freshness metadata, and a transactional sync from the authoritative student workflow. Do not treat stale or manually edited finance snapshots as proof of current student approval.
+
+No migration or runtime code was changed as part of this clarification. The previous recommendation to verify identity and eligibility before route cutover still stands.

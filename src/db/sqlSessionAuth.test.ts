@@ -57,7 +57,8 @@ function fakeClient(options: {
         return { rows: session ? [session] : [] };
       }
       if (sql.includes('FROM app_accounts a LEFT JOIN app_account_roles')) {
-        return { rows: account ? [account] : [] };
+        // findSqlAccountForAuth filters inactive accounts in SQL; model that WHERE clause.
+        return { rows: account && account.is_active === true ? [account] : [] };
       }
       throw new Error('Unexpected SQL in SQL session resolver test.');
     },

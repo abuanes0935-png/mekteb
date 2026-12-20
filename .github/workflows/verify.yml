@@ -148,6 +148,8 @@ jobs:
         run: npm run test:support-call-student-link
       - name: Support watch ticket lifecycle tests
         run: npm run test:support-watch-ticket
+      - name: Public registration input validation tests
+        run: npm run test:public-registration-input
       - name: SQL app account eligibility tests
         run: npm run test:app-account-db
       - name: SQL app session tests

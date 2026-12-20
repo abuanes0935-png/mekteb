@@ -168,3 +168,11 @@ test('accepts a replacement token issued exactly at the account revocation cutof
   assert.equal(result?.user.id, 'staff-1');
   assert.equal(result?.issuedAtMs, issuedAt);
 });
+
+test('rejects future-issued signed tokens before querying PostgreSQL', async () => {
+  const { client, calls } = fakeClient();
+  const futureIssuedToken = token({ iat: issuedAt + 10_000, exp: expiresAt + 10_000 });
+  const result = await resolveSqlSessionFromToken(client, futureIssuedToken, secret, issuedAt + 9_999);
+  assert.equal(result, null);
+  assert.equal(calls.length, 0);
+});

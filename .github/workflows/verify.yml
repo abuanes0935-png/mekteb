@@ -144,6 +144,8 @@ jobs:
         run: npm run test:account-patch-router
       - name: Non-destructive account deactivation tests
         run: npm run test:account-deactivation
+      - name: Support call student identity-link tests
+        run: npm run test:support-call-student-link
       - name: SQL app account eligibility tests
         run: npm run test:app-account-db
       - name: SQL app session tests

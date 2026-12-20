@@ -121,3 +121,46 @@ test('HTTP middleware fails closed when asynchronous SQL session storage is unav
     throw new Error('database connection details must not reach the client');
   });
 });
+
+test('HTTP middleware accepts the query-string role when no active-role header is supplied', async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/finance/tuition-proofs/proof-1/image?role=finance`, {
+      headers: { Authorization: 'Bearer valid-token' },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  });
+});
+
+test('HTTP middleware gives the explicit active-role header precedence over the query role', async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/finance/tuition-proofs/proof-1/image?role=finance`, {
+      headers: { Authorization: 'Bearer valid-token', 'x-active-role': 'student' },
+    });
+    assert.equal(response.status, 404);
+  });
+});
+
+test('HTTP middleware fails closed when obtaining the auth database handle throws', async () => {
+  const app = express();
+  const auth = createSessionAuthMiddleware({
+    getDb: () => { throw new Error('private database details'); },
+    resolveSession: () => ({ user: account, role: 'finance', issuedAtMs: Date.now() }),
+  });
+  app.get('/protected', auth, (_req, res) => res.json({ ok: true }));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${address.port}/protected`, {
+      headers: { Authorization: 'Bearer valid-token' },
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'AUTH_UNAVAILABLE' });
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve())
+    );
+  }
+});
+

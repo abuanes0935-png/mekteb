@@ -34,7 +34,7 @@ const base = {
 test('accepts verified parent IDs and role-correct account references', () => {
   const result = inspectStudentParentDomains(base);
   assert.equal(result.safeToApply, true);
-  assert.equal(result.checks.length, 32);
+  assert.equal(result.checks.length, 34);
 });
 
 test('allows nullable student/group relations', () => {
@@ -218,4 +218,23 @@ test('allows nullable reviewer, case group and waiver references only when expli
     studentCases: [{ id: 'case-1', group_id: null, created_by: 'admin-1' }],
   });
   assert.equal(result.safeToApply, true);
+});
+
+
+test('validates student referrer and registrar account references by exact ID', () => {
+  const valid = inspectStudentParentDomains({
+    ...base,
+    students: [{ ...base.students[0], referrer_id: 'admin-1', registered_by: 'sup-1' }],
+  });
+  assert.equal(valid.safeToApply, true);
+  assert.equal(valid.checks.find((c) => c.name === 'student.referrer_id')?.linked, 1);
+  assert.equal(valid.checks.find((c) => c.name === 'student.registered_by')?.linked, 1);
+
+  const invalid = inspectStudentParentDomains({
+    ...base,
+    students: [{ ...base.students[0], referrer_id: 'missing-referrer', registered_by: ' admin-1 ' }],
+  });
+  assert.equal(invalid.safeToApply, false);
+  assert.equal(invalid.checks.find((c) => c.name === 'student.referrer_id')?.missingParent, 1);
+  assert.equal(invalid.checks.find((c) => c.name === 'student.registered_by')?.malformed, 1);
 });

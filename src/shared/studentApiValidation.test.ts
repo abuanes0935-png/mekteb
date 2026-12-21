@@ -21,8 +21,14 @@ test('rejects non-string text fields before route trim operations', () => {
   }
 });
 
-test('allows nullable optional text fields but rejects null or blank student names', () => {
-  assert.deepEqual(validateStudentApiPayload({ phone: null, source: null }), { ok: true });
+test('rejects null text fields used with trim but preserves explicit clears for nullable fields', () => {
+  for (const field of ['full_name', 'phone', 'source']) {
+    assert.deepEqual(validateStudentApiPayload({ [field]: null }), {
+      ok: false,
+      error: `INVALID_${field.toUpperCase()}`,
+    });
+  }
+  assert.deepEqual(validateStudentApiPayload({ remaining_lessons: null, preferred_time_note: null, leave_note: null }), { ok: true });
   for (const full_name of [null, '', '   ']) {
     assert.deepEqual(validateStudentApiPayload({ full_name }), {
       ok: false,

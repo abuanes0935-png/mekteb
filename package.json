@@ -69,6 +69,7 @@
     "test:student-status": "tsx --test src/shared/studentStatus.test.ts",
     "test:enrollment-type": "tsx --test src/shared/enrollmentType.test.ts",
     "test:student-account-link": "tsx --test src/shared/studentAccountLink.test.ts",
+    "test:student-api-validation": "tsx --test src/shared/studentApiValidation.test.ts",
     "test:student-relations-preflight": "tsx --test src/db/studentRelationPreflight.test.ts",
     "test:tuition-finance-relation-preflight": "tsx --test src/db/tuitionFinanceRelationPreflight.test.ts",
     "test:student-master-preflight": "tsx --test src/db/studentMasterPreflight.test.ts",

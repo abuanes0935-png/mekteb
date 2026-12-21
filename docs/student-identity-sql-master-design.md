@@ -575,3 +575,8 @@ A source-route audit confirmed that `website_replied_by` is populated with the a
 ### Student runtime date and paid-month input hardening — 2026-12-21
 
 The student route sanitizer audit found two normalization hazards: JavaScript date parsing can normalize impossible calendar dates (for example, a day beyond the month's length), and paid-month input was truncated, allowing fractional values to become integers silently. The shared server-side student sanitizers now round-trip-check the parsed ISO calendar date and accept paid months only as safe integers in the existing 0–120 range. Invalid values return null rather than being persisted as normalized dates or truncated counts. The read-only master preflight already rejects impossible dates and non-integer paid-month values. No production data or schema was changed.
+
+
+### Student API parent-reference validation — 2026-12-21
+
+The student create and update routes now validate supplied referral account IDs against the current account ID set before persisting them. Registration and update accept an omitted, null, or empty referral as an intentional no-referrer value; malformed or unknown non-empty IDs return HTTP 400. The update route also validates a supplied non-empty leave-reason ID against the leave-reason set before changing a student to `left`, and uses the normalized ID for both storage and penalty lookup. Referral references remain unrestricted by account role because the current business rules and writer paths do not establish one universal allowed role. These are API input checks against the currently loaded JSON domain; they do not constitute SQL foreign keys or a migration. No production data or schema was changed.

@@ -310,3 +310,20 @@ These roles are the approved initial eligible roles for the confirmed commission
 No other role is eligible by default unless an authorized administrator explicitly enables it under the audited settings process. This role decision does not define commission rates/amounts, attribution evidence, or monthly performance scoring.
 
 This records the initial role decision only. It does not change runtime code, payroll records, database schema, production data, deployment, or merge.
+
+## Finance-confirmed commission approval authority and calculation methods (2026-12-21)
+
+Finance confirmed the following business rules:
+
+- **Approval authority:** Finance is the designated approver for commission awards before they are finalized for payroll.
+- **Calculation methods:** The system must support both configurable methods:
+  1. Fixed amount in ETB.
+  2. Percentage rate applied to a defined, recorded calculation base.
+- The authorized administrator configures the applicable method and amount/rate separately for each commission source (new-student registration and monthly staff performance). The method and its inputs must be visible and snapshotted on each approved commission record.
+- A percentage commission cannot be calculated until Finance defines the measurable calculation base for that source. Do not assume tuition, registration fee, or another amount without an explicit decision.
+- The Finance approver, approval timestamp, selected method, configured amount/rate, calculation base (when percentage applies), resulting commission amount, and any correction reason must be auditable.
+- Approval must validate the contributor role eligibility and, for a registration split, that all contributor shares total exactly 100%.
+
+This decision establishes that both calculation methods are supported as alternatives selectable per source; it does not require applying both methods to the same commission award simultaneously. The actual ETB amounts, percentage rates, and percentage calculation bases remain to be defined.
+
+This records business rules only. It does not change runtime code, payroll records, database schema, production data, deployment, or merge.

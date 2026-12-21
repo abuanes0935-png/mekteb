@@ -21,12 +21,14 @@ test('rejects non-string text fields before route trim operations', () => {
   }
 });
 
-test('allows nullable optional text fields but not a null student name', () => {
+test('allows nullable optional text fields but rejects null or blank student names', () => {
   assert.deepEqual(validateStudentApiPayload({ phone: null, source: null }), { ok: true });
-  assert.deepEqual(validateStudentApiPayload({ full_name: null }), {
-    ok: false,
-    error: 'INVALID_FULL_NAME',
-  });
+  for (const full_name of [null, '', '   ']) {
+    assert.deepEqual(validateStudentApiPayload({ full_name }), {
+      ok: false,
+      error: 'INVALID_FULL_NAME',
+    });
+  }
 });
 
 test('rejects non-string reference identifiers instead of coercing them', () => {

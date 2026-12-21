@@ -38,6 +38,16 @@ jobs:
           PGPASSWORD: test-only-password
         run: |
           psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d al_falah_test -f drizzle/0001_finance_transactions.sql
+      - name: Apply finance idempotency migration to disposable PostgreSQL
+        env:
+          PGPASSWORD: test-only-password
+        run: |
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d al_falah_test -f drizzle/0010_finance_idempotency_keys.sql
+      - name: Run finance idempotency migration smoke tests
+        env:
+          PGPASSWORD: test-only-password
+        run: |
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d al_falah_test -f docs/finance-idempotency-migration-smoke-tests.sql
       - name: Apply normalized tuition migration to disposable PostgreSQL
         env:
           PGPASSWORD: test-only-password

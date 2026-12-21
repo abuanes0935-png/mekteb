@@ -184,3 +184,17 @@ Before route integration, add HTTP/service-level tests proving:
 - notifications are emitted once or are safely deduplicated.
 
 Until those gates are met, leave the live route unchanged. This is a source-level audit and implementation specification only; no production database was queried or changed, no runtime route was modified, and no deployment or merge was performed.
+
+
+## Confirmed payroll compensation policy requirement (2026-12-21)
+
+Finance confirmed the following business requirement:
+
+- The employee's agreed base salary is protected by default and must not be reduced by penalties or deductions.
+- Penalties and deductions are applied against commission by default.
+- The deduction basis must be configurable by an authorized administrator so the academy can change the policy when needed.
+- The selected policy must be validated and displayed before a payroll run is prepared; each prepared run must retain the policy/basis used so later setting changes do not silently rewrite historical or already-prepared payroll.
+- Policy changes must be permission-controlled and auditable (who changed it, when, previous value, new value, and reason).
+- If the applicable commission is insufficient to cover deductions, do not silently deduct from protected base salary, clamp values, or carry the excess forward. Block or flag the payroll line for finance review until an authorized decision is recorded.
+
+Implementation note: this section records the confirmed business requirement only. It does not claim that runtime settings, audit history, or payroll calculation behavior have been implemented. The existing route and persistence architecture must be reviewed before changing runtime behavior.

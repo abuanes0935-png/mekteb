@@ -558,3 +558,10 @@ Extended `inspectLegacyStudentMaster` and its synthetic regression tests to cove
 - `fee_amount_etb` must be non-negative, finite, safely representable in integer cents, and not contain fractional-cent values before a future SQL NUMERIC conversion.
 
 The new counters are aggregate-only and participate in `safeToApply`. These checks validate shape and basic precision only; they do not establish staging distributions, parent-ID completeness beyond the existing supplied sets, or production parity. No migration or production access was performed.
+
+
+### Student referrer and registrar parent-ID preflight — 2026-12-21
+
+A follow-up comparison of the actual `Student` interface with `inspectStudentParentDomains` found that `referrer_id` and `registered_by` were type-checked by the student-master preflight but were not yet reconciled against the account parent ID set. Added exact-ID account-reference checks for both fields, allowing explicit null values as the current interface does. No role restriction is inferred because the live source does not establish one universal role for either relationship.
+
+Synthetic tests now cover valid account links, missing referrer IDs and malformed registrar IDs. The checks remain aggregate-only; they expose counts, not source identifiers. This closes that specific parent-link coverage gap but does not establish a complete staging or production snapshot reconciliation. No migration or production access was performed.

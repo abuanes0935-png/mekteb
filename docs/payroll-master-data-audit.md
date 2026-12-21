@@ -223,3 +223,16 @@ A follow-up source inspection of the current branch confirms the compensation-po
 ### Implementation boundary
 
 This inspection did not modify runtime code, settings, payroll records, database schema, or production data. The audit document is the only intended change in this follow-up. Runtime implementation remains pending the explicit definition of the alternative deduction-basis options.
+
+
+### Persistence and payment-validator confirmation
+
+A further inspection confirms the setting gap spans all current persistence layers:
+
+- The seeded `PayrollSettings` object in `server/store.ts` has only referral defaults and supervisor penalty.
+- The PostgreSQL `finance_settings` table currently stores only referral default, supervisor penalty, referral-by-role JSON, and update timestamp. `upsertSqlPayrollSettings` persists only those values.
+- The existing `PayrollRunLine` shape has `base`, `bonuses`, `deductions`, and `net`; there is no commission field or deduction allocation field.
+- `buildPayrollPayCommand` currently validates deductions against `base + bonuses`. It cannot enforce a commission-only deduction policy because commission is not represented as a separate amount in the command.
+- Demo seed data includes a penalty deduction, so the new rule must be applied consistently to demo data, API validation, prepared runs, and payment validation—not only to a settings dropdown.
+
+This means the safe implementation is a coordinated data-model/API/UI/SQL migration plus compatibility tests, not a UI-only toggle. Until that is done, the existing deduction calculation must not be described as commission-protected or as enforcing the new policy.

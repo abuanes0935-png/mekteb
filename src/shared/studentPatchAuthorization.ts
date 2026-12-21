@@ -79,8 +79,9 @@ export function resolveStudentPatchAccess(input: {
     hasNonScheduleUpdates,
     hasScheduleUpdates,
     allowed:
-      (!hasNonScheduleUpdates || canEditFields) &&
-      (!hasScheduleUpdates || canEditFields || canEditScheduleOnly) &&
-      (hasNonScheduleUpdates || hasScheduleUpdates || canEditFields || canEditScheduleOnly),
+      (hasNonScheduleUpdates && !canEditFields) ||
+      (hasScheduleUpdates && !canEditFields && !canEditScheduleOnly)
+        ? false
+        : true,
   };
 }

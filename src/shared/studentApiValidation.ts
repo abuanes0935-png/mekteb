@@ -30,7 +30,10 @@ export function validateStudentApiPayload(input: unknown): StudentApiPayloadVali
   const body = input as Record<string, unknown>;
   for (const field of TEXT_FIELDS) {
     const value = body[field];
-    if (value !== undefined && value !== null && typeof value !== 'string') {
+    // PATCH handlers call .trim() on these fields; reject null rather than
+    // allowing a valid-looking payload to fail with a runtime TypeError.
+    if (value !== undefined && (typeof value !== 'string' ||
+        (value === null && ['full_name', 'phone', 'source'].includes(field)))) {
       return { ok: false, error: `INVALID_${field.toUpperCase()}` };
     }
   }

@@ -32,7 +32,8 @@ export function validateStudentApiPayload(input: unknown): StudentApiPayloadVali
     }
   }
 
-  if (body.full_name === null) {
+  if (body.full_name === null ||
+    (body.full_name !== undefined && body.full_name.trim().length === 0)) {
     return { ok: false, error: 'INVALID_FULL_NAME' };
   }
 

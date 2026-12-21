@@ -37,7 +37,12 @@ test('student patch access limits an operator to their own registered or referre
     role: 'operator', userId: 'operator-3', student, groups, permissions,
     fields: { full_name: 'Updated' },
   });
+  const referred = resolveStudentPatchAccess({
+    role: 'operator', userId: 'operator-2', student, groups, permissions,
+    fields: { phone: '123' },
+  });
   assert.equal(own.allowed, true);
+  assert.equal(referred.allowed, true);
   assert.equal(unrelated.allowed, false);
 });
 
@@ -66,4 +71,14 @@ test('student patch access preserves registered-by supervisor ownership and sche
   });
   assert.equal(ownByRegistration.allowed, true);
   assert.equal(ustazCannotEdit.allowed, false);
+});
+
+test('student patch access leaves status-only requests for the dedicated status permission checks', () => {
+  const statusOnly = resolveStudentPatchAccess({
+    role: 'ustaz', userId: 'ustaz-1', student, groups, permissions,
+    fields: {},
+  });
+  assert.equal(statusOnly.allowed, true);
+  assert.equal(statusOnly.hasNonScheduleUpdates, false);
+  assert.equal(statusOnly.hasScheduleUpdates, false);
 });

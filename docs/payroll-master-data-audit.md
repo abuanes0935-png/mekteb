@@ -249,3 +249,18 @@ The source inspection found an important distinction that must be preserved befo
 - Until the commission source and calculation are defined, no runtime calculation, payroll setting, migration, or payment validator should be changed to pretend commission is available.
 
 This is a documentation-only clarification. It does not change runtime behavior, existing payroll records, schema, or production data.
+
+## Finance-confirmed commission earning sources (2026-12-21)
+
+Finance confirmed that commission may be earned from both:
+
+1. New student registration/enrollment.
+2. Monthly staff performance.
+
+These are separate earning sources and must be recorded distinctly from base salary and ordinary bonuses. The implementation must retain the source on each commission earning so payroll can explain and audit why the amount was earned. A new-student commission must be tied to a unique student/enrollment event to prevent duplicate awards. Monthly-performance commission must be tied to a defined performance period and approved result.
+
+Still required before implementing commission calculations: define the amount or rate for each source, the eligible staff roles, the attribution rules when more than one staff member contributed to a registration, and the monthly performance metrics/approval method. Do not invent these values or infer them from referral bonuses.
+
+The confirmed deduction default remains commission-only; the agreed base salary is protected. If commission is insufficient, the affected deduction remains subject to Finance review rather than reducing base salary.
+
+This update records the two confirmed earning sources only. It does not change runtime behavior, payroll records, database schema, or production data.

@@ -79,7 +79,8 @@
     "test:payroll-payment-command": "tsx --test src/shared/payrollPaymentCommand.test.ts",
     "test:exam-payment-identity": "tsx --test src/shared/examPaymentIdentity.test.ts",
     "audit:account-lifecycle": "tsx scripts/audit-account-lifecycle.ts",
-    "test:account-snapshot-reconciliation": "tsx --test src/db/accountSnapshotReconciliation.test.ts"
+    "test:account-snapshot-reconciliation": "tsx --test src/db/accountSnapshotReconciliation.test.ts",
+    "test:student-registration-router": "tsx --test src/shared/studentRegistrationRouter.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

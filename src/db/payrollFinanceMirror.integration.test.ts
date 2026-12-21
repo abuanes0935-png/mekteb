@@ -3,6 +3,7 @@ import test, { after } from 'node:test';
 import type { PayrollRun, FinanceTransaction } from '../shared/types.ts';
 import { pool } from './index.ts';
 import { upsertSqlPayrollRunAndLedgerInTransaction } from './financeStore.ts';
+import { claimFinanceIdempotency, completeFinanceIdempotency } from './financeIdempotency.ts';
 
 const hasDatabase = Boolean(
   process.env['SQL_HOST'] &&
@@ -98,6 +99,65 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
       [rollbackRun.id]
     );
     assert.equal(rolledBack.rows[0]?.count, 0);
+  } finally {
+    client.release();
+  }
+});
+
+
+test('finance idempotency claim, replay, mismatch, and rollback work in real PostgreSQL', { skip: !hasDatabase }, async () => {
+  const client = await pool.connect();
+  try {
+    await client.query(`CREATE TEMP TABLE finance_idempotency_keys (
+      operation_key TEXT PRIMARY KEY,
+      request_hash CHAR(64) NOT NULL,
+      response_json JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      completed_at TIMESTAMPTZ,
+      CHECK (length(btrim(operation_key)) BETWEEN 1 AND 256),
+      CHECK (request_hash ~ '^[a-f0-9]{64}$'),
+      CHECK (
+        (completed_at IS NULL AND response_json IS NULL)
+        OR (completed_at IS NOT NULL AND response_json IS NOT NULL)
+      )
+    )`);
+
+    const operationKey = 'payroll-pay:integration-run-idempotency';
+    const requestHash = 'a'.repeat(64);
+    const response = { run: { id: 'integration-run-idempotency', status: 'paid' } };
+
+    await client.query('BEGIN');
+    assert.deepEqual(await claimFinanceIdempotency(client, { operationKey, requestHash }), {
+      status: 'claimed',
+    });
+    await completeFinanceIdempotency(client, operationKey, response);
+    await client.query('COMMIT');
+
+    await client.query('BEGIN');
+    assert.deepEqual(await claimFinanceIdempotency<{ run: { id: string; status: string } }>(
+      client, { operationKey, requestHash }
+    ), { status: 'replayed', response });
+    await client.query('COMMIT');
+
+    await client.query('BEGIN');
+    await assert.rejects(
+      () => claimFinanceIdempotency(client, { operationKey, requestHash: 'b'.repeat(64) }),
+      /different request/
+    );
+    await client.query('ROLLBACK');
+
+    const rolledBackKey = 'payroll-pay:rollback-claim';
+    await client.query('BEGIN');
+    assert.deepEqual(await claimFinanceIdempotency(client, {
+      operationKey: rolledBackKey, requestHash,
+    }), { status: 'claimed' });
+    await client.query('ROLLBACK');
+
+    await client.query('BEGIN');
+    assert.deepEqual(await claimFinanceIdempotency(client, {
+      operationKey: rolledBackKey, requestHash,
+    }), { status: 'claimed' });
+    await client.query('ROLLBACK');
   } finally {
     client.release();
   }

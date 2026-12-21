@@ -5,6 +5,7 @@ import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
 import { isEnrollmentType } from './src/shared/enrollmentType.ts';
+import { resolveStudentPatchAccess } from './src/shared/studentPatchAuthorization.ts';
 import { validateStudentApiPayload, validateStudentReferenceIds } from './src/shared/studentApiValidation.ts';
 import { resolveStudentAccountLink } from './src/shared/studentAccountLink.ts';
 import crypto from 'node:crypto';
@@ -4000,36 +4001,22 @@ async function startServer() {
       return;
     }
 
-    const ownSupervisorGroup =
-      role === 'supervisor' &&
-      ((st.group_id && db.groups.some((g) => g.id === st.group_id && g.supervisor_id === user.id)) ||
-        st.registered_by === user.id);
-    const ownOperatorStudent =
-      role === 'operator' &&
-      (st.registered_by === user.id || st.referrer_id === user.id || st.source === 'website');
-    const canEditFields = perms.registerStudents(role) || Boolean(ownSupervisorGroup) || Boolean(ownOperatorStudent);
-    const canEditScheduleOnly = perms.assignStudentSchedules(role);
+    const patchAccess = resolveStudentPatchAccess({
+      role,
+      userId: user.id,
+      student: st,
+      groups: db.groups,
+      fields: req.body as Partial<Student>,
+      permissions: perms,
+    });
+    const {
+      canEditFields,
+      canEditScheduleOnly,
+      hasNonScheduleUpdates,
+      hasScheduleUpdates,
+    } = patchAccess;
 
-    const hasNonScheduleUpdates =
-      full_name !== undefined ||
-      phone !== undefined ||
-      group_id !== undefined ||
-      course_id !== undefined ||
-      referrer_id !== undefined ||
-      source !== undefined ||
-      start_date !== undefined ||
-      paid_months !== undefined ||
-      enrollment_type !== undefined ||
-      fee_amount_etb !== undefined ||
-      remaining_lessons !== undefined;
-
-    const hasScheduleUpdates =
-      ustaz_id !== undefined ||
-      preferred_start_time !== undefined ||
-      preferred_end_time !== undefined ||
-      preferred_time_note !== undefined;
-
-    if ((hasNonScheduleUpdates && !canEditFields) || (hasScheduleUpdates && !canEditFields && !canEditScheduleOnly)) {
+    if (!patchAccess.allowed) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }

@@ -185,7 +185,6 @@ Before route integration, add HTTP/service-level tests proving:
 
 Until those gates are met, leave the live route unchanged. This is a source-level audit and implementation specification only; no production database was queried or changed, no runtime route was modified, and no deployment or merge was performed.
 
-
 ## Confirmed payroll compensation policy requirement (2026-12-21)
 
 Finance confirmed the following business requirement:
@@ -198,7 +197,6 @@ Finance confirmed the following business requirement:
 - If the applicable commission is insufficient to cover deductions, do not silently deduct from protected base salary, clamp values, or carry the excess forward. Block or flag the payroll line for finance review until an authorized decision is recorded.
 
 Implementation note: this section records the confirmed business requirement only. It does not claim that runtime settings, audit history, or payroll calculation behavior have been implemented. The existing route and persistence architecture must be reviewed before changing runtime behavior.
-
 
 ## Runtime settings implementation gap (2026-12-21)
 
@@ -223,7 +221,6 @@ A follow-up source inspection of the current branch confirms the compensation-po
 ### Implementation boundary
 
 This inspection did not modify runtime code, settings, payroll records, database schema, or production data. The audit document is the only intended change in this follow-up. Runtime implementation remains pending the explicit definition of the alternative deduction-basis options.
-
 
 ### Persistence and payment-validator confirmation
 
@@ -282,3 +279,21 @@ Required safeguards:
 Still undefined: eligible staff roles, the fixed amount or percentage used to calculate the total commission for each source, attribution evidence/approval, and monthly-performance scoring criteria. These must be defined before runtime calculation changes.
 
 This section records the approved allocation requirement only. It does not change runtime code, payroll records, database schema, production data, or deployment state.
+
+## Finance-confirmed role eligibility configuration (2026-12-21)
+
+Finance approved administrator-configurable role eligibility for commission earning. The system must therefore not hard-code one permanent list of eligible roles in the commission calculation.
+
+Required behavior:
+
+- An authorized administrator can enable or disable commission eligibility for each supported staff role, separately for each commission source: new-student registration and monthly staff performance.
+- Eligibility changes require an explanation/reason and an append-only audit record with actor, timestamp, previous setting, and new setting.
+- The effective eligibility configuration is evaluated and snapshotted when the commission is awarded/approved. Later role or setting changes must not silently alter already-approved commission or prepared payroll.
+- The system must validate that the selected contributing staff account is active and has an eligible role for the relevant source at the time of attribution/approval. If a contributor is ineligible, block the allocation and request authorized correction; do not silently reassign their share.
+- For registration commissions split across contributors, every contributor must independently satisfy the source-specific role eligibility rule, and the allocation shares must still total exactly 100%.
+- Monthly-performance eligibility is evaluated separately from registration eligibility; a role may be enabled for one source and disabled for the other.
+- Only authorized administrators may change role eligibility. The UI must make the active source-specific rules visible before commission approval and payroll preparation.
+
+Still to be defined: the actual eligible role selections, commission amount/rate for each source, attribution evidence and approval authority, and monthly performance metrics/scoring. These remain configuration/business decisions; this approval does not set any role as eligible by default or establish a commission rate.
+
+This records the approved configuration requirement only. It does not change runtime code, existing commission or payroll records, database schema, production data, deployment, or merge.

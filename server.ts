@@ -3969,8 +3969,16 @@ async function startServer() {
       res.status(400).json({ error: 'Valid referrer account required' });
       return;
     }
-    const cleanGroupId = group_id && db.groups.some((g) => g.id === group_id) ? group_id : null;
-    const cleanCourseId = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
+    const cleanGroupId = typeof group_id === 'string' ? group_id.trim() || null : null;
+    const cleanCourseId = typeof course_id === 'string' ? course_id.trim() || null : null;
+    if (cleanGroupId && !db.groups.some((group) => group.id === cleanGroupId)) {
+      res.status(400).json({ error: 'Valid group required' });
+      return;
+    }
+    if (cleanCourseId && !db.courses.some((course) => course.id === cleanCourseId)) {
+      res.status(400).json({ error: 'Valid course required' });
+      return;
+    }
     const cleanStartDate = sanitizeDateYYYYMMDD(start_date) ?? new Date().toISOString().slice(0, 10);
     const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
     const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months);
@@ -4122,6 +4130,19 @@ async function startServer() {
       return;
     }
 
+    const cleanGroupId = typeof group_id === 'string' ? group_id.trim() || null : null;
+    const cleanCourseId = typeof course_id === 'string' ? course_id.trim() || null : null;
+    if (group_id !== undefined && cleanGroupId &&
+        !db.groups.some((group) => group.id === cleanGroupId)) {
+      res.status(400).json({ error: 'Valid group required' });
+      return;
+    }
+    if (course_id !== undefined && cleanCourseId &&
+        !db.courses.some((course) => course.id === cleanCourseId)) {
+      res.status(400).json({ error: 'Valid course required' });
+      return;
+    }
+
     const effectiveStatus = status && status !== st.status ? status : st.status;
     if (ustaz_id !== undefined) {
       const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
@@ -4227,12 +4248,8 @@ async function startServer() {
     if (canEditFields) {
       if (full_name !== undefined) st.full_name = full_name.trim().slice(0, 140);
       if (phone !== undefined) st.phone = phone.trim().slice(0, 40);
-      if (group_id !== undefined) {
-        st.group_id = group_id && db.groups.some((g) => g.id === group_id) ? group_id : null;
-      }
-      if (course_id !== undefined) {
-        st.course_id = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
-      }
+      if (group_id !== undefined) st.group_id = cleanGroupId;
+      if (course_id !== undefined) st.course_id = cleanCourseId;
       if (referrer_id !== undefined && perms.registerStudents(role)) {
         st.referrer_id = cleanReferrerId;
       }

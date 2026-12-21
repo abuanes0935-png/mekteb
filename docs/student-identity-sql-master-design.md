@@ -601,3 +601,6 @@ The student create and update handlers now run a shared payload type validator b
 Both create and update now reject unknown non-empty group and course IDs with HTTP 400 rather than silently converting those IDs to null. Explicit null or empty group/course values retain the existing clear/unassigned semantics. The update route validates these references before changing status, referral bonuses, leave penalties, or student fields.
 
 Added `src/shared/studentApiValidation.ts` and focused tests, plus an npm test script and CI step. The latest CI run for this work is pending; no passing result is claimed yet. These checks validate the current JSON-backed routes only. They do not create SQL student foreign keys, move route authority, or modify production data.
+
+
+The group/course reference checks were subsequently extracted into `validateStudentReferenceIds`, shared by the create and update handlers. Its tests cover valid trimmed IDs, explicit clears, and unknown group/course IDs independently. The CI run for the current follow-up commit has not yet been returned; this is not yet a verified green build.

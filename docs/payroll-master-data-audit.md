@@ -341,3 +341,18 @@ Finance confirmed the registration-commission threshold and percentage basis:
 The precise treatment of discounts, refunds, partial payments, cancellations, and later extensions is not yet defined. Do not calculate commission on unpaid amounts or silently revise an approved commission if a payment is later refunded or reversed; require an auditable Finance adjustment.
 
 This records the confirmed rule only. It does not change runtime code, payroll records, database schema, production data, deployment, or merge.
+
+
+## Finance-confirmed refund and commission adjustment policy (2026-12-21)
+
+Finance approved the following treatment for refunds affecting registration commission:
+
+- **Before commission approval:** If a payment is refunded before Finance approves the commission award, calculate the commission only on the amount actually retained after the refund. The refunded portion is excluded from the percentage calculation base. If the remaining retained amount or qualifying covered period no longer meets the registration-commission eligibility rule, do not approve the award.
+- **After commission approval:** Do not edit, overwrite, or delete the original approved commission record or its approval snapshot. Record the refund impact as a separate Finance adjustment linked to the original commission/enrollment event.
+- **Adjustment approval:** A Finance-authorized approver must review and approve the adjustment before it changes payroll commission balances. Record the reason, source transaction/refund reference, amount, actor, approver, and timestamps in an append-only audit trail.
+- **Protected salary:** A refund adjustment must never reduce the employee's protected base salary. If the adjustment cannot be absorbed by available commission, block or flag it for Finance review; do not silently deduct from base salary or carry the amount forward without an explicit approved rule.
+- **Historical integrity:** Already-approved commission and prepared/approved/paid payroll snapshots remain unchanged. Any correction is represented by a separately authorized adjustment.
+
+This policy complements the existing rule that registration commission eligibility requires coverage of more than three months and that percentage commission is based on the actual amount paid for the qualifying period. It does not set commission rates or fixed amounts.
+
+This records the approved business rule only. Runtime refund handling, commission adjustment records, approval workflow, and payroll integration remain unimplemented until separately designed, tested, and reviewed. No production data, schema, deployment, or merge was changed by this documentation update.

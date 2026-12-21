@@ -570,3 +570,8 @@ Synthetic tests now cover valid account links, missing referrer IDs and malforme
 ### Website reply actor parent-reference preflight — 2026-12-21
 
 A source-route audit confirmed that `website_replied_by` is populated with the authenticated account ID (`user.id` / staff `userId`) by the website reply endpoint and support-call reply flows. It is therefore an account reference, unlike a free-form display label. The read-only student parent-domain preflight now checks every non-null `Student.website_replied_by` against the account ID domain. Null remains valid for unreplied or legacy records. This check does not impose a role restriction because the reviewed writers establish account identity but do not establish one universal role for every reply path. A missing actor account blocks `safeToApply`. No schema migration, production query, or data mutation was performed.
+
+
+### Student runtime date and paid-month input hardening — 2026-12-21
+
+The student route sanitizer audit found two normalization hazards: JavaScript date parsing can normalize impossible calendar dates (for example, a day beyond the month's length), and paid-month input was truncated, allowing fractional values to become integers silently. The shared server-side student sanitizers now round-trip-check the parsed ISO calendar date and accept paid months only as safe integers in the existing 0–120 range. Invalid values return null rather than being persisted as normalized dates or truncated counts. The read-only master preflight already rejects impossible dates and non-integer paid-month values. No production data or schema was changed.

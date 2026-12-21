@@ -95,6 +95,7 @@ import {
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
 import { createAccountPatchRouter } from './src/shared/accountPatchRouter.ts';
+import { createStudentRegistrationRouter } from './src/shared/studentRegistrationRouter.ts';
 import { createAccountDeleteRouter } from './src/shared/accountDeleteRouter.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
@@ -3924,118 +3925,34 @@ async function startServer() {
     return { ok: true, loginPath: issued.loginPath, expiresAt: issued.expiresAt };
   }
 
-  app.post('/api/students', requireAuth, (req: AuthedRequest, res) => {
-    const role = req.activeRole!;
-    const user = req.authUser!;
-    if (!perms.registerStudents(role) && !perms.addStudentLead(role)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const payloadValidation = validateStudentApiPayload(req.body);
-    if (!payloadValidation.ok) {
-      res.status(400).json({ error: payloadValidation.error });
-      return;
-    }
-    const db = loadDb();
-    const {
-      full_name,
-      phone,
-      group_id,
-      course_id,
-      referrer_id,
-      source,
-      start_date,
-      paid_months,
-      enrollment_type,
-      fee_amount_etb,
-      remaining_lessons,
-      preferred_start_time,
-      preferred_end_time,
-      preferred_time_note,
-    } = req.body as Partial<Student>;
-    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
-      res.status(400).json({ error: 'Invalid enrollment type' });
-      return;
-    }
-    if (!full_name?.trim()) {
-      res.status(400).json({ error: 'Student name required' });
-      return;
-    }
-    const cleanReferrerId = perms.registerStudents(role) && referrer_id != null && referrer_id !== ''
-      ? (typeof referrer_id === 'string' ? referrer_id.trim() : '')
-      : null;
-    if (perms.registerStudents(role) && referrer_id != null && referrer_id !== '' &&
-        (!cleanReferrerId || !db.accounts.some((account) => account.id === cleanReferrerId))) {
-      res.status(400).json({ error: 'Valid referrer account required' });
-      return;
-    }
-    const referenceValidation = validateStudentReferenceIds(
-      { group_id, course_id },
-      new Set(db.groups.map((group) => group.id)),
-      new Set(db.courses.map((course) => course.id)),
-    );
-    if (!referenceValidation.ok) {
-      res.status(400).json({
-        error: referenceValidation.error === 'VALID_GROUP_REQUIRED'
-          ? 'Valid group required'
-          : 'Valid course required',
-      });
-      return;
-    }
-    const { groupId: cleanGroupId, courseId: cleanCourseId } = referenceValidation;
-    const cleanStartDate = sanitizeDateYYYYMMDD(start_date) ?? new Date().toISOString().slice(0, 10);
-    const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
-    const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months);
-    const cleanPrefStart = sanitizeTimeHHMM(preferred_start_time);
-    const cleanPrefEnd = sanitizeTimeHHMM(preferred_end_time);
-    const courseObj = cleanCourseId ? db.courses.find((c) => c.id === cleanCourseId) : undefined;
-    const explicitFee = sanitizeFeeAmountEtb(fee_amount_etb);
-    const computedFeeEtb =
-      explicitFee !== null
-        ? explicitFee
-        : cleanEnrollmentType === 'trial'
-        ? 0
-        : courseObj && cleanPaidMonths !== null
-        ? (courseObj.monthly_fee_etb ?? 1500) * cleanPaidMonths
-        : null;
-
-    const student: Student = {
-      id: makeId('st'),
-      full_name: full_name.trim().slice(0, 140),
-      phone: (phone ?? '').trim().slice(0, 40),
-      group_id: cleanGroupId,
-      ustaz_id: null,
-      course_id: cleanCourseId,
-      status: 'pending',
-      referrer_id: perms.registerStudents(role) ? cleanReferrerId : user.id,
-      registered_by: user.id,
-      source: (source ?? '').trim().slice(0, 120),
-      start_date: cleanStartDate,
-      paid_months: cleanPaidMonths,
-      enrollment_type: cleanEnrollmentType,
-      fee_amount_etb: computedFeeEtb,
-      remaining_lessons: (remaining_lessons ?? '').trim().slice(0, 500) || null,
-      preferred_start_time: cleanPrefStart,
-      preferred_end_time: cleanPrefEnd,
-      preferred_time_note: (preferred_time_note ?? '').trim().slice(0, 200) || null,
-      created_at: new Date().toISOString(),
-    };
-    db.students.unshift(student);
-    for (const targetRole of ['admin', 'owner'] as Role[]) {
-      pushNotification(db, {
-        target_role: targetRole,
-        title_en: `Pending student registration: ${student.full_name}`,
-        title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
-        link: '/students',
-      });
-    }
-    saveDb();
-    void upsertSqlTuitionRecord(student, db.courses, user.id).catch((err) =>
-      console.error('[cloudsql:finance:student-create]', err)
-    );
-    res.json({ student });
-  });
-
+  app.use(createStudentRegistrationRouter({
+    requireAuth,
+    loadDb,
+    canRegisterStudents: perms.registerStudents,
+    canAddStudentLead: perms.addStudentLead,
+    validateStudentApiPayload,
+    validateStudentReferenceIds,
+    isEnrollmentType,
+    sanitizeDateYYYYMMDD,
+    sanitizeEnrollmentType,
+    sanitizePaidMonths,
+    sanitizeTimeHHMM,
+    sanitizeFeeAmountEtb,
+    makeId,
+    notifyPendingStudentRegistration: (db, student) => {
+      for (const targetRole of ['admin', 'owner'] as Role[]) {
+        pushNotification(db, {
+          target_role: targetRole,
+          title_en: `Pending student registration: ${student.full_name}`,
+          title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
+          link: '/students',
+        });
+      }
+    },
+    saveDb,
+    upsertSqlTuitionRecord,
+    onSqlMirrorError: (err) => console.error('[cloudsql:finance:student-create]', err),
+  }));
   app.patch('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;

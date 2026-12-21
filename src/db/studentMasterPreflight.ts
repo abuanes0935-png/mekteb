@@ -22,6 +22,8 @@ export interface LegacyStudentMasterPreflight {
   invalidStartDates: number;
   invalidPaidMonths: number;
   invalidFeeAmounts: number;
+  invalidWorkflowFields: number;
+  invalidLifecycleTimestamps: number;
   safeToApply: boolean;
 }
 
@@ -92,6 +94,8 @@ export function inspectLegacyStudentMaster(
     invalidStartDates: 0,
     invalidPaidMonths: 0,
     invalidFeeAmounts: 0,
+    invalidWorkflowFields: 0,
+    invalidLifecycleTimestamps: 0,
     safeToApply: false,
   };
 
@@ -111,7 +115,8 @@ export function inspectLegacyStudentMaster(
     }
 
     if (typeof student.full_name !== 'string' || !student.full_name.trim() ||
-        typeof student.phone !== 'string' || typeof student.source !== 'string') {
+        typeof student.phone !== 'string' || !student.phone.trim() ||
+        typeof student.source !== 'string' || !student.source.trim()) {
       result.invalidProfileFields++;
     }
     // referrer_id and registered_by are required nullable fields in Student;
@@ -160,10 +165,29 @@ export function inspectLegacyStudentMaster(
       (!Number.isSafeInteger(student.paid_months) || (student.paid_months as number) < 0)) {
       result.invalidPaidMonths++;
     }
-    if (student.fee_amount_etb != null &&
-      (typeof student.fee_amount_etb !== 'number' ||
-        !Number.isFinite(student.fee_amount_etb) || student.fee_amount_etb < 0)) {
-      result.invalidFeeAmounts++;
+    if (student.fee_amount_etb != null) {
+      const fee = student.fee_amount_etb;
+      if (typeof fee !== 'number' || !Number.isFinite(fee) || fee < 0 ||
+          !Number.isSafeInteger(Math.round(fee * 100)) ||
+          Math.abs(fee * 100 - Math.round(fee * 100)) > 1e-7) {
+        result.invalidFeeAmounts++;
+      }
+    }
+
+    // Optional workflow text fields must be absent, null, or strings. Keep
+    // legacy text representations intact; normalization belongs in a later
+    // migration after a verified staging-format audit.
+    for (const field of [
+      'website_reply', 'website_replied_by', 'website_trial_link',
+      'remaining_lessons', 'preferred_start_time', 'preferred_end_time',
+      'preferred_time_note', 'leave_note', 'leave_reason_id',
+    ]) {
+      const value = student[field];
+      if (value != null && typeof value !== 'string') result.invalidWorkflowFields++;
+    }
+    for (const field of ['website_replied_at', 'left_at', 'approved_at']) {
+      const value = student[field];
+      if (value != null && !validDate(value)) result.invalidLifecycleTimestamps++;
     }
   }
 
@@ -182,6 +206,8 @@ export function inspectLegacyStudentMaster(
     result.invalidCreatedAt === 0 &&
     result.invalidStartDates === 0 &&
     result.invalidPaidMonths === 0 &&
-    result.invalidFeeAmounts === 0;
+    result.invalidFeeAmounts === 0 &&
+    result.invalidWorkflowFields === 0 &&
+    result.invalidLifecycleTimestamps === 0;
   return result;
 }

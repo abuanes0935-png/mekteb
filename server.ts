@@ -3955,6 +3955,14 @@ async function startServer() {
       res.status(400).json({ error: 'Student name required' });
       return;
     }
+    const cleanReferrerId = perms.registerStudents(role) && referrer_id != null && referrer_id !== ''
+      ? (typeof referrer_id === 'string' ? referrer_id.trim() : '')
+      : null;
+    if (perms.registerStudents(role) && referrer_id != null && referrer_id !== '' &&
+        (!cleanReferrerId || !db.accounts.some((account) => account.id === cleanReferrerId))) {
+      res.status(400).json({ error: 'Valid referrer account required' });
+      return;
+    }
     const cleanGroupId = group_id && db.groups.some((g) => g.id === group_id) ? group_id : null;
     const cleanCourseId = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
     const cleanStartDate = sanitizeDateYYYYMMDD(start_date) ?? new Date().toISOString().slice(0, 10);
@@ -3981,7 +3989,7 @@ async function startServer() {
       ustaz_id: null,
       course_id: cleanCourseId,
       status: 'pending',
-      referrer_id: perms.registerStudents(role) ? referrer_id || null : user.id,
+      referrer_id: perms.registerStudents(role) ? cleanReferrerId : user.id,
       registered_by: user.id,
       source: (source ?? '').trim().slice(0, 120),
       start_date: cleanStartDate,
@@ -4086,6 +4094,23 @@ async function startServer() {
       return;
     }
 
+    const cleanReferrerId = referrer_id == null || referrer_id === ''
+      ? null
+      : (typeof referrer_id === 'string' ? referrer_id.trim() : '');
+    if (referrer_id !== undefined && perms.registerStudents(role) && cleanReferrerId !== null &&
+        (!cleanReferrerId || !db.accounts.some((account) => account.id === cleanReferrerId))) {
+      res.status(400).json({ error: 'Valid referrer account required' });
+      return;
+    }
+    const cleanLeaveReasonId = leave_reason_id == null || leave_reason_id === ''
+      ? null
+      : (typeof leave_reason_id === 'string' ? leave_reason_id.trim() : '');
+    if (status === 'left' && leave_reason_id != null && leave_reason_id !== '' &&
+        (!cleanLeaveReasonId || !db.leaveReasons.some((reason) => reason.id === cleanLeaveReasonId))) {
+      res.status(400).json({ error: 'Valid leave reason required' });
+      return;
+    }
+
     const effectiveStatus = status && status !== st.status ? status : st.status;
     if (ustaz_id !== undefined) {
       const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
@@ -4153,10 +4178,10 @@ async function startServer() {
       }
 
       if (status === 'left') {
-        st.leave_reason_id = leave_reason_id || null;
+        st.leave_reason_id = cleanLeaveReasonId;
         st.leave_note = leave_note || null;
         st.left_at = new Date().toISOString();
-        const reason = db.leaveReasons.find((r) => r.id === leave_reason_id);
+        const reason = cleanLeaveReasonId ? db.leaveReasons.find((r) => r.id === cleanLeaveReasonId) : undefined;
         const group = db.groups.find((g) => g.id === st.group_id);
         if (reason?.counts_penalty && group?.supervisor_id && db.payrollSettings.supervisor_penalty > 0) {
           const penaltyAmount = db.payrollSettings.supervisor_penalty;
@@ -4198,7 +4223,7 @@ async function startServer() {
         st.course_id = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
       }
       if (referrer_id !== undefined && perms.registerStudents(role)) {
-        st.referrer_id = referrer_id || null;
+        st.referrer_id = cleanReferrerId;
       }
       if (source !== undefined) st.source = source.trim().slice(0, 120);
       if (start_date !== undefined) st.start_date = sanitizeDateYYYYMMDD(start_date);

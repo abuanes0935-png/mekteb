@@ -52,7 +52,7 @@ test('student patch access allows a supervisor schedule-only edit but not unrela
     fields: { preferred_start_time: '09:00' },
   });
   const profile = resolveStudentPatchAccess({
-    role: 'supervisor', userId: 'supervisor-1', student, groups, permissions,
+    role: 'supervisor', userId: 'supervisor-2', student, groups, permissions,
     fields: { full_name: 'Updated' },
   });
   assert.equal(schedule.allowed, true);

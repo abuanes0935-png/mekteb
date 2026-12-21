@@ -16,6 +16,7 @@ export interface StudentPatchFieldPresence {
   preferred_start_time?: unknown;
   preferred_end_time?: unknown;
   preferred_time_note?: unknown;
+  status?: unknown;
 }
 
 export interface StudentPatchPermissions {
@@ -28,6 +29,7 @@ export interface StudentPatchAccess {
   canEditScheduleOnly: boolean;
   hasNonScheduleUpdates: boolean;
   hasScheduleUpdates: boolean;
+  hasStatusUpdate: boolean;
   allowed: boolean;
 }
 
@@ -72,16 +74,17 @@ export function resolveStudentPatchAccess(input: {
     fields.preferred_start_time !== undefined ||
     fields.preferred_end_time !== undefined ||
     fields.preferred_time_note !== undefined;
+  const hasStatusUpdate = fields.status !== undefined;
+  const hasAnyUpdates = hasNonScheduleUpdates || hasScheduleUpdates || hasStatusUpdate;
 
   return {
     canEditFields,
     canEditScheduleOnly,
     hasNonScheduleUpdates,
     hasScheduleUpdates,
-    allowed:
-      (hasNonScheduleUpdates && !canEditFields) ||
-      (hasScheduleUpdates && !canEditFields && !canEditScheduleOnly)
-        ? false
-        : true,
+    hasStatusUpdate,
+    allowed: hasAnyUpdates &&
+      !(hasNonScheduleUpdates && !canEditFields) &&
+      !(hasScheduleUpdates && !canEditFields && !canEditScheduleOnly),
   };
 }

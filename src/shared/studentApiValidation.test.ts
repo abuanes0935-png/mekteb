@@ -69,3 +69,25 @@ test('rejects unknown group and course IDs independently', () => {
     { ok: false, error: 'VALID_COURSE_REQUIRED' },
   );
 });
+
+test('rejects non-string date and preferred-time fields before coercion', () => {
+  for (const field of ['start_date', 'preferred_start_time', 'preferred_end_time']) {
+    assert.deepEqual(validateStudentApiPayload({ [field]: { unexpected: true } }), {
+      ok: false,
+      error: `INVALID_${field.toUpperCase()}`,
+    });
+  }
+});
+
+test('rejects object and boolean fee/month values but allows numeric form values', () => {
+  for (const field of ['paid_months', 'fee_amount_etb']) {
+    for (const value of [true, false, {}, []]) {
+      assert.deepEqual(validateStudentApiPayload({ [field]: value }), {
+        ok: false,
+        error: `INVALID_${field.toUpperCase()}`,
+      });
+    }
+    assert.deepEqual(validateStudentApiPayload({ [field]: 2 }), { ok: true });
+    assert.deepEqual(validateStudentApiPayload({ [field]: '2' }), { ok: true });
+  }
+});

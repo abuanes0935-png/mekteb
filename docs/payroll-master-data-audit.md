@@ -327,3 +327,17 @@ Finance confirmed the following business rules:
 This decision establishes that both calculation methods are supported as alternatives selectable per source; it does not require applying both methods to the same commission award simultaneously. The actual ETB amounts, percentage rates, and percentage calculation bases remain to be defined.
 
 This records business rules only. It does not change runtime code, payroll records, database schema, production data, deployment, or merge.
+
+## Finance-confirmed registration commission eligibility and percentage base (2026-12-21)
+
+Finance confirmed the registration-commission threshold and percentage basis:
+
+- A new-student registration qualifies for registration commission only when the enrollment/payment covers **more than three months**. Exactly three months does not meet the “more than three months” threshold.
+- When percentage calculation is selected for this source, calculate the percentage from the **actual registration/tuition amount paid for the qualifying period of more than three months**, not from an assumed fee or an unpaid invoice.
+- The qualifying paid amount and covered period must be recorded as evidence on the commission record and retained in its approval snapshot.
+- Finance approval remains required before the commission is finalized.
+- The fixed-ETB method remains an available alternative; this threshold defines eligibility for registration commission and does not set the fixed amount or percentage rate.
+
+The precise treatment of discounts, refunds, partial payments, cancellations, and later extensions is not yet defined. Do not calculate commission on unpaid amounts or silently revise an approved commission if a payment is later refunded or reversed; require an auditable Finance adjustment.
+
+This records the confirmed rule only. It does not change runtime code, payroll records, database schema, production data, deployment, or merge.

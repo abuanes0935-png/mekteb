@@ -546,3 +546,15 @@ The payroll preflight is aggregate-only and does not expose account IDs or compe
 ## Student/account preflight regression coverage — 2026-12-21
 
 Expanded `src/db/studentAccountIdentityPreflight.test.ts` with synthetic fixtures for bidirectional disagreement (student `user_id` and account `student_id` point to different accounts), one account claimed by multiple students, one student claimed by multiple accounts, and whitespace-padded ownership identifiers. The preflight remains counts-only and read-only; no student or account identifiers are emitted. These tests strengthen the legacy-link exception detection but do not create a canonical SQL student table or establish production parity.
+
+
+## Student master preflight field-coverage hardening — 2026-12-21
+
+Extended `inspectLegacyStudentMaster` and its synthetic regression tests to cover fields that were present in the `Student` interface but were not previously part of the focused preflight's validation gate:
+
+- Required profile strings now reject blank/whitespace-only `phone` and `source` values (not just wrong types).
+- Optional workflow text fields (`website_reply`, `website_replied_by`, `website_trial_link`, `remaining_lessons`, preferred-time fields, and leave metadata) reject non-string values while preserving nullable legacy text.
+- Optional lifecycle timestamps (`website_replied_at`, `left_at`, `approved_at`) are checked with the same strict calendar-date validation used for existing timestamps.
+- `fee_amount_etb` must be non-negative, finite, safely representable in integer cents, and not contain fractional-cent values before a future SQL NUMERIC conversion.
+
+The new counters are aggregate-only and participate in `safeToApply`. These checks validate shape and basic precision only; they do not establish staging distributions, parent-ID completeness beyond the existing supplied sets, or production parity. No migration or production access was performed.

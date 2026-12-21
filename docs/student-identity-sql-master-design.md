@@ -592,3 +592,12 @@ Two remaining API hardening items were identified but deliberately not changed i
 - Several text fields call `.trim()` directly (`full_name`, `phone`, `source`, `remaining_lessons`, `leave_note`, and preferred-time note). A non-string JSON value may throw or be stored without the intended type validation, depending on the field and path.
 
 The repository currently has no clearly isolated HTTP test harness for these student routes comparable to the account and QR route tests. These remaining changes should be implemented with extracted, testable request validators and direct route tests rather than broad edits to `server.ts` without regression coverage. No source behavior, database, or production data was changed by this audit.
+
+
+### Student API payload validation hardening — 2026-12-21
+
+The student create and update handlers now run a shared payload type validator before accessing text fields or performing route mutations. It rejects non-object request bodies, non-string values for student text and reference-ID fields, and missing/blank supplied student names. Optional text/reference fields may still be null where the route supports clearing them.
+
+Both create and update now reject unknown non-empty group and course IDs with HTTP 400 rather than silently converting those IDs to null. Explicit null or empty group/course values retain the existing clear/unassigned semantics. The update route validates these references before changing status, referral bonuses, leave penalties, or student fields.
+
+Added `src/shared/studentApiValidation.ts` and focused tests, plus an npm test script and CI step. The latest CI run for this work is pending; no passing result is claimed yet. These checks validate the current JSON-backed routes only. They do not create SQL student foreign keys, move route authority, or modify production data.

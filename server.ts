@@ -5,7 +5,7 @@ import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
 import { isEnrollmentType } from './src/shared/enrollmentType.ts';
-import { validateStudentApiPayload } from './src/shared/studentApiValidation.ts';
+import { validateStudentApiPayload, validateStudentReferenceIds } from './src/shared/studentApiValidation.ts';
 import { resolveStudentAccountLink } from './src/shared/studentAccountLink.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
@@ -3969,16 +3969,20 @@ async function startServer() {
       res.status(400).json({ error: 'Valid referrer account required' });
       return;
     }
-    const cleanGroupId = typeof group_id === 'string' ? group_id.trim() || null : null;
-    const cleanCourseId = typeof course_id === 'string' ? course_id.trim() || null : null;
-    if (cleanGroupId && !db.groups.some((group) => group.id === cleanGroupId)) {
-      res.status(400).json({ error: 'Valid group required' });
+    const referenceValidation = validateStudentReferenceIds(
+      { group_id, course_id },
+      new Set(db.groups.map((group) => group.id)),
+      new Set(db.courses.map((course) => course.id)),
+    );
+    if (!referenceValidation.ok) {
+      res.status(400).json({
+        error: referenceValidation.error === 'VALID_GROUP_REQUIRED'
+          ? 'Valid group required'
+          : 'Valid course required',
+      });
       return;
     }
-    if (cleanCourseId && !db.courses.some((course) => course.id === cleanCourseId)) {
-      res.status(400).json({ error: 'Valid course required' });
-      return;
-    }
+    const { groupId: cleanGroupId, courseId: cleanCourseId } = referenceValidation;
     const cleanStartDate = sanitizeDateYYYYMMDD(start_date) ?? new Date().toISOString().slice(0, 10);
     const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
     const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months);
@@ -4130,18 +4134,20 @@ async function startServer() {
       return;
     }
 
-    const cleanGroupId = typeof group_id === 'string' ? group_id.trim() || null : null;
-    const cleanCourseId = typeof course_id === 'string' ? course_id.trim() || null : null;
-    if (group_id !== undefined && cleanGroupId &&
-        !db.groups.some((group) => group.id === cleanGroupId)) {
-      res.status(400).json({ error: 'Valid group required' });
+    const referenceValidation = validateStudentReferenceIds(
+      { group_id, course_id },
+      new Set(db.groups.map((group) => group.id)),
+      new Set(db.courses.map((course) => course.id)),
+    );
+    if (!referenceValidation.ok) {
+      res.status(400).json({
+        error: referenceValidation.error === 'VALID_GROUP_REQUIRED'
+          ? 'Valid group required'
+          : 'Valid course required',
+      });
       return;
     }
-    if (course_id !== undefined && cleanCourseId &&
-        !db.courses.some((course) => course.id === cleanCourseId)) {
-      res.status(400).json({ error: 'Valid course required' });
-      return;
-    }
+    const { groupId: cleanGroupId, courseId: cleanCourseId } = referenceValidation;
 
     const effectiveStatus = status && status !== st.status ? status : st.status;
     if (ustaz_id !== undefined) {

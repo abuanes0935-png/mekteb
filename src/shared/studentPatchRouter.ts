@@ -1,5 +1,5 @@
 import express, { type Request, type RequestHandler, type Response } from 'express';
-import type { AccountRecord, PayrollAdjustment, Role, Student } from './types.ts';
+import type { AccountRecord, NotificationItem, PayrollAdjustment, Role, Student } from './types.ts';
 import type { DatabaseState } from '../../server/store.ts';
 import { resolveStudentPatchAccess, type StudentPatchPermissions } from './studentPatchAuthorization.ts';
 import type { StudentApiPayloadValidation, StudentReferenceValidation } from './studentApiValidation.ts';
@@ -31,12 +31,7 @@ interface StudentPatchRouterDeps {
   sanitizeTimeHHMM: (value: unknown) => string | null;
   sanitizeFeeAmountEtb: (value: unknown) => number | null;
   makeId: (prefix: string) => string;
-  pushNotification: (db: DatabaseState, notification: {
-    user_id?: string | null;
-    title_en: string;
-    title_am: string;
-    link?: string | null;
-  }) => void;
+  pushNotification: (db: DatabaseState, notification: Omit<NotificationItem, 'id' | 'is_read' | 'created_at'>) => void;
   revokeUserLinksAndSessions: (
     db: DatabaseState,
     options: { studentId?: string | null; userId?: string | null },

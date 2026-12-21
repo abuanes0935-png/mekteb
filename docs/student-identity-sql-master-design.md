@@ -580,3 +580,15 @@ The student route sanitizer audit found two normalization hazards: JavaScript da
 ### Student API parent-reference validation — 2026-12-21
 
 The student create and update routes now validate supplied referral account IDs against the current account ID set before persisting them. Registration and update accept an omitted, null, or empty referral as an intentional no-referrer value; malformed or unknown non-empty IDs return HTTP 400. The update route also validates a supplied non-empty leave-reason ID against the leave-reason set before changing a student to `left`, and uses the normalized ID for both storage and penalty lookup. Referral references remain unrestricted by account role because the current business rules and writer paths do not establish one universal allowed role. These are API input checks against the currently loaded JSON domain; they do not constitute SQL foreign keys or a migration. No production data or schema was changed.
+
+
+### Student API route follow-up audit — 2026-12-21
+
+A follow-up source review of `POST /api/students` and `PATCH /api/students/:id` confirmed that the current branch contains the referral-account and leave-reason checks described above. The PATCH leave-reason check runs before status mutation and the normalized ID is used for the leave record and penalty lookup.
+
+Two remaining API hardening items were identified but deliberately not changed in this pass:
+
+- Supplied non-empty `group_id` and `course_id` values that do not resolve are currently converted to null. This can silently turn a malformed assignment into an unassigned student instead of returning HTTP 400.
+- Several text fields call `.trim()` directly (`full_name`, `phone`, `source`, `remaining_lessons`, `leave_note`, and preferred-time note). A non-string JSON value may throw or be stored without the intended type validation, depending on the field and path.
+
+The repository currently has no clearly isolated HTTP test harness for these student routes comparable to the account and QR route tests. These remaining changes should be implemented with extracted, testable request validators and direct route tests rather than broad edits to `server.ts` without regression coverage. No source behavior, database, or production data was changed by this audit.

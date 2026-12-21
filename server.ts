@@ -97,6 +97,7 @@ import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './
 import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
 import { createAccountPatchRouter } from './src/shared/accountPatchRouter.ts';
 import { createStudentRegistrationRouter } from './src/shared/studentRegistrationRouter.ts';
+import { createStudentPatchRouter } from './src/shared/studentPatchRouter.ts';
 import { createAccountDeleteRouter } from './src/shared/accountDeleteRouter.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
@@ -3954,297 +3955,27 @@ async function startServer() {
     upsertSqlTuitionRecord,
     onSqlMirrorError: (err) => console.error('[cloudsql:finance:student-create]', err),
   }));
-  app.patch('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
-    const role = req.activeRole!;
-    const user = req.authUser!;
-    const payloadValidation = validateStudentApiPayload(req.body);
-    if (!payloadValidation.ok) {
-      res.status(400).json({ error: payloadValidation.error });
-      return;
-    }
-    const db = loadDb();
-    const financeAdjustmentsToSync: PayrollAdjustment[] = [];
-    const st = db.students.find((s) => s.id === req.params.id);
-    if (!st) {
-      res.status(404).json({ error: 'Student not found' });
-      return;
-    }
-
-    const {
-      full_name,
-      phone,
-      group_id,
-      ustaz_id,
-      course_id,
-      referrer_id,
-      source,
-      status,
-      leave_reason_id,
-      leave_note,
-      start_date,
-      paid_months,
-      enrollment_type,
-      fee_amount_etb,
-      remaining_lessons,
-      preferred_start_time,
-      preferred_end_time,
-      preferred_time_note,
-    } = req.body as Partial<Student>;
-
-    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
-      res.status(400).json({ error: 'Invalid enrollment type' });
-      return;
-    }
-
-    if (status !== undefined && !isStudentStatus(status)) {
-      res.status(400).json({ error: 'Invalid student status' });
-      return;
-    }
-
-    const patchAccess = resolveStudentPatchAccess({
-      role,
-      userId: user.id,
-      student: st,
-      groups: db.groups,
-      fields: req.body as Partial<Student>,
-      permissions: perms,
-    });
-    const {
-      canEditFields,
-      canEditScheduleOnly,
-      hasNonScheduleUpdates,
-      hasScheduleUpdates,
-    } = patchAccess;
-
-    if (!patchAccess.allowed) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-
-    const cleanReferrerId = referrer_id == null || referrer_id === ''
-      ? null
-      : (typeof referrer_id === 'string' ? referrer_id.trim() : '');
-    if (referrer_id !== undefined && perms.registerStudents(role) && cleanReferrerId !== null &&
-        (!cleanReferrerId || !db.accounts.some((account) => account.id === cleanReferrerId))) {
-      res.status(400).json({ error: 'Valid referrer account required' });
-      return;
-    }
-    const cleanLeaveReasonId = leave_reason_id == null || leave_reason_id === ''
-      ? null
-      : (typeof leave_reason_id === 'string' ? leave_reason_id.trim() : '');
-    if (status === 'left' && leave_reason_id != null && leave_reason_id !== '' &&
-        (!cleanLeaveReasonId || !db.leaveReasons.some((reason) => reason.id === cleanLeaveReasonId))) {
-      res.status(400).json({ error: 'Valid leave reason required' });
-      return;
-    }
-
-    const referenceValidation = validateStudentReferenceIds(
-      { group_id, course_id },
-      new Set(db.groups.map((group) => group.id)),
-      new Set(db.courses.map((course) => course.id)),
-    );
-    if (!referenceValidation.ok) {
-      res.status(400).json({
-        error: referenceValidation.error === 'VALID_GROUP_REQUIRED'
-          ? 'Valid group required'
-          : 'Valid course required',
-      });
-      return;
-    }
-    const { groupId: cleanGroupId, courseId: cleanCourseId } = referenceValidation;
-
-    const effectiveStatus = status && status !== st.status ? status : st.status;
-    if (ustaz_id !== undefined) {
-      const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
-      if (nextUstazId) {
-        if (effectiveStatus !== 'approved') {
-          res.status(400).json({ error: 'USTAZ_REQUIRES_FINANCE_APPROVAL' });
-          return;
-        }
-        const validUstaz = db.accounts.some(
-          (a) => a.id === nextUstazId && a.is_active && a.roles.includes('ustaz')
-        );
-        if (!validUstaz) {
-          res.status(400).json({ error: 'Valid active Ustaz account required' });
-          return;
-        }
-      }
-    }
-
-    if (status && status !== st.status) {
-      if ((status === 'approved' || status === 'cancelled') && !perms.approveStudentRegistration(role)) {
-        res.status(403).json({ error: 'Forbidden' });
-        return;
-      }
-      if (status === 'left' && !perms.markStudentLeft(role)) {
-        res.status(403).json({ error: 'Forbidden' });
-        return;
-      }
-
-      const prevStatus = st.status;
-      st.status = status;
-
-      if (status === 'approved' && prevStatus === 'pending') {
-        st.approved_at = new Date().toISOString();
-        if (st.referrer_id) {
-          const refAccount = db.accounts.find((a) => a.id === st.referrer_id);
-          const refRole = refAccount?.roles?.[0];
-          const amount =
-            (refRole && db.payrollSettings?.referral_by_role?.[refRole]) ??
-            db.payrollSettings?.referral_default ??
-            150;
-          if (amount > 0) {
-            const adj: PayrollAdjustment = {
-              id: makeId('adj'),
-              user_id: st.referrer_id,
-              month: st.approved_at.slice(0, 7),
-              type: 'bonus',
-              source: 'referral',
-              amount,
-              reason: `Approved student referral: ${st.full_name}`,
-              student_id: st.id,
-              waived: false,
-              created_by: user.id,
-              created_at: new Date().toISOString(),
-            };
-            db.payrollAdjustments.unshift(adj);
-            financeAdjustmentsToSync.push(adj);
-            pushNotification(db, {
-              user_id: st.referrer_id,
-              title_en: `Referral bonus (${amount} ETB) added for ${st.full_name}`,
-              title_am: `ለ${st.full_name} የሪፈራል ጉርሻ (${amount} ብር) ተጨምሯል`,
-              link: '/payroll',
-            });
-          }
-        }
-      }
-
-      if (status === 'left') {
-        st.leave_reason_id = cleanLeaveReasonId;
-        st.leave_note = leave_note || null;
-        st.left_at = new Date().toISOString();
-        const reason = cleanLeaveReasonId ? db.leaveReasons.find((r) => r.id === cleanLeaveReasonId) : undefined;
-        const group = db.groups.find((g) => g.id === st.group_id);
-        if (reason?.counts_penalty && group?.supervisor_id && db.payrollSettings.supervisor_penalty > 0) {
-          const penaltyAmount = db.payrollSettings.supervisor_penalty;
-          const penaltyAdj: PayrollAdjustment = {
-            id: makeId('adj'),
-            user_id: group.supervisor_id,
-            month: st.left_at.slice(0, 7),
-            type: 'deduction',
-            source: 'penalty',
-            amount: penaltyAmount,
-            reason: `Student left (${reason.name_en}): ${st.full_name}`,
-            student_id: st.id,
-            waived: false,
-            created_by: user.id,
-            created_at: new Date().toISOString(),
-          };
-          db.payrollAdjustments.unshift(penaltyAdj);
-          financeAdjustmentsToSync.push(penaltyAdj);
-          pushNotification(db, {
-            user_id: group.supervisor_id,
-            title_en: `Supervisor penalty (${penaltyAmount} ETB) recorded for ${st.full_name}`,
-            title_am: `ለ${st.full_name} የሱፐርቫይዘር ቅጣት (${penaltyAmount} ብር) ተመዝግቧል`,
-            link: '/payroll',
-          });
-        }
-      }
-    } else if (!canEditFields && !canEditScheduleOnly) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-
-    if (canEditFields) {
-      if (full_name !== undefined) st.full_name = full_name.trim().slice(0, 140);
-      if (phone !== undefined) st.phone = phone.trim().slice(0, 40);
-      if (group_id !== undefined) st.group_id = cleanGroupId;
-      if (course_id !== undefined) st.course_id = cleanCourseId;
-      if (referrer_id !== undefined && perms.registerStudents(role)) {
-        st.referrer_id = cleanReferrerId;
-      }
-      if (source !== undefined) st.source = source.trim().slice(0, 120);
-      if (start_date !== undefined) st.start_date = sanitizeDateYYYYMMDD(start_date);
-      if (paid_months !== undefined) st.paid_months = sanitizePaidMonths(paid_months);
-      if (enrollment_type !== undefined) st.enrollment_type = sanitizeEnrollmentType(enrollment_type);
-      if (fee_amount_etb !== undefined) st.fee_amount_etb = sanitizeFeeAmountEtb(fee_amount_etb);
-      if (remaining_lessons !== undefined) {
-        st.remaining_lessons = (remaining_lessons ?? '').trim().slice(0, 500) || null;
-      }
-    }
-
-    if (canEditFields || canEditScheduleOnly) {
-      if (preferred_start_time !== undefined) {
-        st.preferred_start_time = sanitizeTimeHHMM(preferred_start_time);
-      }
-      if (preferred_end_time !== undefined) {
-        st.preferred_end_time = sanitizeTimeHHMM(preferred_end_time);
-      }
-      if (preferred_time_note !== undefined) {
-        st.preferred_time_note = (preferred_time_note ?? '').trim().slice(0, 200) || null;
-      }
-      if (ustaz_id !== undefined) {
-        const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
-        const changed = st.ustaz_id !== nextUstazId;
-        if (changed && st.user_id) {
-          db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
-            (a) => !(a.student_user_id === st.user_id && a.ustaz_id !== nextUstazId)
-          );
-        }
-        st.ustaz_id = nextUstazId;
-        if (changed && nextUstazId) {
-          const ustazAcc = db.accounts.find((a) => a.id === nextUstazId);
-          const ustazName = ustazAcc?.full_name || 'Ustaz';
-          const grp = st.group_id ? db.groups.find((g) => g.id === st.group_id) : undefined;
-          const supAcc = grp?.supervisor_id
-            ? db.accounts.find((a) => a.id === grp.supervisor_id)
-            : undefined;
-          const supName = supAcc?.full_name || null;
-
-          if (st.user_id) {
-            pushNotification(db, {
-              user_id: st.user_id,
-              title_en: `Assigned Ustaz: ${ustazName}${supName ? ` · Supervisor: ${supName}` : ''}`,
-              title_am: `የተመደበልዎ ኡስታዝ፦ ${ustazName}${supName ? ` · ተቆጣጣሪ፦ ${supName}` : ''}`,
-              link: '/meetings',
-            });
-          }
-          if (grp?.supervisor_id) {
-            pushNotification(db, {
-              user_id: grp.supervisor_id,
-              title_en: `Student ${st.full_name} (${grp.name}) assigned to Ustaz ${ustazName}`,
-              title_am: `ተማሪ ${st.full_name} (${grp.name}) ለኡስታዝ ${ustazName} ተመድቧል`,
-              link: '/students',
-            });
-          }
-          pushNotification(db, {
-            user_id: nextUstazId,
-            title_en: `Student assigned to you: ${st.full_name}${supName ? ` (Supervisor: ${supName})` : ''}`,
-            title_am: `አዲስ ተማሪ ተመድቦልዎታል፦ ${st.full_name}${supName ? ` (ተቆጣጣሪ፦ ${supName})` : ''}`,
-            link: '/students',
-          });
-        }
-      }
-    }
-
-    if (st.status === 'left' || st.status === 'cancelled') {
-      st.ustaz_id = null;
-      db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
-        (a) => a.student_id !== st.id && (!st.user_id || a.student_user_id !== st.user_id)
-      );
-      revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
-    }
-    saveDb();
-    for (const adjustment of financeAdjustmentsToSync) {
-      void upsertSqlAdjustment(adjustment).catch((err) =>
-        console.error('[cloudsql:finance:student-status-adjustment]', err)
-      );
-    }
-    void upsertSqlTuitionRecord(st, db.courses, user.id).catch((err) =>
-      console.error('[cloudsql:finance:student-patch]', err)
-    );
-    res.json({ student: st });
-  });
+  app.use(createStudentPatchRouter({
+    requireAuth,
+    loadDb,
+    saveDb,
+    permissions: perms,
+    validateStudentApiPayload,
+    validateStudentReferenceIds,
+    isEnrollmentType,
+    isStudentStatus,
+    sanitizeDateYYYYMMDD,
+    sanitizeEnrollmentType,
+    sanitizePaidMonths,
+    sanitizeTimeHHMM,
+    sanitizeFeeAmountEtb,
+    makeId,
+    pushNotification,
+    revokeUserLinksAndSessions,
+    upsertSqlAdjustment,
+    upsertSqlTuitionRecord,
+    onSqlMirrorError: (error, context) => console.error(`[cloudsql:finance:${context}]`, error),
+  }));
 
   app.delete('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.deleteStudents(req.activeRole!)) {

@@ -11,7 +11,7 @@ const student = {
   source: 'manual',
 } as Student;
 
-const groups = [{ id: 'group-1', supervisor_id: 'supervisor-1' }] as never;
+const groups = [{ id: 'group-1', supervisor_id: 'supervisor-9' }] as never;
 const permissions = {
   registerStudents: (role: string) => role === 'admin' || role === 'owner',
   assignStudentSchedules: (role: string) => role === 'admin' || role === 'owner' || role === 'supervisor',

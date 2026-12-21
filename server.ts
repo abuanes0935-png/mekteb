@@ -5,6 +5,7 @@ import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
 import { isEnrollmentType } from './src/shared/enrollmentType.ts';
+import { validateStudentApiPayload } from './src/shared/studentApiValidation.ts';
 import { resolveStudentAccountLink } from './src/shared/studentAccountLink.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
@@ -3930,6 +3931,11 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
+    const payloadValidation = validateStudentApiPayload(req.body);
+    if (!payloadValidation.ok) {
+      res.status(400).json({ error: payloadValidation.error });
+      return;
+    }
     const db = loadDb();
     const {
       full_name,
@@ -4021,6 +4027,11 @@ async function startServer() {
   app.patch('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     const user = req.authUser!;
+    const payloadValidation = validateStudentApiPayload(req.body);
+    if (!payloadValidation.ok) {
+      res.status(400).json({ error: payloadValidation.error });
+      return;
+    }
     const db = loadDb();
     const financeAdjustmentsToSync: PayrollAdjustment[] = [];
     const st = db.students.find((s) => s.id === req.params.id);

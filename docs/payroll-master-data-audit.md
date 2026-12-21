@@ -264,3 +264,21 @@ Still required before implementing commission calculations: define the amount or
 The confirmed deduction default remains commission-only; the agreed base salary is protected. If commission is insufficient, the affected deduction remains subject to Finance review rather than reducing base salary.
 
 This update records the two confirmed earning sources only. It does not change runtime behavior, payroll records, database schema, or production data.
+
+## Finance-confirmed commission attribution and split rule (2026-12-21)
+
+Finance confirmed that when more than one staff member contributes to a new-student registration, the administrator must be able to allocate that registration's commission among the contributing staff by percentage.
+
+Required safeguards:
+
+- The administrator records the eligible contributing staff accounts and each staff member's percentage share.
+- The total allocation must equal exactly 100% before the commission can be submitted for approval.
+- A single contributing staff member receives a 100% allocation.
+- The allocation is tied to the unique student/enrollment event and its commission record; the same event must not create duplicate commission awards.
+- The system records who created or changed the allocation, when, the previous and new shares, and the reason.
+- Changes after approval or payroll preparation must not silently rewrite an existing commission or prepared payroll snapshot. Any correction requires a separately authorized, auditable adjustment.
+- The percentage split determines each contributor's share of the calculated commission; it does not itself define the commission rate or fixed amount.
+
+Still undefined: eligible staff roles, the fixed amount or percentage used to calculate the total commission for each source, attribution evidence/approval, and monthly-performance scoring criteria. These must be defined before runtime calculation changes.
+
+This section records the approved allocation requirement only. It does not change runtime code, payroll records, database schema, production data, or deployment state.

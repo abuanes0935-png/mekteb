@@ -146,3 +146,41 @@ This is isolated preflight code and test coverage only. It is not wired into liv
 The pure payroll-run snapshot preflight now treats `prepared_by` as required preparation metadata. A missing, blank, or non-string preparation actor increments `inconsistentPreparationMetadata` and makes the snapshot unsafe to apply. This complements the existing required `prepared_at` timestamp check and the approval/payment actor and timestamp checks. A focused unit test covers a blank preparation actor.
 
 This is a validation-only guard: it does not infer or repair historical actor identity, alter existing payroll records, or authorize SQL cutover. Any affected legacy run must be quarantined for review rather than assigned a guessed actor. CI for commit `3f13c26fe740f9abb8feb80c52138cf28a8fdf0b` completed successfully for both `verify` and `postgres-migration-smoke`.
+
+## Payment-route idempotency and authority gap (2026-12-21)
+
+### Current route behavior verified in `server.ts`
+
+The inline `POST /api/payroll/runs/:id/pay` handler currently:
+
+1. checks `markPayrollPaid` permission;
+2. loads the payroll run from the JSON-backed application snapshot;
+3. accepts only a run whose current status is `approved`;
+4. mutates the run and each line to paid, adds the aggregate `PAYROLL:<runId>` finance transaction if absent, and creates staff notifications;
+5. calls `saveDb()` and returns a 503 if that save throws;
+6. starts `upsertSqlPayrollRun(run)` asynchronously and returns `{ run }` without awaiting the SQL mirror.
+
+The route does not read an `Idempotency-Key` header, does not call `buildPayrollPayCommand`, `claimFinanceIdempotency`, or `completeFinanceIdempotency`, and does not post the payroll run and ledger mirror inside one SQL transaction.
+
+### Consequences
+
+- The existence of the SQL idempotency helper and its PostgreSQL tests does not establish idempotency for this HTTP endpoint.
+- A successful HTTP response confirms the JSON save path, not completion of the asynchronous SQL mirror.
+- A retry after the JSON save succeeds but before the client receives the response may encounter a run already marked paid and return the current approval-state error rather than replaying the original success response.
+- The current helper's operation key is `payroll-pay:<runId>`; the request hash also includes the caller-provided idempotency key. A future route must define one stable retry contract and must not create a new key on retry.
+- The current payment-command validator rejects lines where deductions exceed gross pay, while the prepare route clamps net to zero. These cases must remain blocked pending an explicit Finance rule; do not silently alter payroll amounts.
+
+### Safe implementation gate
+
+Do not wire the existing helper into the current JSON-first route as a superficial patch. The idempotency claim, payroll state transition, ledger entry, and stored replay response must commit on the same SQL connection and transaction. That requires a reviewed SQL-authoritative payment service (or an equivalent durable outbox design with explicit recovery semantics) and a controlled cutover plan for the JSON snapshot.
+
+Before route integration, add HTTP/service-level tests proving:
+- first request pays exactly once and returns the persisted response;
+- concurrent requests with the same key cannot create duplicate payment/ledger effects;
+- same key with a different canonical request is rejected;
+- retry after a lost response replays the original result even though the run is already paid;
+- transaction rollback leaves neither a paid run, ledger posting, nor completed idempotency record;
+- authorization is checked before any financial write;
+- notifications are emitted once or are safely deduplicated.
+
+Until those gates are met, leave the live route unchanged. This is a source-level audit and implementation specification only; no production database was queried or changed, no runtime route was modified, and no deployment or merge was performed.

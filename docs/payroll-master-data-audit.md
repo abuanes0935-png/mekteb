@@ -236,3 +236,16 @@ A further inspection confirms the setting gap spans all current persistence laye
 - Demo seed data includes a penalty deduction, so the new rule must be applied consistently to demo data, API validation, prepared runs, and payment validation—not only to a settings dropdown.
 
 This means the safe implementation is a coordinated data-model/API/UI/SQL migration plus compatibility tests, not a UI-only toggle. Until that is done, the existing deduction calculation must not be described as commission-protected or as enforcing the new policy.
+
+## Commission-source boundary and next required business definition (2026-12-21)
+
+The source inspection found an important distinction that must be preserved before implementing the commission component:
+
+- Existing referral adjustments are stored as type 'bonus' and source 'referral'; they are currently aggregated into the bonuses field.
+- The application has no separate commission earning record, commission rate, commission basis, or commission amount on PayrollRunLine.
+- Therefore, the existing referral bonus must not be silently relabeled as commission, and a new commission amount must not be guessed from bonuses or deductions.
+- The confirmed policy can be implemented safely only after Finance defines what activity earns commission, which staff roles are eligible, and whether the amount is a fixed value or a percentage of a measurable base. These are calculation inputs, not merely UI labels.
+- The confirmed default remains commission-only deductions, with base salary protected. Existing referral bonuses remain separate unless Finance explicitly decides otherwise.
+- Until the commission source and calculation are defined, no runtime calculation, payroll setting, migration, or payment validator should be changed to pretend commission is available.
+
+This is a documentation-only clarification. It does not change runtime behavior, existing payroll records, schema, or production data.

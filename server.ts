@@ -3813,7 +3813,8 @@ async function startServer() {
     if (raw === undefined || raw === null || raw === '') return null;
     const s = String(raw).trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
-    return Number.isNaN(Date.parse(s)) ? null : s;
+    const parsed = new Date(`${s}T00:00:00.000Z`);
+    return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== s ? null : s;
   }
 
   function sanitizeTimeHHMM(raw: unknown): string | null {
@@ -3825,10 +3826,8 @@ async function startServer() {
   function sanitizePaidMonths(raw: unknown): number | null {
     if (raw === undefined || raw === null || raw === '') return null;
     const n = Number(raw);
-    if (!Number.isFinite(n)) return null;
-    const rounded = Math.trunc(n);
-    if (rounded < 0 || rounded > 120) return null;
-    return rounded;
+    if (!Number.isSafeInteger(n) || n < 0 || n > 120) return null;
+    return n;
   }
 
   function sanitizeFeeAmountEtb(raw: unknown): number | null {

@@ -116,6 +116,8 @@ export function inspectStudentParentDomains(
   checkRefs('student.group_id', snapshot.students, 'group_id', groups.ids, { nullable: true });
   checkRefs('student.course_id', snapshot.students, 'course_id', courses.ids, { nullable: true });
   checkRefs('student.ustaz_id', snapshot.students, 'ustaz_id', accounts.ids, { nullable: true, role: 'ustaz' });
+  checkRefs('student.referrer_id', snapshot.students, 'referrer_id', accounts.ids, { nullable: true });
+  checkRefs('student.registered_by', snapshot.students, 'registered_by', accounts.ids, { nullable: true });
   checkRefs('student.leave_reason_id', snapshot.students, 'leave_reason_id', leaveReasons.ids, { nullable: true });
   checkRefs('group.supervisor_id', snapshot.groups, 'supervisor_id', accounts.ids, { nullable: true, role: 'supervisor' });
   checkRefs('group.ustaz_id', snapshot.groups, 'ustaz_id', accounts.ids, { nullable: true, role: 'ustaz' });

@@ -619,3 +619,14 @@ The validator remains wired into the existing JSON-backed `POST /api/students` a
 - Keep the student master in JSON authority until the canonical SQL schema, relationship reconciliation, transaction boundaries, staging rehearsal, and explicit production approval are complete.
 
 No SQL student table or migration was created or applied. No production database or records were accessed or changed, and PR #5 remains draft and unmerged.
+
+
+### Student route HTTP-test seam review — 2026-12-21
+
+A focused inspection of the actual inline Express handlers confirms that extracting only the payload validator would not constitute HTTP coverage of the live routes. The current behavior that route tests must preserve is:
+
+- `POST /api/students`: `requireAuth` runs first, then registration/lead permission is checked (403) before payload validation (400). After validation, it reads the JSON store, validates enrollment/referral/group/course data, creates the student, pushes admin/owner notifications, saves JSON, and starts a best-effort SQL tuition mirror.
+- `PATCH /api/students/:id`: `requireAuth` runs first, then payload validation currently occurs before loading the student or evaluating field-level permissions. Consequently malformed payloads can return 400 before a missing-student 404 or an authorization 403; changing this order would be an API behavior change. After the permission checks it may alter student status, payroll adjustments, notifications, meeting assignments, login-link/session state, save JSON, and start best-effort SQL mirrors.
+- These handlers close over numerous application-specific permission, sanitizer, notification, persistence, and SQL-mirror functions in `server.ts`. A narrow route factory needs explicit dependency injection for those functions and must be mounted by the production server; a parallel test-only endpoint would not test the actual implementation.
+
+The next implementation should extract the actual POST/PATCH handlers behind a shared router factory, inject the current production functions unchanged, mount that factory at the existing `/api/students` path, and add ephemeral-server HTTP tests for authorization ordering, malformed payloads, valid creation/update, unknown references, and no mutation/side effects on rejection. Side-effect assertions should include save calls, payroll adjustments, notifications, meeting assignments, login-link/session state, and SQL mirror invocation. The refactor should not alter the current JSON source of truth or the existing asynchronous mirror semantics. This review did not change runtime code; no production data or database was accessed.

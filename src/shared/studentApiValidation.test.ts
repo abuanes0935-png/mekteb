@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateStudentApiPayload } from './studentApiValidation.ts';
+import { validateStudentApiPayload, validateStudentReferenceIds } from './studentApiValidation.ts';
 
 test('accepts a valid student payload and omitted optional fields', () => {
   assert.deepEqual(validateStudentApiPayload({ full_name: 'Amina', group_id: 'g1' }), { ok: true });
@@ -42,4 +42,30 @@ test('rejects non-string reference identifiers instead of coercing them', () => 
 
 test('allows null reference identifiers to explicitly clear optional links', () => {
   assert.deepEqual(validateStudentApiPayload({ group_id: null, course_id: null }), { ok: true });
+});
+
+test('normalizes valid group and course IDs and preserves explicit clears', () => {
+  const groups = new Set(['group-1']);
+  const courses = new Set(['course-1']);
+  assert.deepEqual(
+    validateStudentReferenceIds({ group_id: ' group-1 ', course_id: 'course-1' }, groups, courses),
+    { ok: true, groupId: 'group-1', courseId: 'course-1' },
+  );
+  assert.deepEqual(
+    validateStudentReferenceIds({ group_id: null, course_id: '' }, groups, courses),
+    { ok: true, groupId: null, courseId: null },
+  );
+});
+
+test('rejects unknown group and course IDs independently', () => {
+  const groups = new Set(['group-1']);
+  const courses = new Set(['course-1']);
+  assert.deepEqual(
+    validateStudentReferenceIds({ group_id: 'missing' }, groups, courses),
+    { ok: false, error: 'VALID_GROUP_REQUIRED' },
+  );
+  assert.deepEqual(
+    validateStudentReferenceIds({ course_id: 'missing' }, groups, courses),
+    { ok: false, error: 'VALID_COURSE_REQUIRED' },
+  );
 });

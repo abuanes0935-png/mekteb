@@ -158,3 +158,39 @@ test('student PATCH approval records referral bonus and mirrors accepted changes
     loads: 1, saves: 1, notifications: 1, adjustments: 1, tuitionMirrors: 1,
   });
 });
+
+
+test('student PATCH returns 404 for an unknown student without writing', async () => {
+  const fixture = makeFixture({ payloadValid: true });
+  await withRouter(fixture.router, async (baseUrl) => {
+    const response = await fetch(baseUrl + '/api/students/missing-student', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ full_name: 'Updated name' }),
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: 'Student not found' });
+  });
+  assert.deepEqual(fixture.counts(), {
+    loads: 1, saves: 0, notifications: 0, adjustments: 0, tuitionMirrors: 0,
+  });
+});
+
+test('student PATCH applies an authorized profile update and mirrors it', async () => {
+  const fixture = makeFixture({ payloadValid: true });
+  await withRouter(fixture.router, async (baseUrl) => {
+    const response = await fetch(baseUrl + '/api/students/student-1', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ full_name: 'Amina Updated', phone: '0912345678' }),
+    });
+    assert.equal(response.status, 200);
+    const payload = await response.json() as { student: Student };
+    assert.equal(payload.student.full_name, 'Amina Updated');
+    assert.equal(payload.student.phone, '0912345678');
+  });
+  assert.equal(fixture.db.students[0].full_name, 'Amina Updated');
+  assert.deepEqual(fixture.counts(), {
+    loads: 1, saves: 1, notifications: 0, adjustments: 0, tuitionMirrors: 1,
+  });
+});

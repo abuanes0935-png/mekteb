@@ -9,6 +9,9 @@ const TEXT_FIELDS = [
   'remaining_lessons',
   'preferred_time_note',
   'leave_note',
+  'start_date',
+  'preferred_start_time',
+  'preferred_end_time',
 ] as const;
 
 const REFERENCE_FIELDS = [
@@ -40,6 +43,13 @@ export function validateStudentApiPayload(input: unknown): StudentApiPayloadVali
   for (const field of REFERENCE_FIELDS) {
     const value = body[field];
     if (value !== undefined && value !== null && typeof value !== 'string') {
+      return { ok: false, error: `INVALID_${field.toUpperCase()}` };
+    }
+  }
+
+  for (const field of ['paid_months', 'fee_amount_etb'] as const) {
+    const value = body[field];
+    if (value !== undefined && value !== null && typeof value !== 'number' && typeof value !== 'string') {
       return { ok: false, error: `INVALID_${field.toUpperCase()}` };
     }
   }

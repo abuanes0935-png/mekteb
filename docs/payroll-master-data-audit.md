@@ -297,3 +297,16 @@ Required behavior:
 Still to be defined: the actual eligible role selections, commission amount/rate for each source, attribution evidence and approval authority, and monthly performance metrics/scoring. These remain configuration/business decisions; this approval does not set any role as eligible by default or establish a commission rate.
 
 This records the approved configuration requirement only. It does not change runtime code, existing commission or payroll records, database schema, production data, deployment, or merge.
+
+## Finance-confirmed initial commission-eligible roles (2026-12-21)
+
+Finance specified that the initial staff roles eligible to earn commission are:
+
+- Operator.
+- Supervisor.
+
+These roles are the approved initial eligible roles for the confirmed commission sources: new-student registration and monthly staff performance. The system must validate eligibility by the staff account's role at the relevant attribution/approval time. The previously approved administrator-configurable, source-specific eligibility controls remain in force: an authorized administrator may change eligibility for future awards with a required reason and append-only audit record. Such a change must not rewrite already-approved commission or prepared payroll snapshots.
+
+No other role is eligible by default unless an authorized administrator explicitly enables it under the audited settings process. This role decision does not define commission rates/amounts, attribution evidence, or monthly performance scoring.
+
+This records the initial role decision only. It does not change runtime code, payroll records, database schema, production data, deployment, or merge.

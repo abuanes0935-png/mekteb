@@ -198,3 +198,28 @@ Finance confirmed the following business requirement:
 - If the applicable commission is insufficient to cover deductions, do not silently deduct from protected base salary, clamp values, or carry the excess forward. Block or flag the payroll line for finance review until an authorized decision is recorded.
 
 Implementation note: this section records the confirmed business requirement only. It does not claim that runtime settings, audit history, or payroll calculation behavior have been implemented. The existing route and persistence architecture must be reviewed before changing runtime behavior.
+
+
+## Runtime settings implementation gap (2026-12-21)
+
+A follow-up source inspection of the current branch confirms the compensation-policy requirement is not yet represented in runtime code:
+
+- `PayrollSettings` currently contains only `referral_default`, `referral_by_role`, and `supervisor_penalty`. It has no deduction-basis or commission-protection setting.
+- `PUT /api/payroll/settings` validates and saves only those existing fields. It does not require a change reason and does not append a policy-change audit record.
+- The Payroll page settings form initializes, loads, and submits only those same three fields; there is no administrator control for selecting the deduction basis.
+- `PayrollRun` and `PayrollRunLine` do not retain a snapshot of the payroll settings or deduction basis used when the run was prepared. A later settings change therefore cannot currently be distinguished from the rules used for an older run.
+- The current prepare route aggregates all non-waived deductions into one `deductions` amount and calculates `net = Math.max(0, base + bonuses - deductions)`. It does not distinguish commission from base salary as a deduction source. The current line model also does not have a separate commission amount.
+
+### Required implementation sequence
+
+1. Define the exact administrator-selectable deduction-basis options before coding. The confirmed default is commission only; the alternatives must be explicit so the system cannot accidentally treat base salary as commission.
+2. Add validated settings with a safe default and backward-compatible loading for existing stored settings.
+3. Add a required reason and an append-only audit history for each policy change, recording actor, timestamp, previous value, and new value. Restrict changes to the existing authorized payroll-settings permission (or a narrower permission if the permission model supports it).
+4. Define and implement commission as a distinct payroll component, including its source and calculation rules. Do not infer commission from the existing `bonuses` total because bonuses and commission are not necessarily the same business concept.
+5. Snapshot the selected deduction basis and relevant commission calculation inputs into each prepared payroll run. Re-preparing an unapproved run may use the current setting; approved or paid runs must remain unchanged.
+6. Validate that deductions cannot reduce protected base salary under the default commission-only policy. If commission is insufficient, block/flag the affected line for Finance review; do not silently clamp, shift, or carry excess deductions.
+7. Add tests for legacy settings defaults, permission denial, audit history, commission-only calculation, insufficient commission, policy changes between runs, and immutability of approved/paid runs.
+
+### Implementation boundary
+
+This inspection did not modify runtime code, settings, payroll records, database schema, or production data. The audit document is the only intended change in this follow-up. Runtime implementation remains pending the explicit definition of the alternative deduction-basis options.

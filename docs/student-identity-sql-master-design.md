@@ -565,3 +565,8 @@ The new counters are aggregate-only and participate in `safeToApply`. These chec
 A follow-up comparison of the actual `Student` interface with `inspectStudentParentDomains` found that `referrer_id` and `registered_by` were type-checked by the student-master preflight but were not yet reconciled against the account parent ID set. Added exact-ID account-reference checks for both fields, allowing explicit null values as the current interface does. No role restriction is inferred because the live source does not establish one universal role for either relationship.
 
 Synthetic tests now cover valid account links, missing referrer IDs and malformed registrar IDs. The checks remain aggregate-only; they expose counts, not source identifiers. This closes that specific parent-link coverage gap but does not establish a complete staging or production snapshot reconciliation. No migration or production access was performed.
+
+
+### Website reply actor parent-reference preflight — 2026-12-21
+
+A source-route audit confirmed that `website_replied_by` is populated with the authenticated account ID (`user.id` / staff `userId`) by the website reply endpoint and support-call reply flows. It is therefore an account reference, unlike a free-form display label. The read-only student parent-domain preflight now checks every non-null `Student.website_replied_by` against the account ID domain. Null remains valid for unreplied or legacy records. This check does not impose a role restriction because the reviewed writers establish account identity but do not establish one universal role for every reply path. A missing actor account blocks `safeToApply`. No schema migration, production query, or data mutation was performed.

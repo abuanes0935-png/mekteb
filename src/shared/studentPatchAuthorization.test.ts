@@ -81,4 +81,23 @@ test('student patch access leaves status-only requests for the dedicated status 
   assert.equal(statusOnly.allowed, true);
   assert.equal(statusOnly.hasNonScheduleUpdates, false);
   assert.equal(statusOnly.hasScheduleUpdates, false);
+  assert.equal(statusOnly.hasStatusUpdate, false);
+});
+
+test('student patch access rejects an empty request instead of treating it as a status-only update', () => {
+  const empty = resolveStudentPatchAccess({
+    role: 'admin', userId: 'admin-1', student, groups, permissions,
+    fields: {},
+  });
+  assert.equal(empty.hasStatusUpdate, false);
+  assert.equal(empty.allowed, false);
+});
+
+test('student patch access permits status-only requests for downstream status permission checks', () => {
+  const statusOnly = resolveStudentPatchAccess({
+    role: 'ustaz', userId: 'ustaz-1', student, groups, permissions,
+    fields: { status: 'approved' },
+  });
+  assert.equal(statusOnly.hasStatusUpdate, true);
+  assert.equal(statusOnly.allowed, true);
 });

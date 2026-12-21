@@ -152,6 +152,8 @@ jobs:
         run: npm run test:student-api-validation
       - name: Student registration route HTTP tests
         run: npm run test:student-registration-router
+      - name: Student patch authorization tests
+        run: npm run test:student-patch-authorization
       - name: Student-linked record migration preflight tests
         run: npm run test:student-relations-preflight
       - name: Student master migration preflight tests

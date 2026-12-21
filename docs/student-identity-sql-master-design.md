@@ -604,3 +604,18 @@ Added `src/shared/studentApiValidation.ts` and focused tests, plus an npm test s
 
 
 The group/course reference checks were subsequently extracted into `validateStudentReferenceIds`, shared by the create and update handlers. Its tests cover valid trimmed IDs, explicit clears, and unknown group/course IDs independently. The CI run for the current follow-up commit has not yet been returned; this is not yet a verified green build.
+
+
+### Student API date/time and numeric payload validation — 2026-12-21
+
+The shared `validateStudentApiPayload` guard now also rejects non-string values for `start_date`, `preferred_start_time`, and `preferred_end_time`, and rejects object/array/boolean values for `paid_months` and `fee_amount_etb`. Numeric values and numeric form strings remain accepted here; domain range, date-calendar, time-format, and cent-precision rules continue to be enforced by the existing sanitizers and master preflight rather than this shape validator. Regression tests cover malformed date/time values and invalid numeric JSON types.
+
+The validator remains wired into the existing JSON-backed `POST /api/students` and `PATCH /api/students/:id` handlers. The latest branch head at this documentation update is `f1d1d48fd7ad903c5726e009273f2beb0991623e`; its CI run `50773224851` completed successfully for both `verify` and `postgres-migration-smoke`. This is a unit/type-validation and migration-smoke result, not direct HTTP integration coverage of the student endpoints.
+
+### Remaining student API verification work
+
+- Add direct HTTP tests against the actual `POST /api/students` and `PATCH /api/students/:id` route implementations, including authorization ordering and proof that rejected payloads cause no student, payroll, notification, or SQL-mirror side effects.
+- Preserve the existing authorization contract while extracting test seams; do not test a duplicate or test-only route and describe it as coverage of the live endpoints.
+- Keep the student master in JSON authority until the canonical SQL schema, relationship reconciliation, transaction boundaries, staging rehearsal, and explicit production approval are complete.
+
+No SQL student table or migration was created or applied. No production database or records were accessed or changed, and PR #5 remains draft and unmerged.

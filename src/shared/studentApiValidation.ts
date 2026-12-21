@@ -46,3 +46,21 @@ export function validateStudentApiPayload(input: unknown): StudentApiPayloadVali
 
   return { ok: true };
 }
+
+export type StudentReferenceValidation =
+  | { ok: true; groupId: string | null; courseId: string | null }
+  | { ok: false; error: 'VALID_GROUP_REQUIRED' | 'VALID_COURSE_REQUIRED' };
+
+export function validateStudentReferenceIds(
+  input: { group_id?: unknown; course_id?: unknown },
+  validGroupIds: ReadonlySet<string>,
+  validCourseIds: ReadonlySet<string>,
+): StudentReferenceValidation {
+  const groupId = typeof input.group_id === 'string' ? input.group_id.trim() || null : null;
+  const courseId = typeof input.course_id === 'string' ? input.course_id.trim() || null : null;
+
+  if (groupId && !validGroupIds.has(groupId)) return { ok: false, error: 'VALID_GROUP_REQUIRED' };
+  if (courseId && !validCourseIds.has(courseId)) return { ok: false, error: 'VALID_COURSE_REQUIRED' };
+
+  return { ok: true, groupId, courseId };
+}

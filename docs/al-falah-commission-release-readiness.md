@@ -32,7 +32,7 @@ The latest reviewed head `da0316526c266d598759ddad39fce4b97b92dd46` completed bo
 - Pull-request PostgreSQL migration smoke tests: included in run `51123695579` — success.
 - Push verify and PostgreSQL migration smoke tests: run `51123682154` — success.
 
-The PostgreSQL smoke job includes disposable-database application and integrity checks for the commission ledger and the staff employment/role-history migrations. These CI checks do not run migrations against production.
+The PostgreSQL smoke job includes disposable-database application and integrity checks for the commission ledger and the staff employment/role-history migrations. These CI checks do not run migrations against production. Subsequent commits on this review branch add source-event correction, refund-policy safeguards and the Finance/Admin audit viewer; those changes must also pass both PR checks on the exact current head before merge.
 
 ## Mandatory gates before production activation
 

@@ -249,6 +249,8 @@ jobs:
         run: npm run test:commission-scope
       - name: Commission API route tests
         run: npm run test:commission-router
+      - name: Staff employment schema migration tests
+        run: npm run test:staff-employment-schema
       - name: Finance role access regression tests
         run: npm run test:finance-role-access
       - name: Finance reconciliation tests

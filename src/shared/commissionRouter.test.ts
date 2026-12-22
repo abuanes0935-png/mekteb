@@ -226,6 +226,9 @@ test('duplicate commission earning idempotency is returned as a conflict, not a 
       id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
       effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
     }] };
+    if (sql.includes('FROM staff_employment_records')) return { rows: [{
+      employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active', role: 'operator',
+    }] };
     if (sql.includes('INSERT INTO commission_earnings')) return { rows: [] };
     return { rows: [] };
   });
@@ -233,8 +236,7 @@ test('duplicate commission earning idempotency is returned as a conflict, not a 
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
-        employee_id: 'staff-a', role: 'operator', employment_start_date: '2026-01-01',
-        contribution_evidence: 'Registration and onboarding record', share_basis_points: 10000,
+        employee_id: 'staff-a', contribution_evidence: 'Registration and onboarding record', share_basis_points: 10000,
       }] }),
     });
     assert.equal(response.status, 409);
@@ -302,4 +304,112 @@ test('commission source-event queue is available to Finance only and does not ex
     assert.equal(response.status, 403);
     assert.equal(queryCount, beforeStaffRequest);
   } finally { await staffApi.close(); }
+});
+
+test('commission earning eligibility uses server employment records and assigned SQL roles, not client claims', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
+      student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'proof-1',
+      verified_amount_etb: '500.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
+      id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
+      effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
+    }] };
+    if (sql.includes('FROM staff_employment_records')) return { rows: [{
+      employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active', role: 'operator',
+    }] };
+    if (sql.includes('INSERT INTO commission_earnings')) return { rows: [{ id: 'earning-1', employee_role: 'operator' }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
+        employee_id: 'staff-a', role: 'admin', employment_start_date: '1900-01-01',
+        contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+      }] }),
+    });
+    assert.equal(response.status, 201);
+    const insert = statements.find((sql) => sql.includes('INSERT INTO commission_earnings')) ?? '';
+    assert.match(insert, /employment_snapshot/);
+    const employmentQuery = statements.find((sql) => sql.includes('FROM staff_employment_records')) ?? '';
+    assert.match(employmentQuery, /app_account_roles/);
+    assert.match(employmentQuery, /ar\.role = ANY/);
+  } finally { await api.close(); }
+});
+
+test('commission earning is rejected when staff employment start date is later than the event', async () => {
+  let earningWrites = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
+      student_id: 'student-1', event_at: '2026-01-02T00:00:00.000Z', evidence_reference: 'proof-1',
+      verified_amount_etb: '500.00', verified_at: '2026-01-03T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
+      id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
+      effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
+    }] };
+    if (sql.includes('FROM staff_employment_records')) return { rows: [{
+      employment_start_date: '2026-01-03', employment_end_date: null, employment_status: 'active', role: 'operator',
+    }] };
+    if (sql.includes('INSERT INTO commission_earnings')) earningWrites += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
+        employee_id: 'staff-a', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+      }] }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'CONTRIBUTOR_NOT_ELIGIBLE');
+    assert.equal(earningWrites, 0);
+  } finally { await api.close(); }
+});
+
+test('Finance employment master saves verified dates and an append-only change record', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT id FROM app_accounts')) return { rows: [{ id: 'staff-a' }] };
+    if (sql.includes('SELECT employment_start_date::text AS employment_start_date')) return { rows: [] };
+    if (sql.includes('INSERT INTO staff_employment_records')) return { rows: [{
+      employee_id: 'staff-a', employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active',
+    }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/employment', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: 'staff-a', employment_start_date: '2026-01-01',
+        employment_end_date: null, employment_status: 'active', reason: 'Verified personnel file',
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO staff_employment_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('resigned or terminated staff employment requires a real end date', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => { if (sql.includes('INSERT INTO staff_employment_records')) writes += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(api.url + '/api/commission/employment', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: 'staff-a', employment_start_date: '2026-01-01',
+        employment_end_date: null, employment_status: 'resigned', reason: 'Exit record',
+      }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
 });

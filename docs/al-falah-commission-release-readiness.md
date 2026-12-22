@@ -15,6 +15,7 @@
 - Source events have unique source identity, evidence reference, event date, Finance verification, cancellation/reversal controls, and audited status transitions.
 - A source event can create only one commission earning batch. Contributor allocation totals exactly 10,000 basis points; per-contributor cent rounding uses a deterministic employee-ID order.
 - Commission earnings store immutable rule, event/payment-verifier and employment/role snapshots.
+- No minimum service-duration waiting period is applied. Eligibility is tied to the actual employment start date, effective-dated eligible role, contribution evidence and verified qualifying event.
 - Employment start/end dates and staff status are Finance/Admin-maintained with reasoned audit history. Account creation dates are not used as a substitute for employment start dates.
 - Effective-dated staff role assignments are separately recorded with HR evidence reference and audit history. Commission generation requires the exact assignment valid on the business-event date; current account roles are not treated as historical proof.
 - Finance/Admin UI supports rule administration, employment records, role periods, source-event entry/verification, contributor allocation, pending earnings review, and adjustment approval.

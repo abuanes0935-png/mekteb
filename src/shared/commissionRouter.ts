@@ -58,8 +58,8 @@ export function createCommissionRouter(deps: {
     try {
       const rows = await deps.withTransaction(async (client) => {
         const q = scope.scope === 'all'
-          ? await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason FROM commission_earnings ORDER BY created_at DESC LIMIT 500')
-          : await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason FROM commission_earnings WHERE employee_id = $1 ORDER BY created_at DESC LIMIT 500', [scope.employeeId]);
+          ? await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason, employment_snapshot FROM commission_earnings ORDER BY created_at DESC LIMIT 500')
+          : await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason, employment_snapshot FROM commission_earnings WHERE employee_id = $1 ORDER BY created_at DESC LIMIT 500', [scope.employeeId]);
         return q.rows;
       });
       return res.json({ records: rows, scope: scope.scope });
@@ -438,7 +438,7 @@ export function createCommissionRouter(deps: {
              FROM staff_employment_records e
              JOIN app_accounts account ON account.id=e.employee_id AND account.deleted_at IS NULL
              JOIN app_account_roles ar ON ar.user_id=e.employee_id
-             WHERE e.employee_id=$1 AND ar.role = ANY($2::text[])
+             WHERE e.employee_id=$1 AND account.is_active=TRUE AND ar.role = ANY($2::text[])
              ORDER BY ar.role
              LIMIT 1
              FOR SHARE OF e, account, ar`,

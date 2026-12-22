@@ -79,7 +79,7 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
     <section className="space-y-3 border-t border-border pt-5">
       <div>
         <h3 className="text-sm font-semibold text-foreground">Commission review and approval</h3>
-        <p className="mt-1 text-xs text-muted-foreground">Finance/Admin review contribution, verified payment, applicable rule and employment snapshots. Approval or rejection is recorded with the reviewer and reason; already-reviewed earnings cannot be silently edited.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Finance/Admin review contribution, verified payment, applicable rule and employment snapshots. The role shown is the SQL account role at calculation time; verify the historical role from personnel evidence if roles changed. Approval or rejection is audited; already-reviewed earnings cannot be silently edited.</p>
       </div>
       {loading ? <p className="text-sm text-muted-foreground">Loading commission review queue…</p> : unavailable ? (
         <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">Commission review queue is unavailable.</p>

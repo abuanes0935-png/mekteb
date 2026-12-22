@@ -27,6 +27,10 @@ type ReviewableCommission = {
   } | null;
   employment_snapshot: {
     role?: Role;
+    role_assignment_id?: string;
+    role_effective_from?: string;
+    role_effective_to?: string | null;
+    role_evidence_reference?: string;
     employment_start_date?: string;
     employment_end_date?: string | null;
     employment_status?: string;
@@ -79,7 +83,7 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
     <section className="space-y-3 border-t border-border pt-5">
       <div>
         <h3 className="text-sm font-semibold text-foreground">Commission review and approval</h3>
-        <p className="mt-1 text-xs text-muted-foreground">Finance/Admin review contribution, verified payment, applicable rule and employment snapshots. The role shown is the SQL account role at calculation time; verify the historical role from personnel evidence if roles changed. Approval or rejection is audited; already-reviewed earnings cannot be silently edited.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Finance/Admin review contribution, verified payment, rule snapshot, employment record and the effective-dated role assignment that applied on the event date. Approval or rejection is audited; already-reviewed earnings cannot be silently edited.</p>
       </div>
       {loading ? <p className="text-sm text-muted-foreground">Loading commission review queue…</p> : unavailable ? (
         <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">Commission review queue is unavailable.</p>
@@ -100,7 +104,7 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
                   <td className="p-3">{item.contribution_evidence}</td>
                   <td className="p-3">{item.event_snapshot?.evidence_reference ?? 'Not available'}<br /><span className="text-muted-foreground">Received: {Number(item.event_snapshot?.verified_amount_etb ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB · {item.event_snapshot?.verified_at ? formatDate(item.event_snapshot.verified_at) : '—'}</span></td>
                   <td className="p-3">{item.rule_snapshot?.calculation_method === 'fixed_etb' ? `Fixed ${Number(item.rule_snapshot.fixed_amount_etb).toLocaleString()} ETB` : `${Number(item.rule_snapshot?.percentage_rate ?? 0).toLocaleString()}%`}<br /><span className="text-muted-foreground">{item.rule_snapshot?.source_type ?? '—'}</span></td>
-                  <td className="p-3">{item.employment_snapshot?.employment_status ?? 'Not available'}<br /><span className="text-muted-foreground">Start: {item.employment_snapshot?.employment_start_date ?? '—'} · End: {item.employment_snapshot?.employment_end_date ?? '—'} · Event: {item.employment_snapshot?.eligibility_event_date ?? '—'}</span></td>
+                  <td className="p-3">{item.employment_snapshot?.employment_status ?? 'Not available'} · Role: {item.employment_snapshot?.role ?? item.employee_role}<br /><span className="text-muted-foreground">Employment: {item.employment_snapshot?.employment_start_date ?? '—'} to {item.employment_snapshot?.employment_end_date ?? '—'} · Role period: {item.employment_snapshot?.role_effective_from ?? '—'} to {item.employment_snapshot?.role_effective_to ?? 'Open'} · Event: {item.employment_snapshot?.eligibility_event_date ?? '—'}</span><br /><span className="text-muted-foreground">Role evidence: {item.employment_snapshot?.role_evidence_reference ?? '—'}</span></td>
                   <td className="p-3"><div className="flex gap-2"><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'approved')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">{busyId === item.id ? 'Saving…' : 'Approve'}</button><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'rejected')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Reject</button></div></td>
                 </tr>
               ))}

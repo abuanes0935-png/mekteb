@@ -524,29 +524,71 @@ export function createCommissionRouter(deps: {
     } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
+  router.get('/adjustments', async (req: CommissionRequest, res) => {
+    const user = req.authUser, role = req.activeRole;
+    if (!user || !role || !user.is_active) return fail(res,401,'UNAUTHENTICATED');
+    const scope = resolveCommissionReadScope(role,user.id);
+    if (!scope.allowed) return fail(res,403,'FORBIDDEN');
+    try {
+      const adjustments = await deps.withTransaction(async (client) => {
+        const query = scope.scope === 'all'
+          ? await client.query(
+              `SELECT a.id,a.earning_id,a.adjustment_type,a.amount_etb,a.reason,a.evidence_reference,
+                      a.requested_by,a.approved_by,a.approved_at,a.created_at,
+                      e.employee_id,e.employee_role,e.calculated_amount_etb
+               FROM commission_adjustments a
+               JOIN commission_earnings e ON e.id=a.earning_id
+               ORDER BY a.created_at DESC LIMIT 500`
+            )
+          : await client.query(
+              `SELECT a.id,a.earning_id,a.adjustment_type,a.amount_etb,a.reason,a.evidence_reference,
+                      a.requested_by,a.approved_by,a.approved_at,a.created_at,
+                      e.employee_id,e.employee_role,e.calculated_amount_etb
+               FROM commission_adjustments a
+               JOIN commission_earnings e ON e.id=a.earning_id
+               WHERE e.employee_id=$1
+               ORDER BY a.created_at DESC LIMIT 500`,
+              [scope.employeeId]
+            );
+        return query.rows;
+      });
+      return res.json({ adjustments, scope: scope.scope });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   router.post('/adjustments', async (req: CommissionRequest, res) => {
-    const auth = actor(req, res); if (!auth) return;
+    const user = req.authUser, role = req.activeRole;
+    if (!user || !role || !user.is_active) return fail(res,401,'UNAUTHENTICATED');
+    const canManage = canManageCommissionRecords(role);
+    const scope = resolveCommissionReadScope(role,user.id);
+    if (!scope.allowed) return fail(res,403,'FORBIDDEN');
     const body = (req.body ?? {}) as Record<string, unknown>;
     const amount = cents(body.amount_etb);
     if (!validText(body.earning_id) || !['commission_increase','commission_decrease','refund','accounting'].includes(String(body.adjustment_type)) ||
         amount === null || amount <= 0 || !validText(body.reason,1000)) return fail(res,400,'INVALID_COMMISSION_ADJUSTMENT');
+    if (!canManage && !['commission_increase','accounting'].includes(String(body.adjustment_type))) {
+      return fail(res,403,'FORBIDDEN');
+    }
     const id = randomUUID();
     try {
       const adjustment = await deps.withTransaction(async (client) => {
-        const earning = await client.query('SELECT id,status FROM commission_earnings WHERE id=$1 FOR UPDATE',[body.earning_id]);
-        if (!earning.rows[0] || !['approved','settled'].includes(earning.rows[0].status)) throw new Error('EARNING_NOT_APPROVED');
+        const earning = await client.query('SELECT id,employee_id,status FROM commission_earnings WHERE id=$1 FOR UPDATE',[body.earning_id]);
+        const target = earning.rows[0];
+        if (!target || !['approved','settled'].includes(target.status)) throw new Error('EARNING_NOT_APPROVED');
+        if (!canManage && target.employee_id !== user.id) throw new Error('FORBIDDEN');
         const inserted = await client.query(
           `INSERT INTO commission_adjustments (id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by,approved_by,approved_at,created_at`,
-          [id,body.earning_id,body.adjustment_type,(amount/100).toFixed(2),body.reason,validText(body.evidence_reference,500)?body.evidence_reference:null,auth.user.id]
+          [id,body.earning_id,body.adjustment_type,(amount/100).toFixed(2),body.reason,validText(body.evidence_reference,500)?body.evidence_reference:null,user.id]
         );
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
-          [randomUUID(),auth.user.id,'adjustment_requested','adjustment',id,JSON.stringify({ earning_id:body.earning_id,amount_etb:amount/100 })]);
+          [randomUUID(),user.id,'adjustment_requested','adjustment',id,JSON.stringify({ earning_id:body.earning_id,amount_etb:amount/100,requester_scope:canManage?'management':'own' })]);
         return inserted.rows[0];
       });
       return res.status(201).json({ adjustment });
     } catch (error) {
       if ((error as Error).message === 'EARNING_NOT_APPROVED') return fail(res,409,'EARNING_NOT_APPROVED');
+      if ((error as Error).message === 'FORBIDDEN') return fail(res,403,'FORBIDDEN');
       return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
     }
   });

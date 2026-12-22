@@ -172,7 +172,9 @@ export function createCommissionRouter(deps: {
       const events = await deps.withTransaction(async (client) => (await client.query(
         `SELECT e.id,e.source_type,e.source_event_id,e.student_id,e.event_at,e.evidence_reference,
                 e.verified_amount_etb,e.currency,e.status,e.verified_by,e.verified_at,e.created_at,
-                COUNT(g.id)::int AS earnings_count
+                COUNT(g.id)::int AS earnings_count,
+                COUNT(g.id) FILTER (WHERE g.status='pending_review')::int AS pending_earnings_count,
+                COUNT(g.id) FILTER (WHERE g.status IN ('approved','settled','adjustment_required'))::int AS approved_earnings_count
          FROM commission_source_events e
          LEFT JOIN commission_earnings g ON g.source_event_id=e.id
          GROUP BY e.id

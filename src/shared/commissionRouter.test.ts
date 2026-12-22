@@ -100,3 +100,22 @@ test('commission rule retirement is audited and does not delete historical rows'
     assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
   } finally { await api.close(); }
 });
+
+test('refund approval cannot exceed the earning balance after prior approved refunds', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('FROM commission_adjustments a')) {
+      return { rows: [{ id: 'adj-2', earning_id: 'earning-1', adjustment_type: 'refund', amount_etb: '40.00', requested_by: 'staff-a', calculated_amount_etb: '50.00' }] };
+    }
+    if (sql.includes('SELECT COALESCE(SUM(amount_etb)')) return { rows: [{ refunded: '20.00' }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments/adj-2/approve', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'Refund verified' }),
+    });
+    assert.equal(response.status, 409);
+    assert.equal(statements.some((sql) => sql.includes('UPDATE commission_adjustments SET approved_by')), false);
+  } finally { await api.close(); }
+});

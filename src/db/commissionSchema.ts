@@ -95,7 +95,7 @@ export const commissionAdjustments = pgTable('commission_adjustments', {
   createdAt: commissionTimestamp('created_at').defaultNow().notNull(),
 }, (table) => [
   index('commission_adjustments_earning_idx').on(table.earningId, table.createdAt),
-  check('commission_adjustments_type_check', sql`${table.adjustmentType} IN ('refund','correction','accounting')`),
+  check('commission_adjustments_type_check', sql`${table.adjustmentType} IN ('commission_increase','commission_decrease','refund','accounting')`),
   check('commission_adjustments_amount_check', sql`${table.amountEtb} > 0`),
   check('commission_adjustments_approval_check', sql`(${table.approvedBy} IS NULL AND ${table.approvedAt} IS NULL) OR (${table.approvedBy} IS NOT NULL AND ${table.approvedAt} IS NOT NULL)`),
 ]);

@@ -116,7 +116,13 @@ export function createCommissionRouter(deps: {
     const sourceEventId = body.source_event_id;
     const studentId = body.student_id;
     const amount = cents(body.amount_etb);
-    if (!['registration','performance'].includes(String(sourceType)) || !validText(sourceEventId) ||
+    const eventDate = body.event_date;
+    const evidenceReference = body.evidence_reference;
+    const eventType = body.event_type;
+    if (!['registration','performance'].includes(String(sourceType)) ||
+        (sourceType === 'registration' && eventType !== 'new_enrollment') ||
+        (sourceType === 'performance' && eventType !== 'monthly_performance') ||
+        !validText(sourceEventId) || !validDate(eventDate) || !validText(evidenceReference, 500) ||
         (sourceType === 'registration' && !validText(studentId)) || amount === null || amount <= 0) {
       return fail(res, 400, 'INVALID_COMMISSION_SOURCE_EVENT');
     }
@@ -124,10 +130,10 @@ export function createCommissionRouter(deps: {
     try {
       const event = await deps.withTransaction(async (client) => {
         const inserted = await client.query(
-          `INSERT INTO commission_source_events (id,source_type,source_event_id,student_id,verified_amount_etb,status,metadata)
-           VALUES ($1,$2,$3,$4,$5,'pending',$6::jsonb)
-           RETURNING id,source_type,source_event_id,student_id,verified_amount_etb,currency,status,created_at`,
-          [id, sourceType, sourceEventId, studentId ?? null, (amount / 100).toFixed(2), JSON.stringify({ entered_by: auth.user.id })]
+          `INSERT INTO commission_source_events (id,source_type,source_event_id,student_id,event_at,evidence_reference,verified_amount_etb,status,metadata)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8::jsonb)
+           RETURNING id,source_type,source_event_id,student_id,event_at,evidence_reference,verified_amount_etb,currency,status,created_at`,
+          [id, sourceType, sourceEventId, studentId ?? null, eventDate, evidenceReference, (amount / 100).toFixed(2), JSON.stringify({ entered_by: auth.user.id, event_type: eventType })]
         );
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
           [randomUUID(), auth.user.id, 'source_event_created', 'source_event', id, JSON.stringify({ source_type: sourceType })]);
@@ -194,13 +200,16 @@ export function createCommissionRouter(deps: {
         const rule = ruleResult.rows[0];
         const now = Date.now();
         if (!rule || !rule.enabled || rule.source_type !== event.source_type ||
-            new Date(rule.effective_from).getTime() > now ||
-            (rule.effective_to && new Date(rule.effective_to).getTime() <= now)) throw new Error('NO_ACTIVE_COMMISSION_RULE');
+            new Date(rule.effective_from).getTime() > new Date(event.event_at).getTime() ||
+            (rule.effective_to && new Date(rule.effective_to).getTime() <= new Date(event.event_at).getTime())) throw new Error('NO_ACTIVE_COMMISSION_RULE');
         const eligibleRoles = Array.isArray(rule.eligible_roles) ? rule.eligible_roles : [];
-        if (parsed.some((c) => !eligibleRoles.includes(c.role) || c.employment_start_date > new Date(event.verified_at).toISOString().slice(0,10))) {
+        if (parsed.some((c) => !eligibleRoles.includes(c.role) || c.employment_start_date > new Date(event.event_at).toISOString().slice(0,10))) {
           throw new Error('CONTRIBUTOR_NOT_ELIGIBLE');
         }
-        if (event.source_type === 'registration' && (!event.student_id || !event.source_event_id)) throw new Error('INVALID_ENROLLMENT_EVENT');
+        const eventType = event.metadata?.event_type;
+        if ((event.source_type === 'registration' && eventType !== 'new_enrollment') ||
+            (event.source_type === 'performance' && eventType !== 'monthly_performance') ||
+            (event.source_type === 'registration' && (!event.student_id || !event.source_event_id))) throw new Error('INVALID_QUALIFYING_EVENT');
         const baseCents = cents(event.verified_amount_etb);
         if (baseCents === null || baseCents <= 0) throw new Error('INVALID_VERIFIED_AMOUNT');
         const totalCents = rule.calculation_method === 'fixed_etb'
@@ -221,7 +230,7 @@ export function createCommissionRouter(deps: {
              ON CONFLICT (idempotency_key) DO NOTHING RETURNING id,employee_id,employee_role,eligible_base_etb,calculated_amount_etb,share_basis_points,status`,
             [id,event.id,rule.id,c.employee_id,c.role,c.contribution_evidence,(baseCents/100).toFixed(2),(share/100).toFixed(2),c.share_basis_points,idempotencyKey,
              JSON.stringify({ id:rule.id,source_type:rule.source_type,calculation_method:rule.calculation_method,fixed_amount_etb:rule.fixed_amount_etb,percentage_rate:rule.percentage_rate,eligible_roles:eligibleRoles }),
-             JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,verified_amount_etb:event.verified_amount_etb,verified_at:event.verified_at }),auth.user.id]
+             JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,event_at:event.event_at,evidence_reference:event.evidence_reference,verified_amount_etb:event.verified_amount_etb,verified_at:event.verified_at,metadata:event.metadata }),auth.user.id]
           );
           if (row.rows[0]) created.push(row.rows[0]);
         }
@@ -233,7 +242,7 @@ export function createCommissionRouter(deps: {
       return res.status(201).json({ earnings });
     } catch (error) {
       const code = (error as Error).message;
-      if (['SOURCE_EVENT_NOT_VERIFIED','NO_ACTIVE_COMMISSION_RULE','CONTRIBUTOR_NOT_ELIGIBLE','INVALID_ENROLLMENT_EVENT','INVALID_VERIFIED_AMOUNT','INVALID_RULE_AMOUNT','COMMISSION_EARNINGS_ALREADY_EXIST'].includes(code)) {
+      if (['SOURCE_EVENT_NOT_VERIFIED','NO_ACTIVE_COMMISSION_RULE','CONTRIBUTOR_NOT_ELIGIBLE','INVALID_ENROLLMENT_EVENT','INVALID_QUALIFYING_EVENT','INVALID_VERIFIED_AMOUNT','INVALID_RULE_AMOUNT','COMMISSION_EARNINGS_ALREADY_EXIST'].includes(code)) {
         return fail(res, 409, code);
       }
       return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE');

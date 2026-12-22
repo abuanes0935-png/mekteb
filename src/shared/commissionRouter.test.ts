@@ -931,3 +931,50 @@ test('commission earning is not created from current account role alone without 
     assert.equal(earningWrites, 0);
   } finally { await api.close(); }
 });
+
+test('role assignment close writes an exclusive end date and append-only audit event', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes('SELECT id,employee_id,role,effective_from::text AS effective_from')) {
+      return { rows: [{ id: 'role-assignment-1', employee_id: 'staff-a', role: 'operator', effective_from: '2026-01-01' }] };
+    }
+    if (sql.includes('UPDATE staff_role_assignments')) return { rows: [{
+      id: 'role-assignment-1', employee_id: 'staff-a', role: 'operator',
+      effective_from: '2026-01-01', effective_to: '2026-07-01',
+    }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/role-assignments/role-assignment-1/close', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ effective_to: '2026-07-01', reason: 'Verified promotion to supervisor' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(statements.some((item) => item.sql.includes('UPDATE staff_role_assignments')), true);
+    assert.equal(statements.some((item) => item.sql.includes('INSERT INTO staff_role_assignment_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('role assignment audit history is restricted to Finance/Admin', async () => {
+  const api = await withApi('finance', async (sql, values) => {
+    assert.match(sql, /FROM staff_role_assignment_audit_events/);
+    assert.deepEqual(values, ['role-assignment-1']);
+    return { rows: [{ id: 'role-audit-1', assignment_id: 'role-assignment-1', action: 'closed', reason: 'Verified transfer' }] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/role-assignments/role-assignment-1/history');
+    assert.equal(response.status, 200);
+    const body = await response.json() as { history: Array<{ id: string; reason: string }> };
+    assert.equal(body.history[0]?.id, 'role-audit-1');
+    assert.equal(body.history[0]?.reason, 'Verified transfer');
+  } finally { await api.close(); }
+
+  let staffReads = 0;
+  const staffApi = await withApi('operator', async () => { staffReads += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(staffApi.url + '/api/commission/role-assignments/role-assignment-1/history');
+    assert.equal(response.status, 403);
+    assert.equal(staffReads, 0);
+  } finally { await staffApi.close(); }
+});

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, formatDate, useToast } from '../lib/api.tsx';
 import type { Role } from '../shared/types.ts';
+import { CommissionSourceEventPanel } from './CommissionSourceEventPanel.tsx';
 
 type CommissionRule = {
   id: string;
@@ -191,6 +192,7 @@ export function CommissionAdminPanel({ role }: { role: Role }) {
         <label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /><span>Enable immediately (only if no overlapping enabled rule exists)</span></label>
         <div className="mt-4 flex justify-end"><button type="submit" disabled={busy} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">{busy ? 'Saving…' : 'Save commission rule'}</button></div>
       </form>
+      <CommissionSourceEventPanel role={role} />
     </div>
   );
 }

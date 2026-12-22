@@ -413,3 +413,91 @@ test('resigned or terminated staff employment requires a real end date', async (
     assert.equal(writes, 0);
   } finally { await api.close(); }
 });
+
+test('staff can request an increase or accounting correction only for their own approved earning', async () => {
+  const statements: string[] = [];
+  const api = await withApi('operator', async (sql, values) => {
+    statements.push(sql);
+    if (sql.includes('SELECT id,employee_id,status FROM commission_earnings')) {
+      assert.deepEqual(values, ['earning-own']);
+      return { rows: [{ id: 'earning-own', employee_id: 'staff-a', status: 'approved' }] };
+    }
+    if (sql.includes('INSERT INTO commission_adjustments')) {
+      assert.equal(values?.[1], 'earning-own');
+      assert.equal(values?.[2], 'commission_increase');
+      assert.equal(values?.[6], 'staff-a');
+      return { rows: [{ id: 'adjustment-1', earning_id: 'earning-own', requested_by: 'staff-a' }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ earning_id: 'earning-own', adjustment_type: 'commission_increase', amount_etb: 12.5, reason: 'My contribution was omitted' }),
+    });
+    assert.equal(response.status, 201);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('staff cannot request an adjustment for another employee earning', async () => {
+  let adjustmentWrites = 0;
+  const api = await withApi('operator', async (sql) => {
+    if (sql.includes('SELECT id,employee_id,status FROM commission_earnings')) return { rows: [{ id: 'earning-other', employee_id: 'staff-b', status: 'approved' }] };
+    if (sql.includes('INSERT INTO commission_adjustments')) adjustmentWrites += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ earning_id: 'earning-other', adjustment_type: 'commission_increase', amount_etb: 10, reason: 'Test cross-staff write' }),
+    });
+    assert.equal(response.status, 403);
+    assert.equal(adjustmentWrites, 0);
+  } finally { await api.close(); }
+});
+
+test('staff cannot request a commission refund or decrease', async () => {
+  let databaseReads = 0;
+  const api = await withApi('operator', async () => { databaseReads += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ earning_id: 'earning-own', adjustment_type: 'refund', amount_etb: 10, reason: 'Not allowed for staff requester' }),
+    });
+    assert.equal(response.status, 403);
+    assert.equal(databaseReads, 0);
+  } finally { await api.close(); }
+});
+
+test('staff adjustment list is scoped to the authenticated employee', async () => {
+  let executedSql = '';
+  let executedValues: unknown[] | undefined;
+  const api = await withApi('operator', async (sql, values) => {
+    executedSql = sql;
+    executedValues = values;
+    return { rows: [{ id: 'adjustment-own', employee_id: 'staff-a' }] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments?employee_id=staff-b');
+    assert.equal(response.status, 200);
+    assert.match(executedSql, /WHERE e\.employee_id=\$1/);
+    assert.deepEqual(executedValues, ['staff-a']);
+    const body = await response.json() as { scope: string; adjustments: Array<{ employee_id: string }> };
+    assert.equal(body.scope, 'own');
+    assert.deepEqual(body.adjustments.map((item) => item.employee_id), ['staff-a']);
+  } finally { await api.close(); }
+});
+
+test('staff cannot approve commission adjustments', async () => {
+  let databaseReads = 0;
+  const api = await withApi('operator', async () => { databaseReads += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments/adj-1/approve', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'Self approve attempt' }),
+    });
+    assert.equal(response.status, 403);
+    assert.equal(databaseReads, 0);
+  } finally { await api.close(); }
+});

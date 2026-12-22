@@ -1028,3 +1028,96 @@ test('commission cent rounding uses stable employee order independent of submitt
     assert.equal(employmentSnapshot.role_evidence_reference, 'Personnel role evidence');
   } finally { await api.close(); }
 });
+
+test('pending source event correction updates evidence and amount, keeps source identity and audit history', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', source_type: 'registration', source_event_id: 'enroll-1', student_id: 'student-old',
+      event_at: '2026-12-20T00:00:00.000Z', evidence_reference: 'old-receipt', verified_amount_etb: '100.00',
+      status: 'pending', verified_by: null, verified_at: null,
+    }] };
+    if (sql.includes('SELECT id,status FROM commission_earnings WHERE source_event_id')) return { rows: [] };
+    if (sql.includes('UPDATE commission_source_events')) {
+      assert.deepEqual(values, ['event-1','2026-12-22T00:00:00.000Z','corrected-receipt','125.50','student-new']);
+      return { rows: [{
+        id: 'event-1', source_type: 'registration', source_event_id: 'enroll-1', student_id: 'student-new',
+        event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'corrected-receipt',
+        verified_amount_etb: '125.50', status: 'pending', verified_by: null, verified_at: null,
+      }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/correct', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        event_date: '2026-12-22', evidence_reference: 'corrected-receipt',
+        amount_etb: 125.5, student_id: 'student-new', reason: 'Corrected original receipt reference and student link',
+      }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { event: { source_event_id: string; status: string; verified_by: string | null } };
+    assert.equal(body.event.source_event_id, 'enroll-1');
+    assert.equal(body.event.status, 'pending');
+    assert.equal(body.event.verified_by, null);
+    const audit = statements.find((item) => item.sql.includes('INSERT INTO commission_audit_events'));
+    assert.ok(audit);
+    const metadata = JSON.parse(String(audit?.values?.[5])) as { previous_status: string; previous_amount_etb: string; reason: string };
+    assert.equal(metadata.previous_status, 'pending');
+    assert.equal(metadata.previous_amount_etb, '100.00');
+    assert.equal(metadata.reason, 'Corrected original receipt reference and student link');
+  } finally { await api.close(); }
+});
+
+test('verified source event correction reopens Finance verification when no earning exists', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', source_type: 'performance', source_event_id: 'performance-2026-12',
+      event_at: '2026-12-20T00:00:00.000Z', evidence_reference: 'old-report',
+      verified_amount_etb: '300.00', status: 'verified', verified_by: 'finance-a',
+      verified_at: '2026-12-21T12:00:00.000Z',
+    }] };
+    if (sql.includes('SELECT id,status FROM commission_earnings WHERE source_event_id')) return { rows: [] };
+    if (sql.includes('UPDATE commission_source_events')) {
+      assert.match(sql, /verified_by=NULL,verified_at=NULL/);
+      return { rows: [{ id: 'event-1', source_type: 'performance', status: 'pending', verified_by: null, verified_at: null }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/correct', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ event_date: '2026-12-22', evidence_reference: 'corrected-monthly-report', amount_etb: 280, student_id: null, reason: 'Corrected performance evidence before earning calculation' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('source event cannot be corrected after any commission earning exists', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', source_type: 'registration', source_event_id: 'enroll-1', student_id: 'student-1',
+      event_at: '2026-12-20T00:00:00.000Z', evidence_reference: 'receipt-1',
+      verified_amount_etb: '100.00', status: 'verified',
+    }] };
+    if (sql.includes('SELECT id,status FROM commission_earnings WHERE source_event_id')) return { rows: [{ id: 'earning-1', status: 'pending_review' }] };
+    if (sql.includes('UPDATE commission_source_events')) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/correct', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ event_date: '2026-12-22', evidence_reference: 'corrected-receipt', amount_etb: 125, student_id: 'student-1', reason: 'Correction after earnings generated' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS');
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});

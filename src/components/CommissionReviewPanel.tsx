@@ -28,6 +28,9 @@ type ReviewableCommission = {
     verified_at?: string;
     verified_by?: string;
     student_id?: string | null;
+    amount_adjusted_at?: string;
+    amount_adjusted_by?: string;
+    amount_adjustment_reason?: string;
   } | null;
   employment_snapshot: {
     role?: Role;
@@ -106,7 +109,7 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
                   <td className="p-3">{(item.share_basis_points / 100).toFixed(2)}%</td>
                   <td className="p-3">{Number(item.calculated_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                   <td className="p-3">{item.contribution_evidence}</td>
-                  <td className="p-3">{item.event_snapshot?.evidence_reference ?? 'Not available'}<br /><span className="text-muted-foreground">Received: {Number(item.event_snapshot?.verified_amount_etb ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB · {item.event_snapshot?.verified_at ? formatDate(item.event_snapshot.verified_at) : '—'}<br />Verified by: {item.event_snapshot?.verified_by ?? '—'} · Student: {item.event_snapshot?.student_id ?? '—'}</span></td>
+                  <td className="p-3">{item.event_snapshot?.evidence_reference ?? 'Not available'}<br /><span className="text-muted-foreground">Received: {Number(item.event_snapshot?.verified_amount_etb ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB · {item.event_snapshot?.verified_at ? formatDate(item.event_snapshot.verified_at) : '—'}<br />Verified by: {item.event_snapshot?.verified_by ?? '—'} · Student: {item.event_snapshot?.student_id ?? '—'}<br />{item.event_snapshot?.amount_adjusted_at ? `Refund adjusted ${formatDate(item.event_snapshot.amount_adjusted_at)} by ${item.event_snapshot.amount_adjusted_by ?? '—'}: ${item.event_snapshot.amount_adjustment_reason ?? '—'}` : ''}</span></td>
                   <td className="p-3">{item.rule_snapshot?.calculation_method === 'fixed_etb' ? `Fixed ${Number(item.rule_snapshot.fixed_amount_etb).toLocaleString()} ETB` : `${Number(item.rule_snapshot?.percentage_rate ?? 0).toLocaleString()}%`}<br /><span className="text-muted-foreground">{item.rule_snapshot?.source_type ?? '—'} · {item.rule_snapshot?.effective_from ?? '—'} to {item.rule_snapshot?.effective_to ?? 'Open'}</span></td>
                   <td className="p-3">{item.employment_snapshot?.employment_status ?? 'Not available'} · Role: {item.employment_snapshot?.role ?? item.employee_role}<br /><span className="text-muted-foreground">Employment: {item.employment_snapshot?.employment_start_date ?? '—'} to {item.employment_snapshot?.employment_end_date ?? '—'} · Role period: {item.employment_snapshot?.role_effective_from ?? '—'} to {item.employment_snapshot?.role_effective_to ?? 'Open'} · Event: {item.employment_snapshot?.eligibility_event_date ?? '—'}</span><br /><span className="text-muted-foreground">Role evidence: {item.employment_snapshot?.role_evidence_reference ?? '—'}</span></td>
                   <td className="p-3"><div className="flex gap-2"><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'approved')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">{busyId === item.id ? 'Saving…' : 'Approve'}</button><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'rejected')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Reject</button></div></td>

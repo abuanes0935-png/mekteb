@@ -266,3 +266,13 @@ test('commission earning review is audited and only transitions pending review r
     assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
   } finally { await api.close(); }
 });
+
+test('ordinary staff cannot inspect commission rules or other staff records', async () => {
+  let reads = 0;
+  const api = await withApi('operator', async () => { reads += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(api.url + '/api/commission/rules');
+    assert.equal(response.status, 403);
+    assert.equal(reads, 0);
+  } finally { await api.close(); }
+});

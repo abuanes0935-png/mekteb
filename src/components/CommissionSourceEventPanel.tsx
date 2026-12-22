@@ -269,7 +269,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
     setCorrectForm({
       event_date: item.event_at.slice(0, 10),
       amount_etb: String(item.verified_amount_etb),
-      evidence_reference: item.evidence_reference,
+      evidence_reference: item.evidence_reference ?? '',
       student_id: item.student_id ?? '',
       reason: '',
     });

@@ -1,6 +1,6 @@
 # Al-Falah Academy — Commission Ledger Design
 
-**Status:** Implementation specification; not a live commission feature or release approval.
+**Status:** Partial implementation on the review branch; not production-enabled and not a release approval.
 **Branch:** chatgpt/al-falah-review-fixes
 
 ## 1. Scope and non-goals
@@ -134,6 +134,26 @@ Do not add production data or run a production migration as part of this specifi
 - requester cannot approve own earning or adjustment;
 - transaction rollback and concurrent duplicate requests preserve one consistent result.
 
-## 8. Activation gate
+## 8. Review-branch implementation status
+
+The review branch now contains:
+- normalized commission rule, source-event, earning, adjustment, and audit tables;
+- effective-dated fixed-ETB / percentage rule creation, disabled by default;
+- authenticated own-record versus privileged all-record read scope;
+- pending source-event capture, privileged verification, contributor allocation and earning calculation;
+- pending earning approve/reject transitions and append-only adjustment request/approval records;
+- event-date and evidence-reference storage, event-date rule selection, and idempotency keys;
+- feature-flagged API mounting, disabled unless explicitly enabled.
+
+Important limitations that remain before activation:
+- Source-event creation is currently a privileged, evidence-attested API operation. It does not yet prove the submitted enrollment event against the canonical student/enrollment/payment records. A recurring tuition payment must not be accepted as a new enrollment merely because the caller labels it so; this requires a server-side link to a canonical approved enrollment and verified retained payment.
+- Contributor employee IDs, role snapshots, and employment start dates are currently submitted by privileged Finance/Admin. They are not yet resolved against a canonical normalized employee identity/employment table. Do not treat this as independent employee eligibility verification.
+- Performance-event evidence and metric thresholds remain an authorized business decision; no criteria or rates are seeded.
+- Approved adjustment records are append-only, but the resulting net commission balance is not yet included in a normalized payroll settlement calculation.
+- Commission earnings are not yet snapshotted into normalized payroll run lines, and the existing JSON payroll preparation route still passes zero commission. No commission is currently payable through payroll.
+- Admin/Finance UI for rule management, event review, earning review, adjustment review, and staff self-service screens is not complete.
+- Route-level tests, disposable-Postgres migration tests, concurrency/rollback tests, and a verified build/typecheck are still required.
+
+## 9. Activation gate
 
 This design is not complete implementation. Do not expose commission as payable until normalized persistence, API authorization, Admin rule management, Finance review, refund/adjustment workflows, payroll snapshot integration, audit history, and all required tests are implemented and verified.

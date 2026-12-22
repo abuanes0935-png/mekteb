@@ -9,7 +9,7 @@ interface CommissionRequest extends express.Request {
   activeRole?: Role;
 }
 type Transaction = <T>(work: (client: PoolClient) => Promise<T>) => Promise<T>;
-type Contributor = { employee_id: string; role: Role; employment_start_date: string; contribution_evidence: string; share_basis_points: number };
+type Contributor = { employee_id: string; contribution_evidence: string; share_basis_points: number };
 
 function fail(res: express.Response, status: number, error: string) {
   return res.status(status).json({ error });
@@ -74,6 +74,98 @@ export function createCommissionRouter(deps: {
       )).rows);
       return res.json({ rules });
     } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
+  router.get('/employment', async (req: CommissionRequest, res) => {
+    if (!actor(req, res)) return;
+    try {
+      const employees = await deps.withTransaction(async (client) => (await client.query(
+        `SELECT account.id AS employee_id,account.full_name,account.is_active,
+                COALESCE(json_agg(DISTINCT account_role.role) FILTER (
+                  WHERE account_role.role IN ('operator','supervisor','media_officer','qa','ustaz')
+                ),'[]'::json) AS roles,
+                employment.employment_start_date::text AS employment_start_date,
+                employment.employment_end_date::text AS employment_end_date,
+                employment.employment_status
+         FROM app_accounts account
+         JOIN app_account_roles account_role ON account_role.user_id=account.id
+         LEFT JOIN staff_employment_records employment ON employment.employee_id=account.id
+         WHERE account.deleted_at IS NULL
+           AND account_role.role IN ('operator','supervisor','media_officer','qa','ustaz')
+         GROUP BY account.id,account.full_name,account.is_active,
+                  employment.employment_start_date,employment.employment_end_date,employment.employment_status
+         ORDER BY account.full_name,account.id`
+      )).rows);
+      return res.json({ employees });
+    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
+  router.post('/employment', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const employeeId = body.employee_id;
+    const startDate = body.employment_start_date;
+    const endDate = body.employment_end_date === null || body.employment_end_date === '' ? null : body.employment_end_date;
+    const status = body.employment_status;
+    const reason = body.reason;
+    if (!validText(employeeId) || !validDate(startDate) ||
+        (endDate !== null && !validDate(endDate)) ||
+        !['active','leave','suspended','resigned','terminated'].includes(String(status)) ||
+        !validText(reason,1000) ||
+        (endDate !== null && endDate < startDate) ||
+        (['resigned','terminated'].includes(String(status)) && endDate === null)) {
+      return fail(res,400,'INVALID_STAFF_EMPLOYMENT_RECORD');
+    }
+    try {
+      const employment = await deps.withTransaction(async (client) => {
+        const account = await client.query(
+          `SELECT id FROM app_accounts
+           WHERE id=$1 AND deleted_at IS NULL
+             AND EXISTS (
+               SELECT 1 FROM app_account_roles
+               WHERE user_id=$1 AND role IN ('operator','supervisor','media_officer','qa','ustaz')
+             )
+           FOR UPDATE`,
+          [employeeId]
+        );
+        if (!account.rows[0]) throw new Error('STAFF_ACCOUNT_NOT_FOUND');
+        const previousResult = await client.query(
+          'SELECT employment_start_date::text AS employment_start_date,employment_end_date::text AS employment_end_date,employment_status FROM staff_employment_records WHERE employee_id=$1 FOR UPDATE',
+          [employeeId]
+        );
+        const previous = previousResult.rows[0] ?? null;
+        const saved = await client.query(
+          `INSERT INTO staff_employment_records (employee_id,employment_start_date,employment_end_date,employment_status,updated_by)
+           VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (employee_id) DO UPDATE SET
+             employment_start_date=EXCLUDED.employment_start_date,
+             employment_end_date=EXCLUDED.employment_end_date,
+             employment_status=EXCLUDED.employment_status,
+             updated_by=EXCLUDED.updated_by,updated_at=now()
+           RETURNING employee_id,employment_start_date::text AS employment_start_date,
+                     employment_end_date::text AS employment_end_date,employment_status,updated_by,updated_at`,
+          [employeeId,startDate,endDate,status,auth.user.id]
+        );
+        await client.query(
+          `INSERT INTO staff_employment_audit_events
+           (id,employee_id,actor_id,action,previous_start_date,new_start_date,previous_end_date,new_end_date,previous_status,new_status,reason)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+          [randomUUID(),employeeId,auth.user.id,previous ? 'updated' : 'created',
+           previous?.employment_start_date ?? null,startDate,previous?.employment_end_date ?? null,endDate,
+           previous?.employment_status ?? null,status,reason]
+        );
+        await client.query(
+          'INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'staff_employment_'+(previous ? 'updated' : 'created'),'earning',employeeId,
+           JSON.stringify({ employment_start_date:startDate,employment_end_date:endDate,employment_status:status,reason })]
+        );
+        return saved.rows[0];
+      });
+      return res.json({ employment });
+    } catch (error) {
+      if ((error as Error).message === 'STAFF_ACCOUNT_NOT_FOUND') return fail(res,404,'STAFF_ACCOUNT_NOT_FOUND');
+      return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
+    }
   });
 
   // Finance/Admin event queue. The endpoint exposes workflow state only to privileged users.
@@ -315,14 +407,13 @@ export function createCommissionRouter(deps: {
     for (const raw of contributors) {
       if (!raw || typeof raw !== 'object') return fail(res, 400, 'INVALID_COMMISSION_CONTRIBUTOR');
       const c = raw as Record<string, unknown>;
-      if (!validText(c.employee_id) || seen.has(c.employee_id) || !validText(c.role) ||
-          !validDate(c.employment_start_date) || !validText(c.contribution_evidence, 1000) ||
+      if (!validText(c.employee_id) || seen.has(c.employee_id) || !validText(c.contribution_evidence, 1000) ||
           !Number.isInteger(c.share_basis_points) || Number(c.share_basis_points) < 1 || Number(c.share_basis_points) > 10000) {
         return fail(res, 400, 'INVALID_COMMISSION_CONTRIBUTOR');
       }
       seen.add(c.employee_id); totalShare += Number(c.share_basis_points);
-      parsed.push({ employee_id: c.employee_id, role: c.role as Role, employment_start_date: c.employment_start_date,
-        contribution_evidence: c.contribution_evidence, share_basis_points: Number(c.share_basis_points) });
+      parsed.push({ employee_id: c.employee_id, contribution_evidence: c.contribution_evidence,
+        share_basis_points: Number(c.share_basis_points) });
     }
     if (totalShare !== 10000) return fail(res, 400, 'CONTRIBUTOR_SHARES_MUST_TOTAL_10000');
     try {
@@ -336,8 +427,41 @@ export function createCommissionRouter(deps: {
             new Date(rule.effective_from).getTime() > new Date(event.event_at).getTime() ||
             (rule.effective_to && new Date(rule.effective_to).getTime() <= new Date(event.event_at).getTime())) throw new Error('NO_ACTIVE_COMMISSION_RULE');
         const eligibleRoles = Array.isArray(rule.eligible_roles) ? rule.eligible_roles : [];
-        if (parsed.some((c) => !eligibleRoles.includes(c.role) || c.employment_start_date > new Date(event.event_at).toISOString().slice(0,10))) {
-          throw new Error('CONTRIBUTOR_NOT_ELIGIBLE');
+        const eventDate = new Date(event.event_at).toISOString().slice(0, 10);
+        const contributorsWithEmployment: Array<Contributor & {
+          role: Role;
+          employment_start_date: string;
+          employment_end_date: string | null;
+          employment_status: string;
+        }> = [];
+        for (const contributor of parsed) {
+          const employmentResult = await client.query(
+            `SELECT e.employment_start_date::text AS employment_start_date,
+                    e.employment_end_date::text AS employment_end_date,
+                    e.employment_status, ar.role
+             FROM staff_employment_records e
+             JOIN app_accounts account ON account.id=e.employee_id AND account.deleted_at IS NULL
+             JOIN app_account_roles ar ON ar.user_id=e.employee_id
+             WHERE e.employee_id=$1 AND ar.role = ANY($2::text[])
+             ORDER BY ar.role
+             LIMIT 1
+             FOR SHARE OF e, account, ar`,
+            [contributor.employee_id, eligibleRoles]
+          );
+          const employment = employmentResult.rows[0];
+          if (!employment || !validDate(employment.employment_start_date) ||
+              (employment.employment_end_date !== null && !validDate(employment.employment_end_date)) ||
+              employment.employment_start_date > eventDate ||
+              (employment.employment_end_date && eventDate > employment.employment_end_date)) {
+            throw new Error('CONTRIBUTOR_NOT_ELIGIBLE');
+          }
+          contributorsWithEmployment.push({
+            ...contributor,
+            role: employment.role as Role,
+            employment_start_date: employment.employment_start_date,
+            employment_end_date: employment.employment_end_date ?? null,
+            employment_status: employment.employment_status,
+          });
         }
         const eventType = event.metadata?.event_type;
         if ((event.source_type === 'registration' && eventType !== 'new_enrollment') ||
@@ -358,12 +482,13 @@ export function createCommissionRouter(deps: {
           const id = randomUUID();
           const idempotencyKey = `commission:${event.id}:${rule.id}:${c.employee_id}`;
           const row = await client.query(
-            `INSERT INTO commission_earnings (id,source_event_id,rule_id,employee_id,employee_role,contribution_evidence,eligible_base_etb,calculated_amount_etb,share_basis_points,idempotency_key,rule_snapshot,event_snapshot,created_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)
+            `INSERT INTO commission_earnings (id,source_event_id,rule_id,employee_id,employee_role,contribution_evidence,eligible_base_etb,calculated_amount_etb,share_basis_points,idempotency_key,rule_snapshot,event_snapshot,employment_snapshot,created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14)
              ON CONFLICT (idempotency_key) DO NOTHING RETURNING id,employee_id,employee_role,eligible_base_etb,calculated_amount_etb,share_basis_points,status`,
             [id,event.id,rule.id,c.employee_id,c.role,c.contribution_evidence,(baseCents/100).toFixed(2),(share/100).toFixed(2),c.share_basis_points,idempotencyKey,
              JSON.stringify({ id:rule.id,source_type:rule.source_type,calculation_method:rule.calculation_method,fixed_amount_etb:rule.fixed_amount_etb,percentage_rate:rule.percentage_rate,eligible_roles:eligibleRoles }),
-             JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,event_at:event.event_at,evidence_reference:event.evidence_reference,verified_amount_etb:event.verified_amount_etb,verified_at:event.verified_at,metadata:event.metadata }),auth.user.id]
+             JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,event_at:event.event_at,evidence_reference:event.evidence_reference,verified_amount_etb:event.verified_amount_etb,verified_at:event.verified_at,metadata:event.metadata }),
+             JSON.stringify({ employee_id:c.employee_id,role:c.role,employment_start_date:c.employment_start_date,employment_end_date:c.employment_end_date,employment_status:c.employment_status,eligibility_event_date:eventDate }),auth.user.id]
           );
           if (row.rows[0]) created.push(row.rows[0]);
         }

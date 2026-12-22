@@ -230,6 +230,57 @@ export function createCommissionRouter(deps: {
     } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
+  router.post('/events/:id/cancel', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const reason = (req.body ?? {}).reason;
+    if (!validText(reason,1000)) return fail(res,400,'CANCELLATION_REASON_REQUIRED');
+    try {
+      const event = await deps.withTransaction(async (client) => {
+        const updated = await client.query(
+          `UPDATE commission_source_events SET status='cancelled'
+           WHERE id=$1 AND status='pending'
+           RETURNING id,source_type,source_event_id,status`,
+          [req.params.id]
+        );
+        if (!updated.rows[0]) return null;
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'source_event_cancelled','source_event',req.params.id,JSON.stringify({ reason })]);
+        return updated.rows[0];
+      });
+      if (!event) return fail(res,409,'SOURCE_EVENT_NOT_PENDING');
+      return res.json({ event });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
+  router.post('/events/:id/reverse', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const reason = (req.body ?? {}).reason;
+    if (!validText(reason,1000)) return fail(res,400,'REVERSAL_REASON_REQUIRED');
+    try {
+      const event = await deps.withTransaction(async (client) => {
+        const locked = await client.query('SELECT id,status FROM commission_source_events WHERE id=$1 FOR UPDATE',[req.params.id]);
+        if (!locked.rows[0] || locked.rows[0].status !== 'verified') return null;
+        const earnings = await client.query('SELECT id FROM commission_earnings WHERE source_event_id=$1 LIMIT 1',[req.params.id]);
+        if (earnings.rows.length) throw new Error('USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS');
+        const updated = await client.query(
+          `UPDATE commission_source_events SET status='reversed'
+           WHERE id=$1 AND status='verified'
+           RETURNING id,source_type,source_event_id,status`,
+          [req.params.id]
+        );
+        if (!updated.rows[0]) return null;
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'source_event_reversed','source_event',req.params.id,JSON.stringify({ reason })]);
+        return updated.rows[0];
+      });
+      if (!event) return fail(res,409,'SOURCE_EVENT_NOT_VERIFIED');
+      return res.json({ event });
+    } catch (error) {
+      if ((error as Error).message === 'USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS') return fail(res,409,'USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS');
+      return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
+    }
+  });
+
   // Contributor identity/date evidence is captured by privileged Finance/Admin.
   // It is not self-service and never grants a staff member access to another person's record.
   router.post('/events/:id/earnings', async (req: CommissionRequest, res) => {

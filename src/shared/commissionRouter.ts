@@ -391,6 +391,12 @@ export function createCommissionRouter(deps: {
           if (!snapshot || !['fixed_etb','percentage'].includes(String(snapshot.calculation_method))) {
             throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
           }
+          if (nextAmount > 0 && snapshot.calculation_method === 'fixed_etb') {
+            throw new Error('FIXED_COMMISSION_REFUND_POLICY_UNDEFINED');
+          }
+          if (pending.some((earning) => String(earning.rule_snapshot?.id) !== String(snapshot.id))) {
+            throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
+          }
           const totalCommission = nextAmount === 0 ? 0 : snapshot.calculation_method === 'fixed_etb'
             ? cents(snapshot.fixed_amount_etb)
             : Number.isFinite(Number(snapshot.percentage_rate))
@@ -452,7 +458,7 @@ export function createCommissionRouter(deps: {
       return res.json(result);
     } catch (error) {
       const code = (error as Error).message;
-      if (['SOURCE_EVENT_NOT_VERIFIED','COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE','USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS','COMMISSION_RULE_SNAPSHOT_INVALID','EARNING_REVIEW_ALREADY_STARTED'].includes(code)) {
+      if (['SOURCE_EVENT_NOT_VERIFIED','COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE','USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS','COMMISSION_RULE_SNAPSHOT_INVALID','EARNING_REVIEW_ALREADY_STARTED','FIXED_COMMISSION_REFUND_POLICY_UNDEFINED'].includes(code)) {
         return fail(res,409,code);
       }
       return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
@@ -559,6 +565,11 @@ export function createCommissionRouter(deps: {
         const eventResult = await client.query('SELECT * FROM commission_source_events WHERE id=$1 FOR UPDATE', [req.params.id]);
         const event = eventResult.rows[0];
         if (!event || event.status !== 'verified') throw new Error('SOURCE_EVENT_NOT_VERIFIED');
+        const existingEarnings = await client.query(
+          'SELECT id FROM commission_earnings WHERE source_event_id=$1 LIMIT 1',
+          [req.params.id]
+        );
+        if (existingEarnings.rows.length) throw new Error('COMMISSION_EARNINGS_ALREADY_EXIST');
         const ruleResult = await client.query('SELECT * FROM commission_rules WHERE id=$1 FOR SHARE', [ruleId]);
         const rule = ruleResult.rows[0];
         if (!rule || !rule.enabled || rule.source_type !== event.source_type ||

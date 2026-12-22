@@ -15,6 +15,8 @@ type CommissionSourceEvent = {
   verified_by: string | null;
   verified_at: string | null;
   earnings_count: number;
+  pending_earnings_count: number;
+  approved_earnings_count: number;
 };
 type CommissionRule = {
   id: string;
@@ -57,6 +59,9 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   const [workflowUnavailable, setWorkflowUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [earningTarget, setEarningTarget] = useState<CommissionSourceEvent | null>(null);
+  const [refundTarget, setRefundTarget] = useState<CommissionSourceEvent | null>(null);
+  const [retainedAmount, setRetainedAmount] = useState('');
+  const [refundReason, setRefundReason] = useState('');
   const [selectedRuleId, setSelectedRuleId] = useState('');
   const [contributors, setContributors] = useState<ContributorForm[]>(distributeShare(1));
   const [form, setForm] = useState({
@@ -194,6 +199,37 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
     }
   }
 
+  async function adjustVerifiedAmount(event: React.FormEvent) {
+    event.preventDefault();
+    if (!refundTarget || !refundReason.trim() || retainedAmount === '') {
+      toast.error('Provide the retained payment amount and a reason.');
+      return;
+    }
+    const amount = Number(retainedAmount);
+    if (!Number.isFinite(amount) || amount < 0 || amount > Number(refundTarget.verified_amount_etb)) {
+      toast.error('The retained amount must be zero or greater and cannot exceed the previously verified amount.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await apiFetch<{ earnings_recalculated: number }>(
+        `/api/commission/events/${encodeURIComponent(refundTarget.id)}/adjust-verified-amount`,
+        { method: 'POST', role, body: JSON.stringify({ amount_etb: amount, reason: refundReason.trim() }) },
+      );
+      toast.success(amount === 0
+        ? 'The source event was reversed and pending commission earnings were rejected.'
+        : `Retained payment amount saved; ${result.earnings_recalculated} pending earning(s) recalculated.`);
+      setRefundTarget(null);
+      setRetainedAmount('');
+      setRefundReason('');
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function createEarnings(event: React.FormEvent) {
     event.preventDefault();
     if (!earningTarget || !selectedRuleId) {
@@ -284,7 +320,10 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
                   <td className="p-3"><span className={item.status === 'verified' ? 'font-medium text-emerald-600' : item.status === 'pending' ? 'text-amber-600' : 'text-muted-foreground'}>{item.status}</span><br /><span className="text-muted-foreground">{item.earnings_count} earning(s)</span></td>
                   <td className="p-3">
                     {item.status === 'pending' ? <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => void verifyEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Verify</button><button type="button" disabled={busy} onClick={() => void cancelEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Cancel</button></div>
-                      : item.status === 'verified' && item.earnings_count === 0 ? <button type="button" disabled={busy || workflowUnavailable} onClick={() => openEarningForm(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Create earnings</button>
+                      : item.status === 'verified' && item.approved_earnings_count === 0 && (item.pending_earnings_count > 0 || item.earnings_count === 0) ? <div className="flex flex-col items-start gap-2">
+                        {item.earnings_count === 0 && <button type="button" disabled={busy || workflowUnavailable} onClick={() => openEarningForm(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Create earnings</button>}
+                        <button type="button" disabled={busy} onClick={() => { setRefundTarget(item); setRetainedAmount(String(item.verified_amount_etb)); setRefundReason(''); }} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Adjust retained amount</button>
+                      </div>
                       : item.verified_by ? <span className="text-muted-foreground">Verified by {item.verified_by}</span> : '—'}
                   </td>
                 </tr>
@@ -295,6 +334,27 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
       )}
 
       {workflowUnavailable && <p className="text-xs text-amber-700">Commission rule or staff employment data is unavailable. Earning generation stays disabled until both are readable.</p>}
+
+      {refundTarget && (
+        <form onSubmit={adjustVerifiedAmount} className="rounded-lg border border-border p-4">
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-semibold">Reconcile refund before commission approval</h4>
+              <p className="mt-1 text-xs text-muted-foreground">Event: {refundTarget.source_event_id}. Enter the new retained amount actually received after the refund, not the refund amount. Enter 0 for a full refund.</p>
+            </div>
+            <button type="button" onClick={() => setRefundTarget(null)} className="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">Close</button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs"><span className="text-muted-foreground">Retained amount (ETB)</span>
+              <input required type="number" min="0" max={Number(refundTarget.verified_amount_etb)} step="0.01" value={retainedAmount} onChange={(e) => setRetainedAmount(e.target.value)} className="w-full rounded-md border border-border bg-background p-2 text-sm" />
+            </label>
+            <label className="space-y-1 text-xs"><span className="text-muted-foreground">Reason / evidence</span>
+              <textarea required maxLength={1000} rows={2} value={refundReason} onChange={(e) => setRefundReason(e.target.value)} className="w-full rounded-md border border-border bg-background p-2 text-sm" />
+            </label>
+          </div>
+          <div className="mt-4 flex justify-end"><button type="submit" disabled={busy} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">{busy ? 'Saving…' : 'Save refund reconciliation'}</button></div>
+        </form>
+      )}
 
       {earningTarget && (
         <form onSubmit={createEarnings} className="rounded-lg border border-border p-4">

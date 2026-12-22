@@ -628,6 +628,9 @@ test('pre-approval partial refund recalculates percentage commission on the reta
     const earningUpdates = statements.filter((item) => item.sql.includes('UPDATE commission_earnings'));
     assert.equal(earningUpdates.length, 2);
     assert.deepEqual(earningUpdates.map((item) => item.values?.[2]), ['5.60', '2.40']);
+    const adjustedSnapshot = JSON.parse(String(earningUpdates[0]?.values?.[3])) as { amount_adjusted_by: string; amount_adjustment_reason: string };
+    assert.equal(adjustedSnapshot.amount_adjusted_by, 'finance-a');
+    assert.equal(adjustedSnapshot.amount_adjustment_reason, 'Partial enrollment fee refund before approval');
     assert.equal(statements.some((item) => item.sql.includes('INSERT INTO commission_audit_events')), true);
   } finally { await api.close(); }
 });

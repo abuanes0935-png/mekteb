@@ -322,6 +322,120 @@ export function createCommissionRouter(deps: {
     }
   });
 
+  // Finance/Admin may revise a verified source amount before earning approval.
+  // This recalculates pending earnings and preserves the previous amount in the audit trail.
+  router.post('/events/:id/adjust-verified-amount', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const nextAmount = cents(body.amount_etb);
+    const reason = body.reason;
+    if (nextAmount === null || !validText(reason,1000)) return fail(res,400,'INVALID_SOURCE_AMOUNT_ADJUSTMENT');
+    try {
+      const result = await deps.withTransaction(async (client) => {
+        const eventResult = await client.query(
+          'SELECT * FROM commission_source_events WHERE id=$1 FOR UPDATE',
+          [req.params.id]
+        );
+        const event = eventResult.rows[0];
+        if (!event || event.status !== 'verified') throw new Error('SOURCE_EVENT_NOT_VERIFIED');
+        const previousAmount = cents(event.verified_amount_etb);
+        if (previousAmount === null || nextAmount > previousAmount) throw new Error('COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE');
+
+        const earningsResult = await client.query(
+          `SELECT id,rule_id,employee_id,share_basis_points,rule_snapshot,event_snapshot,status
+           FROM commission_earnings
+           WHERE source_event_id=$1
+           ORDER BY employee_id,id
+           FOR UPDATE`,
+          [req.params.id]
+        );
+        const earnings = earningsResult.rows;
+        if (earnings.some((earning) => ['approved','settled','adjustment_required'].includes(String(earning.status)))) {
+          throw new Error('USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS');
+        }
+        const pending = earnings.filter((earning) => earning.status === 'pending_review');
+        const updatedEvent = await client.query(
+          `UPDATE commission_source_events
+           SET verified_amount_etb=$2,status=$3
+           WHERE id=$1
+           RETURNING id,source_type,source_event_id,student_id,event_at,evidence_reference,
+                     verified_amount_etb,currency,status,verified_by,verified_at`,
+          [req.params.id,(nextAmount/100).toFixed(2),nextAmount === 0 ? 'reversed' : 'verified']
+        );
+
+        if (pending.length > 0) {
+          const snapshot = pending[0].rule_snapshot;
+          if (!snapshot || !['fixed_etb','percentage'].includes(String(snapshot.calculation_method))) {
+            throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
+          }
+          const totalCommission = nextAmount === 0 ? 0 : snapshot.calculation_method === 'fixed_etb'
+            ? cents(snapshot.fixed_amount_etb)
+            : Number.isFinite(Number(snapshot.percentage_rate))
+              ? Math.round(nextAmount * Number(snapshot.percentage_rate) / 100)
+              : null;
+          if (totalCommission === null) throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
+
+          let allocated = 0;
+          for (let index = 0; index < pending.length; index += 1) {
+            const earning = pending[index];
+            const share = index === pending.length - 1
+              ? totalCommission - allocated
+              : Math.floor(totalCommission * Number(earning.share_basis_points) / 10000);
+            allocated += share;
+            const priorSnapshot = earning.event_snapshot && typeof earning.event_snapshot === 'object'
+              ? earning.event_snapshot
+              : {};
+            const nextSnapshot = {
+              ...priorSnapshot,
+              verified_amount_etb: (nextAmount/100).toFixed(2),
+              amount_adjusted_at: new Date().toISOString(),
+              amount_adjustment_reason: reason,
+            };
+            if (nextAmount === 0) {
+              await client.query(
+                `UPDATE commission_earnings
+                 SET eligible_base_etb=$2,calculated_amount_etb=$3,status='rejected',
+                     reviewed_by=$4,reviewed_at=now(),review_reason=$5,
+                     event_snapshot=$6::jsonb,updated_at=now()
+                 WHERE id=$1 AND status='pending_review'`,
+                [earning.id,(nextAmount/100).toFixed(2),(share/100).toFixed(2),auth.user.id,
+                 `Source payment fully refunded before commission approval: ${reason}`,JSON.stringify(nextSnapshot)]
+              );
+            } else {
+              await client.query(
+                `UPDATE commission_earnings
+                 SET eligible_base_etb=$2,calculated_amount_etb=$3,
+                     event_snapshot=$4::jsonb,updated_at=now()
+                 WHERE id=$1 AND status='pending_review'`,
+                [earning.id,(nextAmount/100).toFixed(2),(share/100).toFixed(2),JSON.stringify(nextSnapshot)]
+              );
+            }
+          }
+        }
+
+        await client.query(
+          'INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,nextAmount === 0 ? 'source_event_fully_refunded_before_approval' : 'source_event_amount_adjusted',
+           'source_event',req.params.id,JSON.stringify({
+             previous_amount_etb: previousAmount / 100,
+             new_amount_etb: nextAmount / 100,
+             reason,
+             pending_earnings_recalculated: pending.length,
+             pending_earnings_rejected: nextAmount === 0 ? pending.length : 0,
+           })]
+        );
+        return { event: updatedEvent.rows[0], earnings_recalculated: pending.length };
+      });
+      return res.json(result);
+    } catch (error) {
+      const code = (error as Error).message;
+      if (['SOURCE_EVENT_NOT_VERIFIED','COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE','USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS','COMMISSION_RULE_SNAPSHOT_INVALID'].includes(code)) {
+        return fail(res,409,code);
+      }
+      return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
+    }
+  });
+
   router.post('/events/:id/verify', async (req: CommissionRequest, res) => {
     const auth = actor(req, res); if (!auth) return;
     try {

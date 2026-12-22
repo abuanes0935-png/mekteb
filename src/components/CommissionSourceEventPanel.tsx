@@ -36,6 +36,16 @@ type CommissionEmployee = {
   employment_end_date: string | null;
   employment_status: string | null;
 };
+type CommissionRoleAssignment = {
+  id: string;
+  employee_id: string;
+  full_name: string;
+  role: Role;
+  effective_from: string;
+  effective_to: string | null;
+  evidence_reference: string;
+  is_active: boolean;
+};
 type ContributorForm = { employee_id: string; contribution_evidence: string; share_basis_points: number };
 
 const todayInEthiopia = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Addis_Ababa' }).format(new Date());
@@ -54,6 +64,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   const [events, setEvents] = useState<CommissionSourceEvent[]>([]);
   const [rules, setRules] = useState<CommissionRule[]>([]);
   const [employees, setEmployees] = useState<CommissionEmployee[]>([]);
+  const [roleAssignments, setRoleAssignments] = useState<CommissionRoleAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
   const [workflowUnavailable, setWorkflowUnavailable] = useState(false);
@@ -76,15 +87,17 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [eventResult, ruleResult, employeeResult] = await Promise.all([
+      const [eventResult, ruleResult, employeeResult, roleResult] = await Promise.all([
         apiFetch<{ events: CommissionSourceEvent[] }>('/api/commission/events', { role }),
         apiFetch<{ rules: CommissionRule[] }>('/api/commission/rules', { role }).catch(() => null),
         apiFetch<{ employees: CommissionEmployee[] }>('/api/commission/employment', { role }).catch(() => null),
+        apiFetch<{ assignments: CommissionRoleAssignment[] }>('/api/commission/role-assignments', { role }).catch(() => null),
       ]);
       setEvents(eventResult.events ?? []);
       setRules(ruleResult?.rules ?? []);
       setEmployees(employeeResult?.employees ?? []);
-      setWorkflowUnavailable(!ruleResult || !employeeResult);
+      setRoleAssignments(roleResult?.assignments ?? []);
+      setWorkflowUnavailable(!ruleResult || !employeeResult || !roleResult);
       setUnavailable(false);
     } catch {
       setUnavailable(true);
@@ -104,12 +117,17 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
     if (!earningTarget || !selectedRule) return [];
     const eventDate = earningTarget.event_at.slice(0, 10);
     return employees.filter((employee) =>
-      employee.is_active && Boolean(employee.employment_start_date) &&
+      Boolean(employee.employment_start_date) &&
       employee.employment_start_date! <= eventDate &&
       (!employee.employment_end_date || employee.employment_end_date >= eventDate) &&
-      employee.roles.some((employeeRole) => selectedRule.eligible_roles.includes(employeeRole))
+      roleAssignments.some((assignment) =>
+        assignment.employee_id === employee.employee_id &&
+        selectedRule.eligible_roles.includes(assignment.role) &&
+        assignment.effective_from <= eventDate &&
+        (!assignment.effective_to || assignment.effective_to > eventDate)
+      )
     );
-  }, [employees, earningTarget, selectedRule]);
+  }, [employees, roleAssignments, earningTarget, selectedRule]);
 
   async function createEvent(event: React.FormEvent) {
     event.preventDefault();
@@ -392,7 +410,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
             <div className="text-xs text-muted-foreground">Allocated: {(contributors.reduce((sum, item) => sum + item.share_basis_points, 0) / 100).toFixed(2)}% / 100.00%</div>
             <button type="button" disabled={contributors.length >= 10} onClick={addContributor} className="rounded-md border border-border px-3 py-2 text-xs hover:bg-muted disabled:opacity-50">Add contributor</button>
           </div>
-          {!eligibleEmployees.length && <p className="mt-2 text-xs text-amber-700">No staff member with a verified employment record, qualifying role and event-date eligibility is available.</p>}
+          {!eligibleEmployees.length && <p className="mt-2 text-xs text-amber-700">No staff member with a verified employment record and effective-dated qualifying role for this event date is available.</p>}
           <div className="mt-4 flex justify-end"><button type="submit" disabled={busy || workflowUnavailable || !selectedRule || !eligibleEmployees.length} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">{busy ? 'Creating…' : 'Create pending-review earnings'}</button></div>
         </form>
       )}

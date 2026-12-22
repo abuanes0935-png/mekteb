@@ -141,8 +141,10 @@ The review branch now contains:
 - effective-dated fixed-ETB / percentage rule creation, disabled by default;
 - authenticated own-record versus privileged all-record read scope;
 - pending source-event capture, privileged verification, contributor allocation and earning calculation;
-- pending earning approve/reject transitions and append-only adjustment request/approval records;
+- pending earning approve/reject transitions and append-only adjustment request/approval records, including a cap that prevents approved refunds from exceeding the remaining earning balance;
 - event-date and evidence-reference storage, event-date rule selection, and idempotency keys;
+- audited rule retirement and effective-window closure so future rule versions do not invalidate historic event eligibility;
+- disposable-PostgreSQL migration smoke tests and CI commands for commission calculation, access, schema and HTTP route tests;
 - feature-flagged API mounting, disabled unless explicitly enabled.
 
 Important limitations that remain before activation:

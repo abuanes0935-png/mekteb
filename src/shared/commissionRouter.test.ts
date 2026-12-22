@@ -1094,7 +1094,7 @@ test('verified source event correction reopens Finance verification when no earn
   try {
     const response = await fetch(api.url + '/api/commission/events/event-1/correct', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ event_date: '2026-12-22', evidence_reference: 'corrected-monthly-report', amount_etb: 280, student_id: null, reason: 'Corrected performance evidence before earning calculation' }),
+      body: JSON.stringify({ event_date: '2026-12-22', evidence_reference: 'corrected-monthly-report', amount_etb: 320, student_id: null, reason: 'Corrected performance evidence before earning calculation' }),
     });
     assert.equal(response.status, 200);
     assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);

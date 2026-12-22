@@ -78,7 +78,7 @@ CREATE INDEX IF NOT EXISTS commission_earnings_payroll_run_idx ON commission_ear
 CREATE TABLE IF NOT EXISTS commission_adjustments (
   id TEXT PRIMARY KEY,
   earning_id TEXT NOT NULL REFERENCES commission_earnings(id) ON DELETE RESTRICT,
-  adjustment_type TEXT NOT NULL CHECK (adjustment_type IN ('refund','correction','accounting')),
+  adjustment_type TEXT NOT NULL CHECK (adjustment_type IN ('commission_increase','commission_decrease','refund','accounting')),
   amount_etb NUMERIC(18,2) NOT NULL CHECK (amount_etb > 0),
   reason TEXT NOT NULL,
   evidence_reference TEXT,

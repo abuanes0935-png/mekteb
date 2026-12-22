@@ -21,7 +21,7 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
   const [selectedId, setSelectedId] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [status, setStatus] = useState<EmploymentStatus>('active');
+  const [status, setStatus] = useState<EmploymentStatus | ''>('');
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
@@ -47,13 +47,13 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
     const employee = employees.find((item) => item.employee_id === id);
     setStartDate(employee?.employment_start_date ?? '');
     setEndDate(employee?.employment_end_date ?? '');
-    setStatus(employee?.employment_status ?? 'active');
+    setStatus(employee?.employment_status ?? '');
     setReason('');
   }
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (!selectedId || !startDate || !reason.trim()) {
+    if (!selectedId || !startDate || !status || !reason.trim()) {
       toast.error('Select a staff member and provide the verified start date and reason.');
       return;
     }
@@ -130,12 +130,12 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
               </label>
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Verified employment start date</span><input required type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Employment status</span>
-                <select value={status} onChange={(e) => {
-                  const nextStatus = e.target.value as EmploymentStatus;
+                <select required value={status} onChange={(e) => {
+                  const nextStatus = e.target.value as EmploymentStatus | '';
                   setStatus(nextStatus);
                   if (nextStatus !== 'resigned' && nextStatus !== 'terminated') setEndDate('');
                 }} className="w-full rounded-md border border-border bg-background p-2 text-sm">
-                  {statuses.map((item) => <option key={item} value={item}>{item}</option>)}
+                  <option value="">Select status</option>{statuses.map((item) => <option key={item} value={item}>{item}</option>)}
                 </select>
               </label>
               {(status === 'resigned' || status === 'terminated') && <label className="space-y-1 text-xs"><span className="text-muted-foreground">Employment end date</span><input required type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>}

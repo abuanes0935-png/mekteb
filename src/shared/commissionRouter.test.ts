@@ -518,6 +518,7 @@ test('account deactivation does not erase commission eligibility earned before e
     }] };
     if (sql.includes('FROM staff_employment_records')) {
       assert.doesNotMatch(sql, /account\.is_active\s*=\s*TRUE/);
+      assert.doesNotMatch(sql, /account\.deleted_at/);
       return { rows: [{
         employment_start_date: '2026-01-01', employment_end_date: '2026-12-31',
         employment_status: 'resigned', role: 'operator',

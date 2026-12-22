@@ -30,6 +30,8 @@ export const commissionSourceEvents = pgTable('commission_source_events', {
   sourceType: text('source_type').notNull(),
   sourceEventId: text('source_event_id').notNull(),
   studentId: text('student_id'),
+  eventAt: commissionTimestamp('event_at').notNull(),
+  evidenceReference: text('evidence_reference'),
   verifiedAmountEtb: numeric('verified_amount_etb', { precision: 18, scale: 2 }).notNull(),
   currency: text('currency').default('ETB').notNull(),
   status: text('status').notNull(),

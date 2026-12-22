@@ -13,6 +13,18 @@ type ReviewableCommission = {
   status: string;
   created_at: string;
   review_reason: string | null;
+  rule_snapshot: {
+    source_type?: 'registration' | 'performance';
+    calculation_method?: 'fixed_etb' | 'percentage';
+    fixed_amount_etb?: string | number | null;
+    percentage_rate?: string | number | null;
+  } | null;
+  event_snapshot: {
+    source_event_id?: string;
+    evidence_reference?: string;
+    verified_amount_etb?: string | number;
+    verified_at?: string;
+  } | null;
   employment_snapshot: {
     role?: Role;
     employment_start_date?: string;
@@ -67,7 +79,7 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
     <section className="space-y-3 border-t border-border pt-5">
       <div>
         <h3 className="text-sm font-semibold text-foreground">Commission review and approval</h3>
-        <p className="mt-1 text-xs text-muted-foreground">Finance/Admin review contribution evidence. Approval or rejection is recorded with the reviewer and reason; already-reviewed earnings cannot be silently edited.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Finance/Admin review contribution, verified payment, applicable rule and employment snapshots. Approval or rejection is recorded with the reviewer and reason; already-reviewed earnings cannot be silently edited.</p>
       </div>
       {loading ? <p className="text-sm text-muted-foreground">Loading commission review queue…</p> : unavailable ? (
         <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">Commission review queue is unavailable.</p>
@@ -75,8 +87,8 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
         <p className="text-sm text-muted-foreground">There are no pending commission earnings to review.</p>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border">
-          <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Created</th><th className="p-3">Employee / role</th><th className="p-3">Event</th><th className="p-3">Share</th><th className="p-3">Amount ETB</th><th className="p-3">Contribution evidence</th><th className="p-3">Employment evidence</th><th className="p-3">Decision</th></tr></thead>
+          <table className="w-full min-w-[1120px] text-left text-xs">
+            <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Created</th><th className="p-3">Employee / role</th><th className="p-3">Event</th><th className="p-3">Share</th><th className="p-3">Amount ETB</th><th className="p-3">Contribution evidence</th><th className="p-3">Verified source</th><th className="p-3">Rule snapshot</th><th className="p-3">Employment evidence</th><th className="p-3">Decision</th></tr></thead>
             <tbody>
               {pending.map((item) => (
                 <tr key={item.id} className="border-t border-border">
@@ -86,7 +98,9 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
                   <td className="p-3">{(item.share_basis_points / 100).toFixed(2)}%</td>
                   <td className="p-3">{Number(item.calculated_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                   <td className="p-3">{item.contribution_evidence}</td>
-                  <td className="p-3">{item.employment_snapshot?.employment_status ?? 'Not available'}<br /><span className="text-muted-foreground">Start: {item.employment_snapshot?.employment_start_date ?? '—'} · Event: {item.employment_snapshot?.eligibility_event_date ?? '—'}</span></td>
+                  <td className="p-3">{item.event_snapshot?.evidence_reference ?? 'Not available'}<br /><span className="text-muted-foreground">Received: {Number(item.event_snapshot?.verified_amount_etb ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB · {item.event_snapshot?.verified_at ? formatDate(item.event_snapshot.verified_at) : '—'}</span></td>
+                  <td className="p-3">{item.rule_snapshot?.calculation_method === 'fixed_etb' ? `Fixed ${Number(item.rule_snapshot.fixed_amount_etb).toLocaleString()} ETB` : `${Number(item.rule_snapshot?.percentage_rate ?? 0).toLocaleString()}%`}<br /><span className="text-muted-foreground">{item.rule_snapshot?.source_type ?? '—'}</span></td>
+                  <td className="p-3">{item.employment_snapshot?.employment_status ?? 'Not available'}<br /><span className="text-muted-foreground">Start: {item.employment_snapshot?.employment_start_date ?? '—'} · End: {item.employment_snapshot?.employment_end_date ?? '—'} · Event: {item.employment_snapshot?.eligibility_event_date ?? '—'}</span></td>
                   <td className="p-3"><div className="flex gap-2"><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'approved')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">{busyId === item.id ? 'Saving…' : 'Approve'}</button><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'rejected')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Reject</button></div></td>
                 </tr>
               ))}

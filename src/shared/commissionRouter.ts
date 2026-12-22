@@ -126,6 +126,29 @@ export function createCommissionRouter(deps: {
     }
   });
 
+  // Rules are versioned: disable an old rule and create a new effective-dated rule.
+  // Existing earning rows retain their immutable rule snapshot.
+  router.post('/rules/:id/disable', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    if (!validText(req.params.id)) return fail(res,400,'INVALID_COMMISSION_RULE_ID');
+    try {
+      const rule = await deps.withTransaction(async (client) => {
+        const updated = await client.query(
+          `UPDATE commission_rules SET enabled=false,updated_by=$2,updated_at=now()
+           WHERE id=$1 AND enabled=true
+           RETURNING id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,updated_by,updated_at`,
+          [req.params.id,auth.user.id]
+        );
+        if (!updated.rows[0]) return null;
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'rule_disabled','rule',req.params.id,'{}']);
+        return updated.rows[0];
+      });
+      if (!rule) return fail(res,409,'COMMISSION_RULE_NOT_ENABLED');
+      return res.json({ rule });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   // Source events are entered as pending; only Finance/Admin can verify them.
   router.post('/events', async (req: CommissionRequest, res) => {
     const auth = actor(req, res); if (!auth) return;

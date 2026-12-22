@@ -148,7 +148,7 @@ export function CommissionRoleHistoryPanel({ role }: { role: Role }) {
       <div>
         <h3 className="text-sm font-semibold text-foreground">Historical staff role assignments</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Commission eligibility uses the role valid on the event date, not today's account role. Enter verified HR periods; no historical role is inferred from the current role list. End date is exclusive.
+          Commission eligibility uses the role valid on the event date, not today's account role. Enter verified HR periods; no historical role is inferred from the current role list. Role end date is exclusive. Employment end date is inclusive, so set the role end boundary to the next day when the role remained valid through the final employment day.
         </p>
       </div>
       {loading ? <p className="text-sm text-muted-foreground">Loading staff role history…</p> : unavailable ? (

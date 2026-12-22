@@ -120,6 +120,7 @@ import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.t
 import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
 import { createStaffAttendanceQrRouter } from './src/shared/staffAttendanceQrRouter.ts';
+import { createCommissionRouter } from './src/shared/commissionRouter.ts';
 import { canEndSupportCall, resolveSupportCallStudentLink } from './src/shared/supportCallStudentLink.ts';
 import { resolveSqlSessionFromToken } from './src/db/sqlSessionAuth.ts';
 import { withSqlTransaction } from './src/db/transaction.ts';
@@ -2169,6 +2170,15 @@ async function startServer() {
   app.use('/api/live/public', applyPublicWebsiteCors);
   // Exact-origin CORS for explicitly configured portal domains (e.g. Altcloud + VITE_API_BASE_URL)
   app.use('/api', applyConfiguredPortalCors);
+
+  // Commission SQL routes remain disabled until the additive schema migration is
+  // explicitly deployed and verified in the target environment.
+  if (process.env.AL_FALAH_COMMISSION_SQL_ENABLED === 'true') {
+    app.use('/api/commission', createCommissionRouter({
+      requireAuth,
+      withTransaction: withSqlTransaction,
+    }));
+  }
 
   // SQL-backed staff QR endpoints remain disabled until account/session cutover is prepared.
   if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {

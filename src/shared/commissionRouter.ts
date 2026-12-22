@@ -183,6 +183,123 @@ export function createCommissionRouter(deps: {
     }
   });
 
+  // Effective-dated staff role history. Current app_account_roles is not used
+  // to prove a role existed on a historical commission event date.
+  router.get('/role-assignments', async (req: CommissionRequest, res) => {
+    if (!actor(req, res)) return;
+    try {
+      const assignments = await deps.withTransaction(async (client) => (await client.query(
+        `SELECT r.id,r.employee_id,account.full_name,account.is_active,r.role,
+                r.effective_from::text AS effective_from,r.effective_to::text AS effective_to,
+                r.evidence_reference,r.assigned_by,r.created_at
+         FROM staff_role_assignments r
+         JOIN app_accounts account ON account.id=r.employee_id
+         ORDER BY account.full_name,r.role,r.effective_from DESC
+         LIMIT 1000`
+      )).rows);
+      return res.json({ assignments });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
+  router.post('/role-assignments', async (req: CommissionRequest, res) => {
+    const auth = actor(req,res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string,unknown>;
+    const employeeId = body.employee_id;
+    const role = body.role;
+    const effectiveFrom = body.effective_from;
+    const effectiveTo = body.effective_to === null || body.effective_to === '' || body.effective_to === undefined
+      ? null : body.effective_to;
+    const reason = body.reason;
+    const evidenceReference = body.evidence_reference;
+    if (!validText(employeeId) || !['operator','supervisor','media_officer','qa','ustaz'].includes(String(role)) ||
+        !validDate(effectiveFrom) || (effectiveTo !== null && (!validDate(effectiveTo) || effectiveTo <= effectiveFrom)) ||
+        !validText(reason,1000) || !validText(evidenceReference,500)) {
+      return fail(res,400,'INVALID_STAFF_ROLE_ASSIGNMENT');
+    }
+    try {
+      const assignment = await deps.withTransaction(async (client) => {
+        const account = await client.query('SELECT id FROM app_accounts WHERE id=$1 FOR UPDATE',[employeeId]);
+        if (!account.rows[0]) throw new Error('STAFF_ACCOUNT_NOT_FOUND');
+        const employmentResult = await client.query(
+          'SELECT employment_start_date::text AS employment_start_date,employment_end_date::text AS employment_end_date FROM staff_employment_records WHERE employee_id=$1 FOR SHARE',
+          [employeeId]
+        );
+        const employment = employmentResult.rows[0];
+        if (!employment || !validDate(employment.employment_start_date) || effectiveFrom < employment.employment_start_date ||
+            (employment.employment_end_date && effectiveFrom > employment.employment_end_date)) {
+          throw new Error('ROLE_ASSIGNMENT_OUTSIDE_EMPLOYMENT');
+        }
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[['staff-role:',employeeId,':',role].join('')]);
+        const overlap = await client.query(
+          `SELECT id FROM staff_role_assignments
+           WHERE employee_id=$1 AND role=$2
+             AND effective_from < COALESCE($4::date,'infinity'::date)
+             AND COALESCE(effective_to,'infinity'::date) > $3::date
+           LIMIT 1`,
+          [employeeId,role,effectiveFrom,effectiveTo]
+        );
+        if (overlap.rows.length) throw new Error('OVERLAPPING_STAFF_ROLE_ASSIGNMENT');
+        const id = randomUUID();
+        const inserted = await client.query(
+          `INSERT INTO staff_role_assignments
+           (id,employee_id,role,effective_from,effective_to,evidence_reference,assigned_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)
+           RETURNING id,employee_id,role,effective_from::text AS effective_from,
+                     effective_to::text AS effective_to,evidence_reference,assigned_by,created_at`,
+          [id,employeeId,role,effectiveFrom,effectiveTo,evidenceReference,auth.user.id]
+        );
+        await client.query(
+          `INSERT INTO staff_role_assignment_audit_events
+           (id,assignment_id,employee_id,actor_id,action,previous_effective_to,new_effective_to,reason)
+           VALUES ($1,$2,$3,$4,'assigned',NULL,$5,$6)`,
+          [randomUUID(),id,employeeId,auth.user.id,effectiveTo,reason]
+        );
+        return inserted.rows[0];
+      });
+      return res.status(201).json({ assignment });
+    } catch (error) {
+      const code=(error as Error).message;
+      if(code==='STAFF_ACCOUNT_NOT_FOUND') return fail(res,404,code);
+      if(['ROLE_ASSIGNMENT_OUTSIDE_EMPLOYMENT','OVERLAPPING_STAFF_ROLE_ASSIGNMENT'].includes(code)) return fail(res,409,code);
+      return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
+    }
+  });
+
+  router.post('/role-assignments/:id/close', async (req: CommissionRequest, res) => {
+    const auth=actor(req,res); if(!auth) return;
+    const body=(req.body ?? {}) as Record<string,unknown>;
+    const effectiveTo=body.effective_to, reason=body.reason;
+    if(!validDate(effectiveTo) || !validText(reason,1000)) return fail(res,400,'INVALID_ROLE_ASSIGNMENT_CLOSE');
+    try {
+      const assignment=await deps.withTransaction(async (client)=>{
+        const current=await client.query(
+          'SELECT id,employee_id,role,effective_from::text AS effective_from FROM staff_role_assignments WHERE id=$1 FOR UPDATE',
+          [req.params.id]
+        );
+        const item=current.rows[0];
+        if(!item || effectiveTo<=item.effective_from) return null;
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[['staff-role:',item.employee_id,':',item.role].join('')]);
+        const updated=await client.query(
+          `UPDATE staff_role_assignments SET effective_to=$2
+           WHERE id=$1 AND effective_to IS NULL
+           RETURNING id,employee_id,role,effective_from::text AS effective_from,
+                     effective_to::text AS effective_to,evidence_reference,assigned_by,created_at`,
+          [req.params.id,effectiveTo]
+        );
+        if(!updated.rows[0]) return null;
+        await client.query(
+          `INSERT INTO staff_role_assignment_audit_events
+           (id,assignment_id,employee_id,actor_id,action,previous_effective_to,new_effective_to,reason)
+           VALUES ($1,$2,$3,$4,'closed',NULL,$5,$6)`,
+          [randomUUID(),req.params.id,item.employee_id,auth.user.id,effectiveTo,reason]
+        );
+        return updated.rows[0];
+      });
+      if(!assignment) return fail(res,409,'ROLE_ASSIGNMENT_NOT_CLOSABLE');
+      return res.json({ assignment });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   // Finance/Admin event queue. The endpoint exposes workflow state only to privileged users.
   router.get('/events', async (req: CommissionRequest, res) => {
     if (!actor(req, res)) return;

@@ -85,3 +85,18 @@ test('non-privileged staff cannot create commission source events', async () => 
     assert.equal(response.status, 403);
   } finally { await api.close(); }
 });
+
+test('commission rule retirement is audited and does not delete historical rows', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('UPDATE commission_rules')) return { rows: [{ id: 'rule-1', enabled: false }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/rules/rule-1/disable', { method: 'POST' });
+    assert.equal(response.status, 200);
+    assert.equal(statements.some((sql) => sql.includes('DELETE FROM commission_rules')), false);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});

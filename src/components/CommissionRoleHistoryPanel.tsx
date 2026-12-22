@@ -23,8 +23,6 @@ type RoleAssignment = {
   created_at: string;
 };
 
-const todayInEthiopia = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Addis_Ababa' }).format(new Date());
-
 export function CommissionRoleHistoryPanel({ role }: { role: Role }) {
   const toast = useToast();
   const [staff, setStaff] = useState<StaffItem[]>([]);

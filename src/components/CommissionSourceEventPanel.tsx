@@ -28,6 +28,7 @@ type CommissionRule = {
 type CommissionEmployee = {
   employee_id: string;
   full_name: string;
+  is_active: boolean;
   roles: Role[];
   employment_start_date: string | null;
   employment_end_date: string | null;
@@ -98,7 +99,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
     if (!earningTarget || !selectedRule) return [];
     const eventDate = earningTarget.event_at.slice(0, 10);
     return employees.filter((employee) =>
-      Boolean(employee.employment_start_date) &&
+      employee.is_active && Boolean(employee.employment_start_date) &&
       employee.employment_start_date! <= eventDate &&
       (!employee.employment_end_date || employee.employment_end_date >= eventDate) &&
       employee.roles.some((employeeRole) => selectedRule.eligible_roles.includes(employeeRole))
@@ -170,8 +171,19 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   }
 
   function addContributor() {
-    if (contributors.length >= 10) return;
-    setContributors(distributeShare(contributors.length + 1));
+    setContributors((current) => {
+      if (current.length >= 10) return current;
+      const largestIndex = current.reduce((best, item, index) =>
+        item.share_basis_points > current[best].share_basis_points ? index : best, 0);
+      const largest = current[largestIndex];
+      const newShare = Math.floor(largest.share_basis_points / 2);
+      if (newShare < 1 || largest.share_basis_points - newShare < 1) return current;
+      const next = current.map((item, index) => index === largestIndex
+        ? { ...item, share_basis_points: item.share_basis_points - newShare }
+        : item);
+      next.push({ employee_id: '', contribution_evidence: '', share_basis_points: newShare });
+      return next;
+    });
   }
 
   function removeContributor(index: number) {

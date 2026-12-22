@@ -18,13 +18,15 @@ export function CommissionAuditPanel({ role }: { role: Role }) {
   const [unavailable, setUnavailable] = useState(false);
   const [entityType, setEntityType] = useState('');
   const [action, setAction] = useState('');
+  const [appliedEntityType, setAppliedEntityType] = useState('');
+  const [appliedAction, setAppliedAction] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
-      if (entityType) params.set('entity_type', entityType);
-      if (action.trim()) params.set('action', action.trim());
+      if (appliedEntityType) params.set('entity_type', appliedEntityType);
+      if (appliedAction.trim()) params.set('action', appliedAction.trim());
       const query = params.toString();
       const result = await apiFetch<{ events: AuditEvent[] }>(
         `/api/commission/audit${query ? `?${query}` : ''}`,
@@ -37,7 +39,7 @@ export function CommissionAuditPanel({ role }: { role: Role }) {
     } finally {
       setLoading(false);
     }
-  }, [role, entityType, action]);
+  }, [role, appliedEntityType, appliedAction]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -56,7 +58,7 @@ export function CommissionAuditPanel({ role }: { role: Role }) {
         <label className="space-y-1 text-xs"><span className="text-muted-foreground">Action filter</span>
           <input maxLength={128} value={action} onChange={(e) => setAction(e.target.value)} placeholder="e.g. source_event_corrected" className="w-full rounded-md border border-border bg-background p-2 text-sm" />
         </label>
-        <div className="flex items-end"><button type="button" onClick={() => void load()} disabled={loading} className="w-full rounded-md border border-border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50">Refresh</button></div>
+        <div className="flex items-end"><button type="button" onClick={() => { setAppliedEntityType(entityType); setAppliedAction(action.trim()); }} disabled={loading} className="w-full rounded-md border border-border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50">Apply filters</button></div>
       </div>
       {loading ? <p className="text-sm text-muted-foreground">Loading audit events…</p> : unavailable ? (
         <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">Commission audit log is unavailable.</p>

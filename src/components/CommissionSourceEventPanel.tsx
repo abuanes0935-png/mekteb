@@ -78,7 +78,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   const [refundReason, setRefundReason] = useState('');
   const [correctTarget, setCorrectTarget] = useState<CommissionSourceEvent | null>(null);
   const [correctForm, setCorrectForm] = useState({
-    event_date: todayInEthiopia(),
+    event_date: '',
     amount_etb: '',
     evidence_reference: '',
     student_id: '',

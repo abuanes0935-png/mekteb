@@ -39,7 +39,7 @@ test('percentage is calculated from verified paid amount', () => {
 test('splits the commission across contributors with exact total allocation', () => {
   const result = calculateRegistrationCommission({
     ...base,
-    rule: { ...base.rule, amount_or_rate: 100 },
+    rule: { ...base.rule, method: 'fixed', amount_or_rate: 100 },
     contributors: [
       base.contributors[0],
       { staff_id: 'staff-2', role: 'supervisor', employment_start_date: '2026-01-01', allocation_percent: 30 },

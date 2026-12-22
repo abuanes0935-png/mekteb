@@ -76,6 +76,24 @@ export function createCommissionRouter(deps: {
     } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
+  // Finance/Admin event queue. The endpoint exposes workflow state only to privileged users.
+  router.get('/events', async (req: CommissionRequest, res) => {
+    if (!actor(req, res)) return;
+    try {
+      const events = await deps.withTransaction(async (client) => (await client.query(
+        `SELECT e.id,e.source_type,e.source_event_id,e.student_id,e.event_at,e.evidence_reference,
+                e.verified_amount_etb,e.currency,e.status,e.verified_by,e.verified_at,e.created_at,
+                COUNT(g.id)::int AS earnings_count
+         FROM commission_source_events e
+         LEFT JOIN commission_earnings g ON g.source_event_id=e.id
+         GROUP BY e.id
+         ORDER BY e.event_at DESC,e.created_at DESC
+         LIMIT 500`
+      )).rows);
+      return res.json({ events });
+    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   router.post('/rules', async (req: CommissionRequest, res) => {
     const auth = actor(req, res); if (!auth) return;
     const body = (req.body ?? {}) as Record<string, unknown>;

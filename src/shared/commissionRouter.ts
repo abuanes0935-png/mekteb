@@ -113,7 +113,8 @@ export function createCommissionRouter(deps: {
         !['active','leave','suspended','resigned','terminated'].includes(String(status)) ||
         !validText(reason,1000) ||
         (endDate !== null && endDate < startDate) ||
-        (['resigned','terminated'].includes(String(status)) && endDate === null)) {
+        (['resigned','terminated'].includes(String(status)) && endDate === null) ||
+        (!['resigned','terminated'].includes(String(status)) && endDate !== null)) {
       return fail(res,400,'INVALID_STAFF_EMPLOYMENT_RECORD');
     }
     try {

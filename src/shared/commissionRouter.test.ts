@@ -276,3 +276,30 @@ test('ordinary staff cannot inspect commission rules or other staff records', as
     assert.equal(reads, 0);
   } finally { await api.close(); }
 });
+
+test('commission source-event queue is available to Finance only and does not expose it to staff', async () => {
+  let queryCount = 0;
+  const financeApi = await withApi('finance', async (sql) => {
+    queryCount += 1;
+    assert.match(sql, /FROM commission_source_events e/);
+    return { rows: [{ id: 'event-1', status: 'pending', earnings_count: 0 }] };
+  });
+  try {
+    const response = await fetch(financeApi.url + '/api/commission/events');
+    assert.equal(response.status, 200);
+    const body = await response.json() as { events: Array<{ id: string; status: string }> };
+    assert.equal(body.events[0]?.id, 'event-1');
+    assert.equal(body.events[0]?.status, 'pending');
+  } finally { await financeApi.close(); }
+
+  const beforeStaffRequest = queryCount;
+  const staffApi = await withApi('operator', async () => {
+    queryCount += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(staffApi.url + '/api/commission/events');
+    assert.equal(response.status, 403);
+    assert.equal(queryCount, beforeStaffRequest);
+  } finally { await staffApi.close(); }
+});

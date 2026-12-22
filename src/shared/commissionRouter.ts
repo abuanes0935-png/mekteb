@@ -381,7 +381,7 @@ export function createCommissionRouter(deps: {
           const prior = await client.query(
             `SELECT COALESCE(SUM(amount_etb),0)::numeric AS refunded
              FROM commission_adjustments
-             WHERE earning_id=$1 AND adjustment_type='refund' AND approved_by IS NOT NULL AND id<>$2`,
+             WHERE earning_id=$1 AND adjustment_type IN ('refund','commission_decrease') AND approved_by IS NOT NULL AND id<>$2`,
             [item.earning_id,item.id]
           );
           const remaining = Math.round((Number(item.calculated_amount_etb) - Number(prior.rows[0]?.refunded ?? 0)) * 100);

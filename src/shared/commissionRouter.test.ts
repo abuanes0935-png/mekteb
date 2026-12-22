@@ -503,10 +503,10 @@ test('staff cannot approve commission adjustments', async () => {
   } finally { await api.close(); }
 });
 
-test('inactive staff accounts cannot generate new commission earnings', async () => {
-  const statements: string[] = [];
-  const api = await withApi('finance', async (sql) => {
-    statements.push(sql);
+test('account deactivation does not erase commission eligibility earned before employment end date', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
     if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
       id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
       student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'proof-1',
@@ -517,10 +517,49 @@ test('inactive staff accounts cannot generate new commission earnings', async ()
       effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
     }] };
     if (sql.includes('FROM staff_employment_records')) {
-      assert.match(sql, /account\.is_active=TRUE/);
-      return { rows: [] };
+      assert.doesNotMatch(sql, /account\.is_active\s*=\s*TRUE/);
+      return { rows: [{
+        employment_start_date: '2026-01-01', employment_end_date: '2026-12-31',
+        employment_status: 'resigned', role: 'operator',
+      }] };
     }
-    if (sql.includes('INSERT INTO commission_earnings')) throw new Error('Inactive account must not create earnings');
+    if (sql.includes('INSERT INTO commission_earnings')) {
+      const snapshot = JSON.parse(String(values?.[12])) as { employment_status: string; employment_end_date: string };
+      assert.equal(snapshot.employment_status, 'resigned');
+      assert.equal(snapshot.employment_end_date, '2026-12-31');
+      return { rows: [{ id: 'earning-1', employee_id: 'staff-a', employee_role: 'operator', status: 'pending_review' }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
+        employee_id: 'staff-a', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+      }] }),
+    });
+    assert.equal(response.status, 201);
+    assert.equal(statements.some((item) => item.sql.includes('INSERT INTO commission_earnings')), true);
+  } finally { await api.close(); }
+});
+
+test('commission event after employment end date cannot create earnings', async () => {
+  let earningWrites = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
+      student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'proof-1',
+      verified_amount_etb: '500.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
+      id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
+      effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
+    }] };
+    if (sql.includes('FROM staff_employment_records')) return { rows: [{
+      employment_start_date: '2026-01-01', employment_end_date: '2026-12-21',
+      employment_status: 'terminated', role: 'operator',
+    }] };
+    if (sql.includes('INSERT INTO commission_earnings')) earningWrites += 1;
     return { rows: [] };
   });
   try {
@@ -533,7 +572,7 @@ test('inactive staff accounts cannot generate new commission earnings', async ()
     assert.equal(response.status, 409);
     const body = await response.json() as { error: string };
     assert.equal(body.error, 'CONTRIBUTOR_NOT_ELIGIBLE');
-    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_earnings')), false);
+    assert.equal(earningWrites, 0);
   } finally { await api.close(); }
 });
 

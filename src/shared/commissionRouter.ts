@@ -9,13 +9,35 @@ interface CommissionRequest extends express.Request {
   activeRole?: Role;
 }
 type Transaction = <T>(work: (client: PoolClient) => Promise<T>) => Promise<T>;
+type Contributor = { employee_id: string; role: Role; employment_start_date: string; contribution_evidence: string; share_basis_points: number };
 
 function fail(res: express.Response, status: number, error: string) {
-  res.status(status).json({ error });
+  return res.status(status).json({ error });
 }
-
 function validText(value: unknown, max = 256): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max;
+}
+function validDate(value: unknown): value is string {
+  return validText(value, 64) && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+}
+function cents(value: unknown): number | null {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 1_000_000_000) return null;
+  const c = Math.round(n * 100);
+  return Number.isSafeInteger(c) ? c : null;
+}
+function actor(req: CommissionRequest, res: express.Response) {
+  const user = req.authUser;
+  const role = req.activeRole;
+  if (!user || !role || !user.is_active) {
+    fail(res, 401, 'UNAUTHENTICATED');
+    return null;
+  }
+  if (!canManageCommissionRecords(role)) {
+    fail(res, 403, 'FORBIDDEN');
+    return null;
+  }
+  return { user, role };
 }
 
 export function createCommissionRouter(deps: {
@@ -25,96 +47,267 @@ export function createCommissionRouter(deps: {
   const router = express.Router();
   router.use(deps.requireAuth);
 
+  // Self-service is derived from the authenticated account, never a client-supplied employee ID.
   router.get('/records', async (req: CommissionRequest, res) => {
-    const user = req.authUser;
-    const role = req.activeRole;
+    const user = req.authUser, role = req.activeRole;
     if (!user || !role || !user.is_active) return fail(res, 401, 'UNAUTHENTICATED');
     const scope = resolveCommissionReadScope(role, user.id);
     if (!scope.allowed) return fail(res, 403, 'FORBIDDEN');
     try {
       const rows = await deps.withTransaction(async (client) => {
-        const query = scope.scope === 'all'
-          ? await client.query(
-              'SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason FROM commission_earnings ORDER BY created_at DESC LIMIT 500'
-            )
-          : await client.query(
-              'SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason FROM commission_earnings WHERE employee_id = $1 ORDER BY created_at DESC LIMIT 500',
-              [scope.employeeId]
-            );
-        return query.rows;
+        const q = scope.scope === 'all'
+          ? await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason FROM commission_earnings ORDER BY created_at DESC LIMIT 500')
+          : await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason FROM commission_earnings WHERE employee_id = $1 ORDER BY created_at DESC LIMIT 500', [scope.employeeId]);
+        return q.rows;
       });
-      res.json({ records: rows, scope: scope.scope });
-    } catch {
-      fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE');
-    }
+      return res.json({ records: rows, scope: scope.scope });
+    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
   router.get('/rules', async (req: CommissionRequest, res) => {
-    const user = req.authUser;
-    const role = req.activeRole;
-    if (!user || !role || !user.is_active) return fail(res, 401, 'UNAUTHENTICATED');
-    if (!canManageCommissionRecords(role)) return fail(res, 403, 'FORBIDDEN');
+    if (!actor(req, res)) return;
     try {
-      const rules = await deps.withTransaction(async (client) => {
-        const result = await client.query(
-          'SELECT id, source_type, enabled, calculation_method, fixed_amount_etb, percentage_rate, eligible_roles, effective_from, effective_to, created_by, updated_by, created_at, updated_at FROM commission_rules ORDER BY source_type, effective_from DESC'
-        );
-        return result.rows;
-      });
-      res.json({ rules });
-    } catch {
-      fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE');
-    }
+      const rules = await deps.withTransaction(async (client) => (await client.query(
+        'SELECT id, source_type, enabled, calculation_method, fixed_amount_etb, percentage_rate, eligible_roles, effective_from, effective_to, created_by, updated_by, created_at, updated_at FROM commission_rules ORDER BY source_type, effective_from DESC'
+      )).rows);
+      return res.json({ rules });
+    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
   router.post('/rules', async (req: CommissionRequest, res) => {
-    const user = req.authUser;
-    const role = req.activeRole;
-    if (!user || !role || !user.is_active) return fail(res, 401, 'UNAUTHENTICATED');
-    if (!canManageCommissionRecords(role)) return fail(res, 403, 'FORBIDDEN');
-
+    const auth = actor(req, res); if (!auth) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const sourceType = body.source_type;
-    const method = body.calculation_method;
-    const enabled = body.enabled === true;
-    const fixed = body.fixed_amount_etb;
-    const rate = body.percentage_rate;
-    const roles = body.eligible_roles;
-    const from = body.effective_from;
-    const to = body.effective_to;
+    const sourceType = body.source_type, method = body.calculation_method;
+    const roles = body.eligible_roles, from = body.effective_from, to = body.effective_to;
     if (!['registration', 'performance'].includes(String(sourceType)) ||
         !['fixed_etb', 'percentage'].includes(String(method)) ||
-        !Array.isArray(roles) || roles.some((r) => typeof r !== 'string') ||
-        !validText(from, 64) || Number.isNaN(Date.parse(from)) ||
-        (to !== null && to !== undefined && (!validText(to, 64) || Number.isNaN(Date.parse(to)) || Date.parse(to) <= Date.parse(from)))) {
+        !Array.isArray(roles) || roles.length === 0 || roles.some((r) => typeof r !== 'string' || !['operator','supervisor','media_officer','qa','ustaz'].includes(r)) ||
+        !validDate(from) || (to !== null && to !== undefined && (!validDate(to) || to <= from))) {
       return fail(res, 400, 'INVALID_COMMISSION_RULE');
     }
-    const amount = fixed === null || fixed === undefined ? null : Number(fixed);
-    const percentage = rate === null || rate === undefined ? null : Number(rate);
-    if ((method === 'fixed_etb' && (amount === null || !Number.isFinite(amount) || amount < 0 || percentage !== null)) ||
-        (method === 'percentage' && (percentage === null || !Number.isFinite(percentage) || percentage < 0 || percentage > 100 || amount !== null))) {
+    const amount = body.fixed_amount_etb === null || body.fixed_amount_etb === undefined ? null : cents(body.fixed_amount_etb);
+    const rate = body.percentage_rate === null || body.percentage_rate === undefined ? null : Number(body.percentage_rate);
+    if ((method === 'fixed_etb' && (amount === null || rate !== null)) ||
+        (method === 'percentage' && (rate === null || !Number.isFinite(rate) || rate < 0 || rate > 100 || amount !== null))) {
       return fail(res, 400, 'INVALID_COMMISSION_RATE');
     }
     const id = randomUUID();
     try {
       const rule = await deps.withTransaction(async (client) => {
         const inserted = await client.query(
-          `INSERT INTO commission_rules
-           (id, source_type, enabled, calculation_method, fixed_amount_etb, percentage_rate, eligible_roles, effective_from, effective_to, created_by, updated_by)
+          `INSERT INTO commission_rules (id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,created_by,updated_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$10)
-           RETURNING id, source_type, enabled, calculation_method, fixed_amount_etb, percentage_rate, eligible_roles, effective_from, effective_to, created_by, updated_by, created_at, updated_at`,
-          [id, sourceType, enabled, method, amount, percentage, JSON.stringify(roles), from, to ?? null, user.id]
+           RETURNING id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,created_by,updated_by,created_at,updated_at`,
+          [id, sourceType, body.enabled === true, method, amount === null ? null : (amount / 100).toFixed(2), rate, JSON.stringify(roles), from, to ?? null, auth.user.id]
         );
-        await client.query(
-          'INSERT INTO commission_audit_events (id, actor_id, action, entity_type, entity_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
-          [randomUUID(), user.id, 'rule_created', 'rule', id, JSON.stringify({ source_type: sourceType, calculation_method: method, enabled })]
-        );
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(), auth.user.id, 'rule_created', 'rule', id, JSON.stringify({ source_type: sourceType, calculation_method: method })]);
         return inserted.rows[0];
       });
-      res.status(201).json({ rule });
-    } catch {
-      fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE');
+      return res.status(201).json({ rule });
+    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
+  // Source events are entered as pending; only Finance/Admin can verify them.
+  router.post('/events', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const sourceType = body.source_type;
+    const sourceEventId = body.source_event_id;
+    const studentId = body.student_id;
+    const amount = cents(body.amount_etb);
+    if (!['registration','performance'].includes(String(sourceType)) || !validText(sourceEventId) ||
+        (sourceType === 'registration' && !validText(studentId)) || amount === null || amount <= 0) {
+      return fail(res, 400, 'INVALID_COMMISSION_SOURCE_EVENT');
     }
+    const id = randomUUID();
+    try {
+      const event = await deps.withTransaction(async (client) => {
+        const inserted = await client.query(
+          `INSERT INTO commission_source_events (id,source_type,source_event_id,student_id,verified_amount_etb,status,metadata)
+           VALUES ($1,$2,$3,$4,$5,'pending',$6::jsonb)
+           RETURNING id,source_type,source_event_id,student_id,verified_amount_etb,currency,status,created_at`,
+          [id, sourceType, sourceEventId, studentId ?? null, (amount / 100).toFixed(2), JSON.stringify({ entered_by: auth.user.id })]
+        );
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(), auth.user.id, 'source_event_created', 'source_event', id, JSON.stringify({ source_type: sourceType })]);
+        return inserted.rows[0];
+      });
+      return res.status(201).json({ event });
+    } catch (error) {
+      if ((error as { code?: string })?.code === '23505') return fail(res, 409, 'DUPLICATE_SOURCE_EVENT');
+      return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE');
+    }
+  });
+
+  router.post('/events/:id/verify', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    try {
+      const event = await deps.withTransaction(async (client) => {
+        const updated = await client.query(
+          `UPDATE commission_source_events SET status='verified',verified_by=$2,verified_at=now()
+           WHERE id=$1 AND status='pending' RETURNING id,source_type,source_event_id,student_id,verified_amount_etb,status,verified_by,verified_at`,
+          [req.params.id, auth.user.id]
+        );
+        if (!updated.rows[0]) return null;
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(), auth.user.id, 'source_event_verified', 'source_event', req.params.id, '{}']);
+        return updated.rows[0];
+      });
+      if (!event) return fail(res, 409, 'SOURCE_EVENT_NOT_PENDING');
+      return res.json({ event });
+    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
+  // Contributor identity/date evidence is captured by privileged Finance/Admin.
+  // It is not self-service and never grants a staff member access to another person's record.
+  router.post('/events/:id/earnings', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const ruleId = body.rule_id;
+    const contributors = body.contributors;
+    if (!validText(ruleId) || !Array.isArray(contributors) || contributors.length === 0 || contributors.length > 30) {
+      return fail(res, 400, 'INVALID_COMMISSION_CONTRIBUTORS');
+    }
+    const parsed: Contributor[] = [];
+    const seen = new Set<string>();
+    let totalShare = 0;
+    for (const raw of contributors) {
+      if (!raw || typeof raw !== 'object') return fail(res, 400, 'INVALID_COMMISSION_CONTRIBUTOR');
+      const c = raw as Record<string, unknown>;
+      if (!validText(c.employee_id) || seen.has(c.employee_id) || !validText(c.role) ||
+          !validDate(c.employment_start_date) || !validText(c.contribution_evidence, 1000) ||
+          !Number.isInteger(c.share_basis_points) || Number(c.share_basis_points) < 1 || Number(c.share_basis_points) > 10000) {
+        return fail(res, 400, 'INVALID_COMMISSION_CONTRIBUTOR');
+      }
+      seen.add(c.employee_id); totalShare += Number(c.share_basis_points);
+      parsed.push({ employee_id: c.employee_id, role: c.role as Role, employment_start_date: c.employment_start_date,
+        contribution_evidence: c.contribution_evidence, share_basis_points: Number(c.share_basis_points) });
+    }
+    if (totalShare !== 10000) return fail(res, 400, 'CONTRIBUTOR_SHARES_MUST_TOTAL_10000');
+    try {
+      const earnings = await deps.withTransaction(async (client) => {
+        const eventResult = await client.query('SELECT * FROM commission_source_events WHERE id=$1 FOR UPDATE', [req.params.id]);
+        const event = eventResult.rows[0];
+        if (!event || event.status !== 'verified') throw new Error('SOURCE_EVENT_NOT_VERIFIED');
+        const ruleResult = await client.query('SELECT * FROM commission_rules WHERE id=$1 FOR SHARE', [ruleId]);
+        const rule = ruleResult.rows[0];
+        const now = Date.now();
+        if (!rule || !rule.enabled || rule.source_type !== event.source_type ||
+            new Date(rule.effective_from).getTime() > now ||
+            (rule.effective_to && new Date(rule.effective_to).getTime() <= now)) throw new Error('NO_ACTIVE_COMMISSION_RULE');
+        const eligibleRoles = Array.isArray(rule.eligible_roles) ? rule.eligible_roles : [];
+        if (parsed.some((c) => !eligibleRoles.includes(c.role) || c.employment_start_date > new Date(event.verified_at).toISOString().slice(0,10))) {
+          throw new Error('CONTRIBUTOR_NOT_ELIGIBLE');
+        }
+        if (event.source_type === 'registration' && (!event.student_id || !event.source_event_id)) throw new Error('INVALID_ENROLLMENT_EVENT');
+        const baseCents = cents(event.verified_amount_etb);
+        if (baseCents === null || baseCents <= 0) throw new Error('INVALID_VERIFIED_AMOUNT');
+        const totalCents = rule.calculation_method === 'fixed_etb'
+          ? cents(rule.fixed_amount_etb)
+          : Math.round(baseCents * Number(rule.percentage_rate) / 100);
+        if (totalCents === null) throw new Error('INVALID_RULE_AMOUNT');
+        const created = [];
+        let allocated = 0;
+        for (let i=0; i<parsed.length; i++) {
+          const c = parsed[i];
+          const share = i === parsed.length - 1 ? totalCents - allocated : Math.floor(totalCents * c.share_basis_points / 10000);
+          allocated += share;
+          const id = randomUUID();
+          const idempotencyKey = `commission:${event.id}:${rule.id}:${c.employee_id}`;
+          const row = await client.query(
+            `INSERT INTO commission_earnings (id,source_event_id,rule_id,employee_id,employee_role,contribution_evidence,eligible_base_etb,calculated_amount_etb,share_basis_points,idempotency_key,rule_snapshot,event_snapshot,created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)
+             ON CONFLICT (idempotency_key) DO NOTHING RETURNING id,employee_id,employee_role,eligible_base_etb,calculated_amount_etb,share_basis_points,status`,
+            [id,event.id,rule.id,c.employee_id,c.role,c.contribution_evidence,(baseCents/100).toFixed(2),(share/100).toFixed(2),c.share_basis_points,idempotencyKey,
+             JSON.stringify({ id:rule.id,source_type:rule.source_type,calculation_method:rule.calculation_method,fixed_amount_etb:rule.fixed_amount_etb,percentage_rate:rule.percentage_rate,eligible_roles:eligibleRoles }),
+             JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,verified_amount_etb:event.verified_amount_etb,verified_at:event.verified_at }),auth.user.id]
+          );
+          if (row.rows[0]) created.push(row.rows[0]);
+        }
+        if (created.length !== parsed.length) throw new Error('COMMISSION_EARNINGS_ALREADY_EXIST');
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'earnings_created','source_event',event.id,JSON.stringify({ rule_id:rule.id, contributors:parsed.length })]);
+        return created;
+      });
+      return res.status(201).json({ earnings });
+    } catch (error) {
+      const code = (error as Error).message;
+      if (['SOURCE_EVENT_NOT_VERIFIED','NO_ACTIVE_COMMISSION_RULE','CONTRIBUTOR_NOT_ELIGIBLE','INVALID_ENROLLMENT_EVENT','INVALID_VERIFIED_AMOUNT','INVALID_RULE_AMOUNT','COMMISSION_EARNINGS_ALREADY_EXIST'].includes(code)) {
+        return fail(res, 409, code);
+      }
+      return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE');
+    }
+  });
+
+  router.post('/earnings/:id/review', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!['approved','rejected'].includes(String(body.decision)) || !validText(body.reason, 1000)) return fail(res, 400, 'INVALID_COMMISSION_REVIEW');
+    try {
+      const earning = await deps.withTransaction(async (client) => {
+        const result = await client.query(
+          `UPDATE commission_earnings SET status=$2,reviewed_by=$3,reviewed_at=now(),review_reason=$4,updated_at=now()
+           WHERE id=$1 AND status='pending_review' RETURNING id,status,reviewed_by,reviewed_at,review_reason`,
+          [req.params.id,body.decision,auth.user.id,body.reason]
+        );
+        if (!result.rows[0]) return null;
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'earning_'+String(body.decision),'earning',req.params.id,JSON.stringify({ reason:body.reason })]);
+        return result.rows[0];
+      });
+      if (!earning) return fail(res, 409, 'EARNING_NOT_PENDING_REVIEW');
+      return res.json({ earning });
+    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
+  router.post('/adjustments', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const amount = cents(body.amount_etb);
+    if (!validText(body.earning_id) || !['refund','correction','accounting'].includes(String(body.adjustment_type)) ||
+        amount === null || amount <= 0 || !validText(body.reason,1000)) return fail(res,400,'INVALID_COMMISSION_ADJUSTMENT');
+    const id = randomUUID();
+    try {
+      const adjustment = await deps.withTransaction(async (client) => {
+        const earning = await client.query('SELECT id,status FROM commission_earnings WHERE id=$1 FOR UPDATE',[body.earning_id]);
+        if (!earning.rows[0] || !['approved','settled'].includes(earning.rows[0].status)) throw new Error('EARNING_NOT_APPROVED');
+        const inserted = await client.query(
+          `INSERT INTO commission_adjustments (id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by,approved_by,approved_at,created_at`,
+          [id,body.earning_id,body.adjustment_type,(amount/100).toFixed(2),body.reason,validText(body.evidence_reference,500)?body.evidence_reference:null,auth.user.id]
+        );
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'adjustment_requested','adjustment',id,JSON.stringify({ earning_id:body.earning_id,amount_etb:amount/100 })]);
+        return inserted.rows[0];
+      });
+      return res.status(201).json({ adjustment });
+    } catch (error) {
+      if ((error as Error).message === 'EARNING_NOT_APPROVED') return fail(res,409,'EARNING_NOT_APPROVED');
+      return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
+    }
+  });
+
+  router.post('/adjustments/:id/approve', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!validText(body.reason,1000)) return fail(res,400,'APPROVAL_REASON_REQUIRED');
+    try {
+      const adjustment = await deps.withTransaction(async (client) => {
+        const result = await client.query(
+          `UPDATE commission_adjustments SET approved_by=$2,approved_at=now()
+           WHERE id=$1 AND approved_by IS NULL AND requested_by<>$2
+           RETURNING id,earning_id,adjustment_type,amount_etb,reason,requested_by,approved_by,approved_at`,
+          [req.params.id,auth.user.id]
+        );
+        if (!result.rows[0]) return null;
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'adjustment_approved','adjustment',req.params.id,JSON.stringify({ approval_reason:body.reason })]);
+        return result.rows[0];
+      });
+      if (!adjustment) return fail(res,409,'ADJUSTMENT_NOT_APPROVABLE_OR_SELF_APPROVAL');
+      return res.json({ adjustment });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
   return router;

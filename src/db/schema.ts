@@ -338,3 +338,5 @@ export const tuitionPaymentAuditEvents = pgTable('tuition_payment_audit_events',
 export * from './commissionSchema.ts';
 
 export * from './staffEmploymentSchema.ts';
+
+export * from './staffRoleHistorySchema.ts';

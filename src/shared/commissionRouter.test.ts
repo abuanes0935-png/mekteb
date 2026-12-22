@@ -1121,3 +1121,75 @@ test('source event cannot be corrected after any commission earning exists', asy
     assert.equal(writes, 0);
   } finally { await api.close(); }
 });
+
+test('partial pre-earning refund is blocked for a fixed rule even before earnings are created', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', event_at: '2026-12-22T00:00:00.000Z',
+      verified_amount_etb: '100.00',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [] };
+    if (sql.includes('SELECT calculation_method')) return { rows: [{ calculation_method: 'fixed_etb' }] };
+    if (sql.includes('UPDATE commission_source_events') || sql.includes('UPDATE commission_earnings')) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 80, reason: 'Partial refund before fixed-fee commission calculation' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'FIXED_COMMISSION_REFUND_POLICY_UNDEFINED');
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});
+
+test('partial pre-earning refund may update the retained base under an active percentage rule', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push(sql);
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', event_at: '2026-12-22T00:00:00.000Z',
+      verified_amount_etb: '100.00',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [] };
+    if (sql.includes('SELECT calculation_method')) return { rows: [{ calculation_method: 'percentage' }] };
+    if (sql.includes('UPDATE commission_source_events')) return { rows: [{ id: 'event-1', status: 'verified', verified_amount_etb: '80.00' }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 80, reason: 'Partial refund before percentage commission calculation' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(statements.some((sql) => sql.includes('UPDATE commission_source_events')), true);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('partial pre-earning refund is blocked until a rule exists for the event date', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', event_at: '2026-12-22T00:00:00.000Z',
+      verified_amount_etb: '100.00',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [] };
+    if (sql.includes('SELECT calculation_method')) return { rows: [] };
+    if (sql.includes('UPDATE commission_source_events')) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 80, reason: 'No commission policy exists yet' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'NO_ACTIVE_COMMISSION_RULE');
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});

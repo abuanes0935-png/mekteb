@@ -119,3 +119,19 @@ test('refund approval cannot exceed the earning balance after prior approved ref
     assert.equal(statements.some((sql) => sql.includes('UPDATE commission_adjustments SET approved_by')), false);
   } finally { await api.close(); }
 });
+
+test('pending commission source event can be cancelled with an audit record', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes("SET status='cancelled'")) return { rows: [{ id: 'event-1', status: 'cancelled' }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/cancel', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'Duplicate enrollment record' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});

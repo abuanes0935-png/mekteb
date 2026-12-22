@@ -130,7 +130,11 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
               </label>
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Verified employment start date</span><input required type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Employment status</span>
-                <select value={status} onChange={(e) => setStatus(e.target.value as EmploymentStatus)} className="w-full rounded-md border border-border bg-background p-2 text-sm">
+                <select value={status} onChange={(e) => {
+                  const nextStatus = e.target.value as EmploymentStatus;
+                  setStatus(nextStatus);
+                  if (nextStatus !== 'resigned' && nextStatus !== 'terminated') setEndDate('');
+                }} className="w-full rounded-md border border-border bg-background p-2 text-sm">
                   {statuses.map((item) => <option key={item} value={item}>{item}</option>)}
                 </select>
               </label>

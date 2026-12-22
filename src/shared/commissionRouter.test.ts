@@ -558,3 +558,115 @@ test('Finance/Admin cannot approve their own commission adjustment request', asy
     assert.equal(statements.some((sql) => sql.includes('UPDATE commission_adjustments SET approved_by')), false);
   } finally { await api.close(); }
 });
+
+test('pre-approval partial refund recalculates percentage commission on the retained payment', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', verified_amount_etb: '100.00',
+      verified_by: 'finance-a', source_type: 'registration',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [
+      { id: 'earning-1', rule_id: 'rule-1', employee_id: 'staff-a', share_basis_points: 7000, status: 'pending_review', rule_snapshot: { calculation_method: 'percentage', percentage_rate: '10.00' }, event_snapshot: { verified_amount_etb: '100.00' } },
+      { id: 'earning-2', rule_id: 'rule-1', employee_id: 'staff-b', share_basis_points: 3000, status: 'pending_review', rule_snapshot: { calculation_method: 'percentage', percentage_rate: '10.00' }, event_snapshot: { verified_amount_etb: '100.00' } },
+    ] };
+    if (sql.includes('UPDATE commission_source_events')) return { rows: [{ id: 'event-1', status: 'verified', verified_amount_etb: '80.00' }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 80, reason: 'Partial enrollment fee refund before approval' }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { earnings_recalculated: number };
+    assert.equal(body.earnings_recalculated, 2);
+    const earningUpdates = statements.filter((item) => item.sql.includes('UPDATE commission_earnings'));
+    assert.equal(earningUpdates.length, 2);
+    assert.deepEqual(earningUpdates.map((item) => item.values?.[2]), ['5.60', '2.40']);
+    assert.equal(statements.some((item) => item.sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('full pre-approval refund reverses the source event and rejects pending earnings with an audit reason', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', verified_amount_etb: '50.00',
+      verified_by: 'finance-a', source_type: 'registration',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [
+      { id: 'earning-1', rule_id: 'rule-1', employee_id: 'staff-a', share_basis_points: 10000, status: 'pending_review', rule_snapshot: { calculation_method: 'fixed_etb', fixed_amount_etb: '25.00' }, event_snapshot: { verified_amount_etb: '50.00' } },
+    ] };
+    if (sql.includes('UPDATE commission_source_events')) {
+      assert.equal(values?.[2], 'reversed');
+      return { rows: [{ id: 'event-1', status: 'reversed', verified_amount_etb: '0.00' }] };
+    }
+    if (sql.includes("SET eligible_base_etb=$2,calculated_amount_etb=$3,status='rejected'")) {
+      assert.equal(values?.[1], '0.00');
+      assert.equal(values?.[2], '0.00');
+      assert.equal(values?.[3], 'finance-a');
+      return { rows: [] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 0, reason: 'Full enrollment fee refund before approval' }),
+    });
+    assert.equal(response.status, 200);
+    const eventUpdate = statements.find((item) => item.sql.includes('UPDATE commission_source_events'));
+    assert.equal(eventUpdate?.values?.[2], 'reversed');
+    const earningUpdate = statements.find((item) => item.sql.includes("status='rejected'"));
+    assert.ok(earningUpdate);
+    assert.equal(statements.some((item) => item.sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('pre-approval source refund adjustment is blocked after any earning has been approved or settled', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', verified_amount_etb: '50.00',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [
+      { id: 'earning-1', rule_id: 'rule-1', employee_id: 'staff-a', share_basis_points: 10000, status: 'approved', rule_snapshot: { calculation_method: 'fixed_etb', fixed_amount_etb: '25.00' } },
+    ] };
+    if (sql.includes('UPDATE commission_source_events') || sql.includes('UPDATE commission_earnings')) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 30, reason: 'Refund after earning approval' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS');
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});
+
+test('pre-approval source amount cannot be increased through refund reconciliation', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', verified_amount_etb: '50.00',
+    }] };
+    if (sql.includes('UPDATE commission_source_events')) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 51, reason: 'Attempted amount increase' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE');
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});

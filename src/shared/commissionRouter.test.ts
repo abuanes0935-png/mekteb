@@ -837,3 +837,96 @@ test('partial refund of fixed-fee commission is blocked until Finance policy is 
     assert.equal(body.error, 'FIXED_COMMISSION_REFUND_POLICY_UNDEFINED');
   } finally { await api.close(); }
 });
+
+test('Finance records an effective-dated staff role assignment with evidence and audit', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes('SELECT id FROM app_accounts WHERE id=$1')) return { rows: [{ id: 'staff-a' }] };
+    if (sql.includes('SELECT employment_start_date::text AS employment_start_date')) {
+      return { rows: [{ employment_start_date: '2026-01-01', employment_end_date: null }] };
+    }
+    if (sql.includes('SELECT id FROM staff_role_assignments')) return { rows: [] };
+    if (sql.includes('INSERT INTO staff_role_assignments')) return { rows: [{
+      id: 'role-assignment-1', employee_id: 'staff-a', role: 'operator',
+      effective_from: '2026-02-01', effective_to: '2026-07-01',
+      evidence_reference: 'HR appointment file', assigned_by: 'finance-a',
+    }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/role-assignments', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: 'staff-a', role: 'operator',
+        effective_from: '2026-02-01', effective_to: '2026-07-01',
+        evidence_reference: 'HR appointment file', reason: 'Verified personnel file',
+      }),
+    });
+    assert.equal(response.status, 201);
+    const body = await response.json() as { assignment: { role: string; effective_from: string } };
+    assert.equal(body.assignment.role, 'operator');
+    assert.equal(body.assignment.effective_from, '2026-02-01');
+    assert.equal(statements.some((item) => item.sql.includes('INSERT INTO staff_role_assignment_audit_events')), true);
+    assert.equal(statements.some((item) => item.sql.includes('pg_advisory_xact_lock')), true);
+  } finally { await api.close(); }
+});
+
+test('overlapping effective periods for the same staff role are rejected', async () => {
+  let assignmentWrites = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT id FROM app_accounts WHERE id=$1')) return { rows: [{ id: 'staff-a' }] };
+    if (sql.includes('SELECT employment_start_date::text AS employment_start_date')) {
+      return { rows: [{ employment_start_date: '2026-01-01', employment_end_date: null }] };
+    }
+    if (sql.includes('SELECT id FROM staff_role_assignments')) return { rows: [{ id: 'existing-role-period' }] };
+    if (sql.includes('INSERT INTO staff_role_assignments')) assignmentWrites += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/role-assignments', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: 'staff-a', role: 'operator',
+        effective_from: '2026-03-01', effective_to: '2026-08-01',
+        evidence_reference: 'HR file', reason: 'Overlapping period test',
+      }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'OVERLAPPING_STAFF_ROLE_ASSIGNMENT');
+    assert.equal(assignmentWrites, 0);
+  } finally { await api.close(); }
+});
+
+test('commission earning is not created from current account role alone without effective-dated role history', async () => {
+  let earningWrites = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
+      student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'proof-1',
+      verified_amount_etb: '500.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT id FROM commission_earnings WHERE source_event_id')) return { rows: [] };
+    if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
+      id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
+      effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
+    }] };
+    if (sql.includes('FROM staff_employment_records')) return { rows: [] };
+    if (sql.includes('INSERT INTO commission_earnings')) earningWrites += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
+        employee_id: 'staff-a', role: 'operator', employment_start_date: '2020-01-01',
+        contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+      }] }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'CONTRIBUTOR_NOT_ELIGIBLE');
+    assert.equal(earningWrites, 0);
+  } finally { await api.close(); }
+});

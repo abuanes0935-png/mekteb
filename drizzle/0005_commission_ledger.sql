@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS commission_earnings (
   contribution_evidence TEXT NOT NULL,
   eligible_base_etb NUMERIC(18,2) NOT NULL CHECK (eligible_base_etb >= 0),
   calculated_amount_etb NUMERIC(18,2) NOT NULL CHECK (calculated_amount_etb >= 0),
+  share_basis_points INTEGER NOT NULL CHECK (share_basis_points > 0 AND share_basis_points <= 10000),
   currency TEXT NOT NULL DEFAULT 'ETB' CHECK (currency = 'ETB'),
   status TEXT NOT NULL DEFAULT 'pending_review'
     CHECK (status IN ('pending_review','approved','rejected','adjustment_required','settled')),
@@ -73,19 +74,6 @@ CREATE TABLE IF NOT EXISTS commission_earnings (
 );
 CREATE INDEX IF NOT EXISTS commission_earnings_employee_status_idx ON commission_earnings(employee_id, status, created_at);
 CREATE INDEX IF NOT EXISTS commission_earnings_payroll_run_idx ON commission_earnings(payroll_run_id);
-
-CREATE TABLE IF NOT EXISTS commission_allocations (
-  id TEXT PRIMARY KEY,
-  earning_id TEXT NOT NULL REFERENCES commission_earnings(id) ON DELETE RESTRICT,
-  employee_id TEXT NOT NULL,
-  employee_role TEXT NOT NULL,
-  share_basis_points INTEGER NOT NULL CHECK (share_basis_points > 0 AND share_basis_points <= 10000),
-  allocated_amount_etb NUMERIC(18,2) NOT NULL CHECK (allocated_amount_etb >= 0),
-  evidence TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT commission_allocations_earning_employee_unique UNIQUE(earning_id, employee_id)
-);
-CREATE INDEX IF NOT EXISTS commission_allocations_employee_idx ON commission_allocations(employee_id, created_at);
 
 CREATE TABLE IF NOT EXISTS commission_adjustments (
   id TEXT PRIMARY KEY,
@@ -108,7 +96,7 @@ CREATE TABLE IF NOT EXISTS commission_audit_events (
   id TEXT PRIMARY KEY,
   actor_id TEXT NOT NULL,
   action TEXT NOT NULL,
-  entity_type TEXT NOT NULL CHECK (entity_type IN ('rule','source_event','earning','allocation','adjustment')),
+  entity_type TEXT NOT NULL CHECK (entity_type IN ('rule','source_event','earning','adjustment')),
   entity_id TEXT NOT NULL,
   metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()

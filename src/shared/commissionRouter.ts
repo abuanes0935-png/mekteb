@@ -65,15 +65,15 @@ export function createCommissionRouter(deps: {
     const values: unknown[] = [];
     if (entityType !== undefined) {
       values.push(entityType);
-      filters.push(`entity_type=${values.length}`);
+      filters.push(`entity_type=$${values.length}`);
     }
     if (entityId !== undefined) {
       values.push(entityId);
-      filters.push(`entity_id=${values.length}`);
+      filters.push(`entity_id=$${values.length}`);
     }
     if (action !== undefined) {
       values.push(action);
-      filters.push(`action=${values.length}`);
+      filters.push(`action=$${values.length}`);
     }
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
     try {

@@ -78,6 +78,7 @@
     "test:payroll-finance-mirror-integration": "tsx --test src/db/payrollFinanceMirror.integration.test.ts",
     "test:payroll-payment-command": "tsx --test src/shared/payrollPaymentCommand.test.ts",
     "test:payroll-calculation": "tsx --test src/shared/payrollCalculation.test.ts",
+    "test:registration-commission": "tsx --test src/shared/registrationCommission.test.ts",
     "test:exam-payment-identity": "tsx --test src/shared/examPaymentIdentity.test.ts",
     "audit:account-lifecycle": "tsx scripts/audit-account-lifecycle.ts",
     "test:account-snapshot-reconciliation": "tsx --test src/db/accountSnapshotReconciliation.test.ts",

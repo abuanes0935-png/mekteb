@@ -45,6 +45,30 @@ interface PayrollPayload {
   runs: PayrollRun[];
 }
 
+interface CommissionRecord {
+  id: string;
+  source_event_id: string;
+  rule_id: string;
+  employee_id: string;
+  employee_role: Role;
+  contribution_evidence: string;
+  eligible_base_etb: string | number;
+  calculated_amount_etb: string | number;
+  share_basis_points: number;
+  currency: string;
+  status: string;
+  payroll_run_id: string | null;
+  created_at: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_reason: string | null;
+}
+
+interface CommissionRecordsPayload {
+  records: CommissionRecord[];
+  scope: 'all' | 'own';
+}
+
 interface FinanceTuitionStudent {
   id: string;
   full_name: string;
@@ -161,6 +185,8 @@ export function PayrollPage() {
 
   const initialTabParam = searchParams.get('tab');
   const [data, setData] = useState<PayrollPayload | null>(null);
+  const [commissionRecords, setCommissionRecords] = useState<CommissionRecord[]>([]);
+  const [commissionUnavailable, setCommissionUnavailable] = useState(false);
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
   const [overviewUnavailable, setOverviewUnavailable] = useState(false);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
@@ -192,7 +218,8 @@ export function PayrollPage() {
   });
   const [transactionRequest, setTransactionRequest] = useState<{ fingerprint: string; key: string } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
+  const canViewCommission = perms.viewAllCommissionRecords(activeRole) || perms.viewOwnCommissionRecords(activeRole);
+  const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips' | 'commission'>(() => {
     if (canViewAll && initialTabParam === 'tuition') return 'tuition';
     return canViewAll ? 'runs' : 'mySlips';
   });
@@ -238,7 +265,7 @@ export function PayrollPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, overviewRes, transactionsRes, tuitionPaymentsRes, tuitionProofsRes] = await Promise.all([
+      const [res, overviewRes, transactionsRes, tuitionPaymentsRes, tuitionProofsRes, commissionRes] = await Promise.all([
         apiFetch<PayrollPayload>('/api/payroll', { role: activeRole }),
         canViewAll
           ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).then((payload) => ({ data: payload, unavailable: false })).catch(() => ({ data: null, unavailable: true }))
@@ -252,6 +279,9 @@ export function PayrollPage() {
         canViewAll
           ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ proofs: [], unavailable: true }))
           : Promise.resolve({ proofs: [], unavailable: false }),
+        canViewCommission
+          ? apiFetch<CommissionRecordsPayload>('/api/commission/records', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ records: [], scope: 'own' as const, unavailable: true }))
+          : Promise.resolve({ records: [], scope: 'own' as const, unavailable: false }),
       ]);
       setData(res);
       setOverview(overviewRes.data);
@@ -263,6 +293,8 @@ export function PayrollPage() {
       setTuitionProofs(tuitionProofsRes.proofs ?? []);
       setTuitionProofsUnavailable(tuitionProofsRes.unavailable);
       setTuitionArrears(tuitionPaymentsRes.arrears ?? []);
+      setCommissionRecords(commissionRes.records ?? []);
+      setCommissionUnavailable(commissionRes.unavailable);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
         referral_by_role: res?.settings?.referral_by_role ?? {},
@@ -278,7 +310,7 @@ export function PayrollPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeRole, canViewAll, toast, transactionFrom, transactionTo]);
+  }, [activeRole, canViewAll, canViewCommission, toast, transactionFrom, transactionTo]);
 
   useEffect(() => {
     load();
@@ -605,6 +637,7 @@ export function PayrollPage() {
     { key: 'transactions', label: t('financeTransactionsTab'), show: canViewAll },
     { key: 'salaries', label: t('salaries'), show: canViewAll },
     { key: 'adjustments', label: t('adjustments'), show: canViewAll },
+    { key: 'commission', label: 'Commission', show: canViewCommission },
     { key: 'settings', label: t('settings'), show: canSetMoney },
     { key: 'mySlips', label: t('mySlips'), show: canViewOwn },
   ];
@@ -1503,6 +1536,36 @@ export function PayrollPage() {
             </Card>
           )}
 
+          {/* COMMISSION SELF-SERVICE / FINANCE VIEW */}
+          {tab === 'commission' && canViewCommission && (
+            <Card>
+              <div className="mb-4">
+                <h2 className="text-base font-semibold text-foreground">Commission records</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {perms.viewAllCommissionRecords(activeRole)
+                    ? 'Finance/Admin view: commission records across staff, subject to your assigned permissions.'
+                    : 'Your personal commission records only. Other staff records are not visible.'}
+                </p>
+              </div>
+              {commissionUnavailable ? (
+                <EmptyState message="Commission records are not currently available. The commission service may not be enabled or its database may be unavailable." />
+              ) : commissionRecords.length === 0 ? (
+                <EmptyState message="No commission records have been recorded yet." />
+              ) : (
+                <DataTable
+                  rows={commissionRecords}
+                  cols={[
+                    { key: 'date', label: 'Date', value: (x) => x.created_at, render: (x) => formatDate(x.created_at) },
+                    { key: 'role', label: 'Role', value: (x) => roleLabel(x.employee_role), render: (x) => roleLabel(x.employee_role) },
+                    { key: 'evidence', label: 'Contribution evidence', value: (x) => x.contribution_evidence, render: (x) => x.contribution_evidence || '—' },
+                    { key: 'amount', label: 'Commission (' + t('birr') + ')', numeric: true, value: (x) => Number(x.calculated_amount_etb), render: (x) => Number(x.calculated_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) },
+                    { key: 'status', label: t('status'), value: (x) => x.status, render: (x) => <StatusTag status={x.status} /> },
+                    { key: 'review', label: 'Review note', value: (x) => x.review_reason ?? '', render: (x) => x.review_reason || '—' },
+                  ]}
+                />
+              )}
+            </Card>
+          )}
           {/* MY SLIPS TAB */}
           {tab === 'mySlips' && (
             <Card>

@@ -228,7 +228,10 @@ test('duplicate commission earning idempotency is returned as a conflict, not a 
       effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
     }] };
     if (sql.includes('FROM staff_employment_records')) return { rows: [{
-      employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active', role: 'operator',
+      employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active',
+      role: 'operator', role_assignment_id: 'role-history-1',
+      role_effective_from: '2026-01-01', role_effective_to: null,
+      role_evidence_reference: 'HR role appointment file',
     }] };
     if (sql.includes('INSERT INTO commission_earnings')) return { rows: [] };
     return { rows: [] };
@@ -338,8 +341,9 @@ test('commission earning eligibility uses server employment records and assigned
     const insert = statements.find((sql) => sql.includes('INSERT INTO commission_earnings')) ?? '';
     assert.match(insert, /employment_snapshot/);
     const employmentQuery = statements.find((sql) => sql.includes('FROM staff_employment_records')) ?? '';
-    assert.match(employmentQuery, /app_account_roles/);
-    assert.match(employmentQuery, /ar\.role = ANY/);
+    assert.match(employmentQuery, /staff_role_assignments r/);
+    assert.match(employmentQuery, /r\.role = ANY/);
+    assert.match(employmentQuery, /r\.effective_from <= \$3::date/);
   } finally { await api.close(); }
 });
 

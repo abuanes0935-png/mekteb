@@ -135,7 +135,7 @@ Only activate optional services (for example, transport) when the Academy actual
 
 ## 5. Existing repository evidence and immediate review priorities
 
-The current working PR is a draft and must be rechecked before any merge decision. The latest inspected PR snapshot was open, draft, and mergeable; its head was `275cec302b5eb27f5a14c6766e898d37f38d0244`. The Build and typecheck workflow for that SHA completed successfully. This is not full QA or production approval.
+The current working PR is PR #5, open and draft. Its mergeability must be rechecked before any merge decision. The Build and typecheck workflow completed successfully for commit `be8743cdc578af60bd7ae19023761f249bf13bd2`; this is not full QA or production approval. Subsequent payroll and commission commits require their own verified workflow/test results.
 
 Previously inspected implementation areas require focused follow-up:
 - Payroll preparation must preserve base salary and include the approved commission model; the earlier inspected calculation used `Math.max(0, base + bonuses - deductions)` and did not establish the required base-salary protection/commission separation.
@@ -145,6 +145,15 @@ Previously inspected implementation areas require focused follow-up:
 - Commission eligibility must not contain a three-month minimum service condition.
 - Review all student/staff APIs for owner-scoped reads and writes, not just page-level visibility.
 - Validate every migration against a disposable test database and backup/restore rehearsal; do not run unreviewed migrations against production.
+
+### Latest implementation checkpoint — 2026-12-22
+
+- Added a protected-base payroll calculation helper and tests. Deductions are capped at earned commission; any excess is exposed as outstanding for Finance review. The existing payroll preparation path currently passes zero commission because no approved, persisted commission earning source is integrated yet.
+- Extended payroll line types and payslip display to show registration commission, performance commission, commission deductions, and outstanding deductions.
+- Added a registration commission calculation helper and focused tests. It requires a verified paid enrollment event, supports Admin-configured fixed ETB or percentage calculation, validates eligible Operator/Supervisor contributors from their employment start date (no waiting period), requires contributor allocations to total exactly 100%, and emits deterministic per-contributor idempotency keys.
+- The registration commission helper is a tested design/code unit only; it is not yet wired to persisted enrollment/payment events, Admin settings, commission approval, refunds, payroll runs, or Finance adjustments. Do not treat commission as payable until those integrations and tests are complete.
+- Existing monthly tuition collection is not automatically considered a new-enrollment commission event. A verified, distinct enrollment payment/event source must be identified before awarding registration commission.
+- New targeted scripts: `npm run test:payroll-calculation` and `npm run test:registration-commission`. Their execution results must be recorded after the workflow/test run is available.
 
 ## 6. Repository test commands
 

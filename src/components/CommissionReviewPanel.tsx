@@ -1,0 +1,91 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { apiFetch, formatDate, useToast } from '../lib/api.tsx';
+import type { Role } from '../shared/types.ts';
+
+type ReviewableCommission = {
+  id: string;
+  source_event_id: string;
+  employee_id: string;
+  employee_role: Role;
+  contribution_evidence: string;
+  calculated_amount_etb: string | number;
+  share_basis_points: number;
+  status: string;
+  created_at: string;
+  review_reason: string | null;
+};
+
+export function CommissionReviewPanel({ role }: { role: Role }) {
+  const toast = useToast();
+  const [records, setRecords] = useState<ReviewableCommission[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [unavailable, setUnavailable] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await apiFetch<{ records: ReviewableCommission[] }>('/api/commission/records', { role });
+      setRecords(result.records ?? []);
+      setUnavailable(false);
+    } catch {
+      setUnavailable(true);
+    } finally {
+      setLoading(false);
+    }
+  }, [role]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function review(item: ReviewableCommission, decision: 'approved' | 'rejected') {
+    const action = decision === 'approved' ? 'Approve' : 'Reject';
+    const reason = window.prompt(`${action} commission earning ${item.id}. Enter the review reason:`);
+    if (!reason?.trim()) return;
+    setBusyId(item.id);
+    try {
+      await apiFetch(`/api/commission/earnings/${encodeURIComponent(item.id)}/review`, {
+        method: 'POST', role, body: JSON.stringify({ decision, reason: reason.trim() }),
+      });
+      toast.success(decision === 'approved' ? 'Commission earning approved.' : 'Commission earning rejected.');
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const pending = records.filter((item) => item.status === 'pending_review');
+  return (
+    <section className="space-y-3 border-t border-border pt-5">
+      <div>
+        <h3 className="text-sm font-semibold text-foreground">Commission review and approval</h3>
+        <p className="mt-1 text-xs text-muted-foreground">Finance/Admin review contribution evidence. Approval or rejection is recorded with the reviewer and reason; already-reviewed earnings cannot be silently edited.</p>
+      </div>
+      {loading ? <p className="text-sm text-muted-foreground">Loading commission review queue…</p> : unavailable ? (
+        <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">Commission review queue is unavailable.</p>
+      ) : pending.length === 0 ? (
+        <p className="text-sm text-muted-foreground">There are no pending commission earnings to review.</p>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className="w-full min-w-[760px] text-left text-xs">
+            <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Created</th><th className="p-3">Employee / role</th><th className="p-3">Event</th><th className="p-3">Share</th><th className="p-3">Amount ETB</th><th className="p-3">Contribution evidence</th><th className="p-3">Decision</th></tr></thead>
+            <tbody>
+              {pending.map((item) => (
+                <tr key={item.id} className="border-t border-border">
+                  <td className="p-3">{formatDate(item.created_at)}</td>
+                  <td className="p-3">{item.employee_id}<br /><span className="text-muted-foreground">{item.employee_role}</span></td>
+                  <td className="p-3">{item.source_event_id}</td>
+                  <td className="p-3">{(item.share_basis_points / 100).toFixed(2)}%</td>
+                  <td className="p-3">{Number(item.calculated_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                  <td className="p-3">{item.contribution_evidence}</td>
+                  <td className="p-3"><div className="flex gap-2"><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'approved')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">{busyId === item.id ? 'Saving…' : 'Approve'}</button><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'rejected')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Reject</button></div></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

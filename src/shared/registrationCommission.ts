@@ -15,6 +15,8 @@ export interface RegistrationCommissionContributor {
 }
 
 export interface RegistrationCommissionInput {
+  /** Only a distinct new-enrollment event can qualify; monthly tuition is excluded. */
+  event_type: 'new_enrollment';
   student_id: string;
   payment_id: string;
   payment_amount_etb: number;
@@ -56,6 +58,9 @@ function validDate(value: string): boolean {
 export function calculateRegistrationCommission(
   input: RegistrationCommissionInput
 ): RegistrationCommissionAllocation[] {
+  if (input.event_type !== 'new_enrollment') {
+    throw new Error('Only a new enrollment event can qualify for registration commission');
+  }
   if (!input.student_id.trim() || !input.payment_id.trim()) {
     throw new Error('Student and payment event IDs are required');
   }

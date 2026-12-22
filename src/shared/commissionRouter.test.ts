@@ -976,3 +976,45 @@ test('role assignment audit history is restricted to Finance/Admin', async () =>
     assert.equal(staffReads, 0);
   } finally { await staffApi.close(); }
 });
+
+test('commission cent rounding uses stable employee order independent of submitted contributor order', async () => {
+  const earningsInserts: unknown[][] = [];
+  const api = await withApi('finance', async (sql, values) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-rounding',
+      student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'receipt-rounding',
+      verified_amount_etb: '10.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT id FROM commission_earnings WHERE source_event_id')) return { rows: [] };
+    if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
+      id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
+      effective_to: null, eligible_roles: ['operator'], calculation_method: 'percentage', percentage_rate: '10.00',
+    }] };
+    if (sql.includes('FROM staff_employment_records')) return { rows: [{
+      employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active',
+      role: 'operator', role_assignment_id: values?.[2], role_effective_from: '2026-01-01',
+      role_effective_to: null, role_evidence_reference: 'Personnel role evidence',
+    }] };
+    if (sql.includes('INSERT INTO commission_earnings')) {
+      earningsInserts.push(values ?? []);
+      return { rows: [{ id: String(values?.[0]), employee_id: values?.[3], calculated_amount_etb: values?.[7] }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        rule_id: 'rule-1',
+        contributors: [
+          { employee_id: 'staff-b', role_assignment_id: 'role-b', contribution_evidence: 'B contribution', share_basis_points: 6667 },
+          { employee_id: 'staff-a', role_assignment_id: 'role-a', contribution_evidence: 'A contribution', share_basis_points: 3333 },
+        ],
+      }),
+    });
+    assert.equal(response.status, 201);
+    assert.deepEqual(earningsInserts.map((values) => values[3]), ['staff-a', 'staff-b']);
+    assert.deepEqual(earningsInserts.map((values) => values[7]), ['0.33', '0.67']);
+    assert.deepEqual(earningsInserts.map((values) => values[8]), [3333, 6667]);
+  } finally { await api.close(); }
+});

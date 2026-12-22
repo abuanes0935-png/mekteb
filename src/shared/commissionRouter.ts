@@ -585,6 +585,23 @@ export function createCommissionRouter(deps: {
           throw new Error('EARNING_REVIEW_ALREADY_STARTED');
         }
         const pending = earnings.filter((earning) => earning.status === 'pending_review');
+        if (nextAmount > 0 && nextAmount < previousAmount && earnings.length === 0) {
+          const activeRule = await client.query(
+            `SELECT calculation_method
+             FROM commission_rules
+             WHERE source_type=$1 AND enabled=true
+               AND effective_from <= $2
+               AND (effective_to IS NULL OR effective_to > $2)
+             ORDER BY effective_from DESC
+             LIMIT 1
+             FOR SHARE`,
+            [event.source_type,event.event_at]
+          );
+          if (!activeRule.rows[0]) throw new Error('NO_ACTIVE_COMMISSION_RULE');
+          if (activeRule.rows[0].calculation_method === 'fixed_etb') {
+            throw new Error('FIXED_COMMISSION_REFUND_POLICY_UNDEFINED');
+          }
+        }
         let pendingRuleSnapshot: Record<string, unknown> | null = null;
         let pendingTotalCommission: number | null = null;
         if (pending.length > 0) {
@@ -675,7 +692,7 @@ export function createCommissionRouter(deps: {
       return res.json(result);
     } catch (error) {
       const code = (error as Error).message;
-      if (['SOURCE_EVENT_NOT_VERIFIED','COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE','USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS','COMMISSION_RULE_SNAPSHOT_INVALID','EARNING_REVIEW_ALREADY_STARTED','FIXED_COMMISSION_REFUND_POLICY_UNDEFINED'].includes(code)) {
+      if (['SOURCE_EVENT_NOT_VERIFIED','COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE','USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS','COMMISSION_RULE_SNAPSHOT_INVALID','EARNING_REVIEW_ALREADY_STARTED','FIXED_COMMISSION_REFUND_POLICY_UNDEFINED','NO_ACTIVE_COMMISSION_RULE'].includes(code)) {
         return fail(res,409,code);
       }
       return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');

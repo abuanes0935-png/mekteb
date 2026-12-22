@@ -4,6 +4,7 @@ import type { Role } from '../shared/types.ts';
 import { CommissionSourceEventPanel } from './CommissionSourceEventPanel.tsx';
 import { CommissionEmploymentPanel } from './CommissionEmploymentPanel.tsx';
 import { CommissionReviewPanel } from './CommissionReviewPanel.tsx';
+import { CommissionAuditPanel } from './CommissionAuditPanel.tsx';
 import { CommissionRoleHistoryPanel } from './CommissionRoleHistoryPanel.tsx';
 
 type CommissionRule = {
@@ -199,6 +200,7 @@ export function CommissionAdminPanel({ role }: { role: Role }) {
       <CommissionRoleHistoryPanel role={role} />
       <CommissionSourceEventPanel role={role} />
       <CommissionReviewPanel role={role} />
+      <CommissionAuditPanel role={role} />
     </div>
   );
 }

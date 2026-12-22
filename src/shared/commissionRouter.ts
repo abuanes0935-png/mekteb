@@ -796,8 +796,8 @@ export function createCommissionRouter(deps: {
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14)
              ON CONFLICT (idempotency_key) DO NOTHING RETURNING id,employee_id,employee_role,eligible_base_etb,calculated_amount_etb,share_basis_points,status`,
             [id,event.id,rule.id,c.employee_id,c.role,c.contribution_evidence,(baseCents/100).toFixed(2),(share/100).toFixed(2),c.share_basis_points,idempotencyKey,
-             JSON.stringify({ id:rule.id,source_type:rule.source_type,calculation_method:rule.calculation_method,fixed_amount_etb:rule.fixed_amount_etb,percentage_rate:rule.percentage_rate,eligible_roles:eligibleRoles }),
-             JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,event_at:event.event_at,evidence_reference:event.evidence_reference,verified_amount_etb:event.verified_amount_etb,verified_at:event.verified_at,metadata:event.metadata }),
+             JSON.stringify({ id:rule.id,source_type:rule.source_type,calculation_method:rule.calculation_method,fixed_amount_etb:rule.fixed_amount_etb,percentage_rate:rule.percentage_rate,eligible_roles:eligibleRoles,effective_from:rule.effective_from,effective_to:rule.effective_to }),
+             JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,student_id:event.student_id,event_at:event.event_at,evidence_reference:event.evidence_reference,verified_amount_etb:event.verified_amount_etb,verified_by:event.verified_by,verified_at:event.verified_at,metadata:event.metadata }),
              JSON.stringify({ employee_id:c.employee_id,role:c.role,role_assignment_id:c.role_assignment_id,role_effective_from:c.role_effective_from,role_effective_to:c.role_effective_to,role_evidence_reference:c.role_evidence_reference,employment_start_date:c.employment_start_date,employment_end_date:c.employment_end_date,employment_status:c.employment_status,eligibility_event_date:eventDate }),auth.user.id]
           );
           if (row.rows[0]) created.push(row.rows[0]);

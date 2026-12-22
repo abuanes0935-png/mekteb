@@ -552,7 +552,14 @@ export function createCommissionRouter(deps: {
             );
         return query.rows;
       });
-      return res.json({ adjustments, scope: scope.scope });
+      const canManage = canManageCommissionRecords(role);
+      return res.json({
+        adjustments: adjustments.map((item) => ({
+          ...item,
+          can_approve: canManage && item.requested_by !== user.id && !item.approved_by,
+        })),
+        scope: scope.scope,
+      });
     } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 

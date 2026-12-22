@@ -704,6 +704,8 @@ export function createCommissionRouter(deps: {
         share_basis_points: Number(c.share_basis_points) });
     }
     if (totalShare !== 10000) return fail(res, 400, 'CONTRIBUTOR_SHARES_MUST_TOTAL_10000');
+    // Stable employee ordering keeps per-contributor cent rounding identical on initial calculation and refund recalculation.
+    parsed.sort((left, right) => left.employee_id.localeCompare(right.employee_id));
     try {
       const earnings = await deps.withTransaction(async (client) => {
         const eventResult = await client.query('SELECT * FROM commission_source_events WHERE id=$1 FOR UPDATE', [req.params.id]);

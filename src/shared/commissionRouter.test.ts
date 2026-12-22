@@ -1263,3 +1263,22 @@ test('Finance can reopen a cancelled source event for correction before earnings
     assert.equal(metadata.previous_status, 'cancelled');
   } finally { await api.close(); }
 });
+
+test('ordinary staff cannot correct or reopen commission source events', async () => {
+  let writes = 0;
+  const api = await withApi('operator', async (sql) => {
+    if (/^(UPDATE|INSERT|DELETE)/i.test(sql.trim())) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/correct', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        event_date: '2026-12-22', evidence_reference: 'receipt-1',
+        amount_etb: 100, student_id: 'student-1', reason: 'Attempted unauthorized correction',
+      }),
+    });
+    assert.equal(response.status, 403);
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});

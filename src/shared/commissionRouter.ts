@@ -580,7 +580,7 @@ export function createCommissionRouter(deps: {
              FROM staff_employment_records e
              JOIN app_accounts account ON account.id=e.employee_id AND account.deleted_at IS NULL
              JOIN app_account_roles ar ON ar.user_id=e.employee_id
-             WHERE e.employee_id=$1 AND account.is_active=TRUE AND ar.role = ANY($2::text[])
+             WHERE e.employee_id=$1 AND ar.role = ANY($2::text[])
              ORDER BY ar.role
              LIMIT 1
              FOR SHARE OF e, account, ar`,

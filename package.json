@@ -82,6 +82,7 @@
     "test:commission-schema": "tsx --test src/db/commissionSchemaMigrationConsistency.test.ts",
     "test:commission-access": "tsx --test src/shared/commissionRoleAccess.test.ts",
     "test:commission-scope": "tsx --test src/shared/commissionAccess.test.ts",
+    "test:commission-router": "tsx --test src/shared/commissionRouter.test.ts",
     "test:exam-payment-identity": "tsx --test src/shared/examPaymentIdentity.test.ts",
     "audit:account-lifecycle": "tsx scripts/audit-account-lifecycle.ts",
     "test:account-snapshot-reconciliation": "tsx --test src/db/accountSnapshotReconciliation.test.ts",

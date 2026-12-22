@@ -55,6 +55,7 @@ export const commissionEarnings = pgTable('commission_earnings', {
   contributionEvidence: text('contribution_evidence').notNull(),
   eligibleBaseEtb: numeric('eligible_base_etb', { precision: 18, scale: 2 }).notNull(),
   calculatedAmountEtb: numeric('calculated_amount_etb', { precision: 18, scale: 2 }).notNull(),
+  shareBasisPoints: integer('share_basis_points').notNull(),
   currency: text('currency').default('ETB').notNull(),
   status: text('status').default('pending_review').notNull(),
   idempotencyKey: text('idempotency_key').notNull().unique(),
@@ -73,25 +74,10 @@ export const commissionEarnings = pgTable('commission_earnings', {
   index('commission_earnings_payroll_run_idx').on(table.payrollRunId),
   check('commission_earnings_base_check', sql`${table.eligibleBaseEtb} >= 0`),
   check('commission_earnings_amount_check', sql`${table.calculatedAmountEtb} >= 0`),
+  check('commission_earnings_share_check', sql`${table.shareBasisPoints} > 0 AND ${table.shareBasisPoints} <= 10000`),
   check('commission_earnings_currency_check', sql`${table.currency} = 'ETB'`),
   check('commission_earnings_status_check', sql`${table.status} IN ('pending_review','approved','rejected','adjustment_required','settled')`),
   check('commission_earnings_review_state_check', sql`${table.status} = 'pending_review' OR (${table.reviewedBy} IS NOT NULL AND ${table.reviewedAt} IS NOT NULL)`),
-]);
-
-export const commissionAllocations = pgTable('commission_allocations', {
-  id: text('id').primaryKey(),
-  earningId: text('earning_id').notNull().references(() => commissionEarnings.id, { onDelete: 'restrict' }),
-  employeeId: text('employee_id').notNull(),
-  employeeRole: text('employee_role').notNull(),
-  shareBasisPoints: integer('share_basis_points').notNull(),
-  allocatedAmountEtb: numeric('allocated_amount_etb', { precision: 18, scale: 2 }).notNull(),
-  evidence: text('evidence').notNull(),
-  createdAt: commissionTimestamp('created_at').defaultNow().notNull(),
-}, (table) => [
-  uniqueIndex('commission_allocations_earning_employee_unique').on(table.earningId, table.employeeId),
-  index('commission_allocations_employee_idx').on(table.employeeId, table.createdAt),
-  check('commission_allocations_share_check', sql`${table.shareBasisPoints} > 0 AND ${table.shareBasisPoints} <= 10000`),
-  check('commission_allocations_amount_check', sql`${table.allocatedAmountEtb} >= 0`),
 ]);
 
 export const commissionAdjustments = pgTable('commission_adjustments', {
@@ -123,5 +109,5 @@ export const commissionAuditEvents = pgTable('commission_audit_events', {
 }, (table) => [
   index('commission_audit_entity_idx').on(table.entityType, table.entityId, table.createdAt),
   index('commission_audit_actor_idx').on(table.actorId, table.createdAt),
-  check('commission_audit_entity_type_check', sql`${table.entityType} IN ('rule','source_event','earning','allocation','adjustment')`),
+  check('commission_audit_entity_type_check', sql`${table.entityType} IN ('rule','source_event','earning','adjustment')`),
 ]);

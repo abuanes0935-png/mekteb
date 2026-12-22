@@ -26,6 +26,7 @@ type CommissionAdjustment = {
   employee_id: string;
   employee_role: Role;
   calculated_amount_etb: string | number;
+  can_approve: boolean;
 };
 
 export function CommissionAdjustmentPanel({ role }: { role: Role }) {
@@ -164,7 +165,7 @@ export function CommissionAdjustmentPanel({ role }: { role: Role }) {
                       <td className="p-3">{item.adjustment_type.replace('_', ' ')}<br />{Number(item.amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB</td>
                       <td className="p-3">{item.reason}<br /><span className="text-muted-foreground">{item.evidence_reference ?? ''}</span></td>
                       <td className="p-3">{item.requested_by}</td>
-                      <td className="p-3">{item.approved_by ? <span className="text-emerald-600">Approved by {item.approved_by}</span> : <div className="space-y-1"><span className="text-amber-600">Pending approval</span>{canManage && item.requested_by !== '—' && <div><button type="button" disabled={busy} onClick={() => void approveAdjustment(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Approve</button></div>}</div>}</td>
+                      <td className="p-3">{item.approved_by ? <span className="text-emerald-600">Approved by {item.approved_by}</span> : <div className="space-y-1"><span className="text-amber-600">Pending approval</span>{item.can_approve && <div><button type="button" disabled={busy} onClick={() => void approveAdjustment(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Approve</button></div>}</div>}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -135,3 +135,42 @@ test('pending commission source event can be cancelled with an audit record', as
     assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
   } finally { await api.close(); }
 });
+
+test('verified source event records the Finance verifier and timestamp', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push(sql);
+    if (sql.includes("SET status='verified'")) {
+      assert.deepEqual(values, ['event-1', 'finance-a']);
+      return { rows: [{ id: 'event-1', status: 'verified', verified_by: 'finance-a', verified_at: '2026-12-22T10:00:00Z' }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/verify', { method: 'POST' });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { event: { verified_by: string; status: string } };
+    assert.equal(body.event.status, 'verified');
+    assert.equal(body.event.verified_by, 'finance-a');
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});
+
+test('verified source event with existing earnings cannot be reversed or erased', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT id,status FROM commission_source_events')) return { rows: [{ id: 'event-1', status: 'verified' }] };
+    if (sql.includes('SELECT id FROM commission_earnings')) return { rows: [{ id: 'earning-1' }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/reverse', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'Payment reversed by bank' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS');
+    assert.equal(statements.some((sql) => sql.includes("SET status='reversed'")), false);
+  } finally { await api.close(); }
+});

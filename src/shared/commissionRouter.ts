@@ -689,6 +689,7 @@ export function createCommissionRouter(deps: {
               ...priorSnapshot,
               verified_amount_etb: (nextAmount/100).toFixed(2),
               amount_adjusted_at: new Date().toISOString(),
+              amount_adjusted_by: auth.user.id,
               amount_adjustment_reason: reason,
             };
             if (nextAmount === 0) {

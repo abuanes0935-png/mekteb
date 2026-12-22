@@ -198,7 +198,6 @@ export function createCommissionRouter(deps: {
         if (!event || event.status !== 'verified') throw new Error('SOURCE_EVENT_NOT_VERIFIED');
         const ruleResult = await client.query('SELECT * FROM commission_rules WHERE id=$1 FOR SHARE', [ruleId]);
         const rule = ruleResult.rows[0];
-        const now = Date.now();
         if (!rule || !rule.enabled || rule.source_type !== event.source_type ||
             new Date(rule.effective_from).getTime() > new Date(event.event_at).getTime() ||
             (rule.effective_to && new Date(rule.effective_to).getTime() <= new Date(event.event_at).getTime())) throw new Error('NO_ACTIVE_COMMISSION_RULE');

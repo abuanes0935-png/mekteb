@@ -3,6 +3,7 @@ import { apiFetch, formatDate, useToast } from '../lib/api.tsx';
 import type { Role } from '../shared/types.ts';
 import { CommissionSourceEventPanel } from './CommissionSourceEventPanel.tsx';
 import { CommissionEmploymentPanel } from './CommissionEmploymentPanel.tsx';
+import { CommissionReviewPanel } from './CommissionReviewPanel.tsx';
 
 type CommissionRule = {
   id: string;
@@ -195,6 +196,7 @@ export function CommissionAdminPanel({ role }: { role: Role }) {
       </form>
       <CommissionEmploymentPanel role={role} />
       <CommissionSourceEventPanel role={role} />
+      <CommissionReviewPanel role={role} />
     </div>
   );
 }

@@ -777,3 +777,59 @@ test('adjustment approval affordance is derived from authenticated reviewer and 
     ]);
   } finally { await api.close(); }
 });
+
+test('a source event cannot generate a second earning batch under a different rule', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
+      student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'proof-1',
+      verified_amount_etb: '500.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT id FROM commission_earnings WHERE source_event_id')) {
+      return { rows: [{ id: 'earning-from-old-rule' }] };
+    }
+    if (sql.includes('SELECT * FROM commission_rules')) throw new Error('A second rule must not be evaluated for the same source event');
+    if (sql.includes('INSERT INTO commission_earnings')) throw new Error('A second earning batch must not be inserted');
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule_id: 'new-rule-id', contributors: [{
+        employee_id: 'staff-a', contribution_evidence: 'Another claimed contribution', share_basis_points: 10000,
+      }] }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'COMMISSION_EARNINGS_ALREADY_EXIST');
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_earnings')), false);
+  } finally { await api.close(); }
+});
+
+test('partial refund of fixed-fee commission is blocked until Finance policy is defined', async () => {
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', verified_amount_etb: '100.00',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [{
+      id: 'earning-1', rule_id: 'rule-1', employee_id: 'staff-a', share_basis_points: 10000,
+      status: 'pending_review', rule_snapshot: { id: 'rule-1', calculation_method: 'fixed_etb', fixed_amount_etb: '25.00' },
+      event_snapshot: { verified_amount_etb: '100.00' },
+    }] };
+    if (sql.includes('UPDATE commission_source_events') || sql.includes('UPDATE commission_earnings')) {
+      throw new Error('Fixed-fee partial refund must not change a ledger row without a defined policy');
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 80, reason: 'Partial refund of fixed-fee enrollment payment' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'FIXED_COMMISSION_REFUND_POLICY_UNDEFINED');
+  } finally { await api.close(); }
+});

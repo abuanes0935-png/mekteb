@@ -437,6 +437,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
                         {item.earnings_count === 0 && <><button type="button" disabled={busy} onClick={() => openCorrection(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Correct / reverify</button><button type="button" disabled={busy || workflowUnavailable} onClick={() => openEarningForm(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Create earnings</button></>}
                         <button type="button" disabled={busy} onClick={() => { setRefundTarget(item); setRetainedAmount(String(item.verified_amount_etb)); setRefundReason(''); }} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Adjust retained amount</button>
                       </div>
+                      : item.status === 'cancelled' && item.earnings_count === 0 ? <button type="button" disabled={busy} onClick={() => openCorrection(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Reopen / correct</button>
                       : item.verified_by ? <span className="text-muted-foreground">Verified by {item.verified_by}</span> : '—'}
                   </td>
                 </tr>

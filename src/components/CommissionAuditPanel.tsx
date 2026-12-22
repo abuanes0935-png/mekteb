@@ -65,7 +65,7 @@ export function CommissionAuditPanel({ role }: { role: Role }) {
       ) : events.length === 0 ? (
         <p className="text-sm text-muted-foreground">No commission audit events match the current filters.</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border">
+        <div className="max-h-[420px] overflow-auto rounded-lg border border-border">
           <table className="w-full min-w-[900px] text-left text-xs">
             <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Date/time</th><th className="p-3">Actor</th><th className="p-3">Action</th><th className="p-3">Entity</th><th className="p-3">Reason / metadata</th></tr></thead>
             <tbody>

@@ -552,7 +552,7 @@ export function createCommissionRouter(deps: {
           `UPDATE commission_source_events
            SET event_at=$2,evidence_reference=$3,verified_amount_etb=$4,student_id=$5,
                status='pending',verified_by=NULL,verified_at=NULL
-           WHERE id=$1 AND status IN ('pending','verified')
+           WHERE id=$1 AND status IN ('pending','verified','cancelled')
            RETURNING id,source_type,source_event_id,student_id,event_at,evidence_reference,
                      verified_amount_etb,currency,status,verified_by,verified_at,created_at`,
           [req.params.id,eventTimestamp,evidenceReference,(amount/100).toFixed(2),studentId ?? null]

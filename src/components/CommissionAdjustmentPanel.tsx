@@ -119,7 +119,7 @@ export function CommissionAdjustmentPanel({ role }: { role: Role }) {
       <div>
         <h3 className="text-sm font-semibold text-foreground">Commission adjustments and correction requests</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Staff can report an issue on their own approved commission only. Finance/Admin can request corrections for permitted records and approve requests, but cannot approve their own request.
+          Staff can report an issue on their own approved commission only. Finance/Admin can request corrections for permitted records and approve requests, but cannot approve their own request. Approval records an auditable correction; it does not silently rewrite an already paid payroll run.
         </p>
       </div>
       {loading ? <p className="text-sm text-muted-foreground">Loading commission adjustments…</p> : unavailable ? (

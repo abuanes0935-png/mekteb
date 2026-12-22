@@ -324,7 +324,7 @@ test('commission earning eligibility uses server employment records and assigned
       effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
     }] };
     if (sql.includes('FROM staff_employment_records')) return { rows: [{
-      employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active', role: 'operator',
+      employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active', role: 'operator', role_assignment_id: 'role-history-1', role_effective_from: '2026-01-01', role_effective_to: null, role_evidence_reference: 'HR role appointment file',
     }] };
     if (sql.includes('INSERT INTO commission_earnings')) return { rows: [{ id: 'earning-1', employee_role: 'operator' }] };
     return { rows: [] };
@@ -361,7 +361,7 @@ test('commission earning is rejected when staff employment start date is later t
       effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
     }] };
     if (sql.includes('FROM staff_employment_records')) return { rows: [{
-      employment_start_date: '2026-01-03', employment_end_date: null, employment_status: 'active', role: 'operator',
+      employment_start_date: '2026-01-03', employment_end_date: null, employment_status: 'active', role: 'operator', role_assignment_id: 'role-history-1', role_effective_from: '2026-01-01', role_effective_to: null, role_evidence_reference: 'HR role appointment file',
     }] };
     if (sql.includes('INSERT INTO commission_earnings')) earningWrites += 1;
     return { rows: [] };
@@ -526,7 +526,7 @@ test('account deactivation does not erase commission eligibility earned before e
       assert.doesNotMatch(sql, /account\.deleted_at/);
       return { rows: [{
         employment_start_date: '2026-01-01', employment_end_date: '2026-12-31',
-        employment_status: 'resigned', role: 'operator',
+        employment_status: 'resigned', role: 'operator', role_assignment_id: 'role-history-1', role_effective_from: '2026-01-01', role_effective_to: null, role_evidence_reference: 'HR role appointment file',
       }] };
     }
     if (sql.includes('INSERT INTO commission_earnings')) {
@@ -563,7 +563,7 @@ test('commission event after employment end date cannot create earnings', async 
     }] };
     if (sql.includes('FROM staff_employment_records')) return { rows: [{
       employment_start_date: '2026-01-01', employment_end_date: '2026-12-21',
-      employment_status: 'terminated', role: 'operator',
+      employment_status: 'terminated', role: 'operator', role_assignment_id: 'role-history-1', role_effective_from: '2026-01-01', role_effective_to: null, role_evidence_reference: 'HR role appointment file',
     }] };
     if (sql.includes('INSERT INTO commission_earnings')) earningWrites += 1;
     return { rows: [] };

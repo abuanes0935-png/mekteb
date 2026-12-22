@@ -46,7 +46,7 @@ type CommissionRoleAssignment = {
   evidence_reference: string;
   is_active: boolean;
 };
-type ContributorForm = { employee_id: string; contribution_evidence: string; share_basis_points: number };
+type ContributorForm = { employee_id: string; role_assignment_id: string; contribution_evidence: string; share_basis_points: number };
 
 const todayInEthiopia = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Addis_Ababa' }).format(new Date());
 const distributeShare = (count: number) => {
@@ -54,6 +54,7 @@ const distributeShare = (count: number) => {
   const remainder = 10000 - each * count;
   return Array.from({ length: count }, (_, index) => ({
     employee_id: '',
+    role_assignment_id: '',
     contribution_evidence: '',
     share_basis_points: each + (index === 0 ? remainder : 0),
   }));
@@ -113,21 +114,30 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
     return rules.filter((rule) => rule.enabled && rule.source_type === earningTarget.source_type);
   }, [earningTarget, rules]);
   const selectedRule = availableRules.find((rule) => rule.id === selectedRuleId) ?? null;
-  const eligibleEmployees = useMemo(() => {
+  const eligibleRoleAssignments = useMemo(() => {
     if (!earningTarget || !selectedRule) return [];
     const eventDate = earningTarget.event_at.slice(0, 10);
+    return roleAssignments.filter((assignment) =>
+      selectedRule.eligible_roles.includes(assignment.role) &&
+      assignment.effective_from <= eventDate &&
+      (!assignment.effective_to || assignment.effective_to > eventDate)
+    );
+  }, [roleAssignments, earningTarget, selectedRule]);
+
+  const eligibleEmployees = useMemo(() => {
+    if (!earningTarget) return [];
+    const eventDate = earningTarget.event_at.slice(0, 10);
+    const roleEligibleIds = new Set(eligibleRoleAssignments.map((item) => item.employee_id));
     return employees.filter((employee) =>
+      roleEligibleIds.has(employee.employee_id) &&
       Boolean(employee.employment_start_date) &&
       employee.employment_start_date! <= eventDate &&
-      (!employee.employment_end_date || employee.employment_end_date >= eventDate) &&
-      roleAssignments.some((assignment) =>
-        assignment.employee_id === employee.employee_id &&
-        selectedRule.eligible_roles.includes(assignment.role) &&
-        assignment.effective_from <= eventDate &&
-        (!assignment.effective_to || assignment.effective_to > eventDate)
-      )
+      (!employee.employment_end_date || employee.employment_end_date >= eventDate)
     );
-  }, [employees, roleAssignments, earningTarget, selectedRule]);
+  }, [employees, eligibleRoleAssignments, earningTarget]);
+
+  const eligibleRoleAssignmentsFor = (employeeId: string) =>
+    eligibleRoleAssignments.filter((item) => item.employee_id === employeeId);
 
   async function createEvent(event: React.FormEvent) {
     event.preventDefault();
@@ -254,8 +264,8 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
       toast.error('Select an enabled commission rule for this event.');
       return;
     }
-    if (contributors.some((item) => !item.employee_id || !item.contribution_evidence.trim())) {
-      toast.error('Every contributor needs a staff account and contribution evidence.');
+    if (contributors.some((item) => !item.employee_id || !item.role_assignment_id || !item.contribution_evidence.trim())) {
+      toast.error('Every contributor needs a staff account, event-date role assignment and contribution evidence.');
       return;
     }
     if (contributors.reduce((sum, item) => sum + item.share_basis_points, 0) !== 10000 ||
@@ -270,8 +280,8 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
         role,
         body: JSON.stringify({
           rule_id: selectedRuleId,
-          contributors: contributors.map(({ employee_id, contribution_evidence, share_basis_points }) => ({
-            employee_id, contribution_evidence: contribution_evidence.trim(), share_basis_points,
+          contributors: contributors.map(({ employee_id, role_assignment_id, contribution_evidence, share_basis_points }) => ({
+            employee_id, role_assignment_id, contribution_evidence: contribution_evidence.trim(), share_basis_points,
           })),
         }),
       });
@@ -394,11 +404,17 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
           </label>
           {!availableRules.length && <p className="mt-2 text-xs text-amber-700">No enabled rule exists for this event source.</p>}
           {contributors.map((contributor, index) => (
-            <div key={index} className="mt-3 grid gap-2 rounded-lg border border-border p-3 sm:grid-cols-[1.2fr_1.4fr_0.7fr_auto]">
+            <div key={index} className="mt-3 grid gap-2 rounded-lg border border-border p-3 sm:grid-cols-[1.1fr_1.25fr_1.4fr_0.7fr_auto]">
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Contributor</span>
-                <select required value={contributor.employee_id} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, employee_id: e.target.value } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm">
+                <select required value={contributor.employee_id} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, employee_id: e.target.value, role_assignment_id: '' } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm">
                   <option value="">Select staff</option>
                   {eligibleEmployees.map((employee) => <option key={employee.employee_id} value={employee.employee_id}>{employee.full_name} · {employee.employee_id}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">Role valid on event date</span>
+                <select required value={contributor.role_assignment_id} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, role_assignment_id: e.target.value } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm">
+                  <option value="">Select historical role</option>
+                  {eligibleRoleAssignmentsFor(contributor.employee_id).map((assignment) => <option key={assignment.id} value={assignment.id}>{assignment.role} · {assignment.effective_from} to {assignment.effective_to ?? 'Open'} · {assignment.evidence_reference}</option>)}
                 </select>
               </label>
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Contribution evidence</span><input required maxLength={1000} value={contributor.contribution_evidence} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, contribution_evidence: e.target.value } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
@@ -415,7 +431,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
         </form>
       )}
 
-      <p className="text-xs text-muted-foreground">No service-duration waiting period is applied. Employment start dates, account roles and event eligibility are rechecked by the server when earnings are created.</p>
+      <p className="text-xs text-muted-foreground">No service-duration waiting period is applied. Employment dates and the selected historical role assignment are rechecked by the server for the event date.</p>
     </section>
   );
 }

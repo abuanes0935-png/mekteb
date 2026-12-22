@@ -22,6 +22,7 @@ function validDate(value: unknown): value is string {
   const parsed = Date.parse(value + 'T00:00:00.000Z');
   return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value;
 }
+function utcMidnight(value: string): string { return `${value}T00:00:00.000Z`; }
 function cents(value: unknown): number | null {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0 || n > 1_000_000_000) return null;
@@ -199,6 +200,8 @@ export function createCommissionRouter(deps: {
         (method === 'percentage' && (rate === null || !Number.isFinite(rate) || rate < 0 || rate > 100 || amount !== null))) {
       return fail(res, 400, 'INVALID_COMMISSION_RATE');
     }
+    const effectiveFromTimestamp = utcMidnight(from);
+    const effectiveToTimestamp = to ? utcMidnight(to) : null;
     const id = randomUUID();
     try {
       const rule = await deps.withTransaction(async (client) => {
@@ -211,7 +214,7 @@ export function createCommissionRouter(deps: {
                AND effective_from < COALESCE($3::timestamptz, 'infinity'::timestamptz)
                AND COALESCE(effective_to, 'infinity'::timestamptz) > $2::timestamptz
              LIMIT 1`,
-            [sourceType, from, to ?? null]
+            [sourceType, effectiveFromTimestamp, effectiveToTimestamp]
           );
           if (overlap.rows.length) throw new Error('OVERLAPPING_ENABLED_COMMISSION_RULE');
         }
@@ -219,7 +222,7 @@ export function createCommissionRouter(deps: {
           `INSERT INTO commission_rules (id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,created_by,updated_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$10)
            RETURNING id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,created_by,updated_by,created_at,updated_at`,
-          [id, sourceType, body.enabled === true, method, amount === null ? null : (amount / 100).toFixed(2), rate, JSON.stringify(roles), from, to ?? null, auth.user.id]
+          [id, sourceType, body.enabled === true, method, amount === null ? null : (amount / 100).toFixed(2), rate, JSON.stringify(roles), effectiveFromTimestamp, effectiveToTimestamp, auth.user.id]
         );
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
           [randomUUID(), auth.user.id, 'rule_created', 'rule', id, JSON.stringify({ source_type: sourceType, calculation_method: method })]);
@@ -261,13 +264,14 @@ export function createCommissionRouter(deps: {
     const auth = actor(req, res); if (!auth) return;
     const effectiveTo = (req.body ?? {}).effective_to;
     if (!validDate(effectiveTo)) return fail(res,400,'INVALID_RULE_END_DATE');
+    const effectiveToTimestamp = utcMidnight(effectiveTo);
     try {
       const rule = await deps.withTransaction(async (client) => {
         const updated = await client.query(
           `UPDATE commission_rules SET effective_to=$2,updated_by=$3,updated_at=now()
            WHERE id=$1 AND enabled=true AND effective_to IS NULL AND effective_from < $2::timestamptz
            RETURNING id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,updated_by,updated_at`,
-          [req.params.id,effectiveTo,auth.user.id]
+          [req.params.id,effectiveToTimestamp,auth.user.id]
         );
         if (!updated.rows[0]) return null;
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
@@ -297,6 +301,7 @@ export function createCommissionRouter(deps: {
         (sourceType === 'registration' && !validText(studentId)) || amount === null || amount <= 0) {
       return fail(res, 400, 'INVALID_COMMISSION_SOURCE_EVENT');
     }
+    const eventTimestamp = utcMidnight(eventDate as string);
     const id = randomUUID();
     try {
       const event = await deps.withTransaction(async (client) => {
@@ -304,7 +309,7 @@ export function createCommissionRouter(deps: {
           `INSERT INTO commission_source_events (id,source_type,source_event_id,student_id,event_at,evidence_reference,verified_amount_etb,status,metadata)
            VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8::jsonb)
            RETURNING id,source_type,source_event_id,student_id,event_at,evidence_reference,verified_amount_etb,currency,status,created_at`,
-          [id, sourceType, sourceEventId, studentId ?? null, eventDate, evidenceReference, (amount / 100).toFixed(2), JSON.stringify({ entered_by: auth.user.id, event_type: eventType })]
+          [id, sourceType, sourceEventId, studentId ?? null, eventTimestamp, evidenceReference, (amount / 100).toFixed(2), JSON.stringify({ entered_by: auth.user.id, event_type: eventType })]
         );
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
           [randomUUID(), auth.user.id, 'source_event_created', 'source_event', id, JSON.stringify({ source_type: sourceType })]);

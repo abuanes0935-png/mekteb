@@ -159,3 +159,10 @@ Important limitations that remain before activation:
 ## 9. Activation gate
 
 This design is not complete implementation. Do not expose commission as payable until normalized persistence, API authorization, Admin rule management, Finance review, refund/adjustment workflows, payroll snapshot integration, audit history, and all required tests are implemented and verified.
+
+
+## Correcting a source event before earnings exist
+
+Finance/Admin may correct the business date, received amount, student link and evidence reference while a source event is pending, verified or cancelled, but only while no commission earning row exists. The correction keeps the original source identity, records old and new values and the actor/reason in the audit log, clears the prior verifier and returns the event to pending. Finance must verify the corrected event again before any earning can be created.
+
+A source event with any earning row is not eligible for detail correction. A pre-approval percentage refund uses the retained amount to recalculate pending earnings; a fixed-ETB partial refund is blocked until Finance defines its treatment. Full refunds reject pending earnings and reverse the event. Already-approved/settled earnings must use audited Finance adjustments. Reversed events cannot be reopened through the correction workflow.

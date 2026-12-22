@@ -501,3 +501,59 @@ test('staff cannot approve commission adjustments', async () => {
     assert.equal(databaseReads, 0);
   } finally { await api.close(); }
 });
+
+test('inactive staff accounts cannot generate new commission earnings', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
+      student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'proof-1',
+      verified_amount_etb: '500.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
+      id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
+      effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
+    }] };
+    if (sql.includes('FROM staff_employment_records')) {
+      assert.match(sql, /account\.is_active=TRUE/);
+      return { rows: [] };
+    }
+    if (sql.includes('INSERT INTO commission_earnings')) throw new Error('Inactive account must not create earnings');
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
+        employee_id: 'staff-a', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+      }] }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'CONTRIBUTOR_NOT_ELIGIBLE');
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_earnings')), false);
+  } finally { await api.close(); }
+});
+
+test('Finance/Admin cannot approve their own commission adjustment request', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('FROM commission_adjustments a')) return { rows: [{
+      id: 'adj-self', earning_id: 'earning-1', adjustment_type: 'accounting', amount_etb: '5.00',
+      reason: 'Own request', requested_by: 'finance-a', calculated_amount_etb: '20.00',
+    }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments/adj-self/approve', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'Attempt to self-approve' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'ADJUSTMENT_NOT_APPROVABLE_OR_SELF_APPROVAL');
+    assert.equal(statements.some((sql) => sql.includes('UPDATE commission_adjustments SET approved_by')), false);
+  } finally { await api.close(); }
+});

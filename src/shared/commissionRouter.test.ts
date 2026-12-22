@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import express, { type RequestHandler } from 'express';
+import { createServer } from 'node:http';
+import test from 'node:test';
+import type { PoolClient } from 'pg';
+import { createCommissionRouter } from './commissionRouter.ts';
+
+async function withApi(
+  role: 'finance' | 'operator',
+  query: (sql: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>
+) {
+  const app = express();
+  app.use(express.json());
+  const auth: RequestHandler = (req, _res, next) => {
+    const request = req as typeof req & { authUser?: unknown; activeRole?: unknown };
+    request.authUser = { id: role === 'operator' ? 'staff-a' : 'finance-a', roles: [role], is_active: true };
+    request.activeRole = role;
+    next();
+  };
+  const transaction = async <T>(work: (client: PoolClient) => Promise<T>): Promise<T> => {
+    const client = { query } as unknown as PoolClient;
+    return work(client);
+  };
+  app.use('/api/commission', createCommissionRouter({ requireAuth: auth, withTransaction: transaction }));
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Test server did not bind');
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+  };
+}
+
+test('staff commission record query is scoped to authenticated identity, ignoring client employee_id', async () => {
+  let executedSql = '';
+  let executedValues: unknown[] | undefined;
+  const api = await withApi('operator', async (sql, values) => {
+    executedSql = sql; executedValues = values;
+    return { rows: [{ id: 'own', employee_id: 'staff-a' }] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/records?employee_id=staff-b');
+    assert.equal(response.status, 200);
+    assert.match(executedSql, /WHERE employee_id = \$1/);
+    assert.deepEqual(executedValues, ['staff-a']);
+    const body = await response.json() as { scope: string; records: Array<{ employee_id: string }> };
+    assert.equal(body.scope, 'own');
+    assert.deepEqual(body.records.map((r) => r.employee_id), ['staff-a']);
+  } finally { await api.close(); }
+});
+
+test('source event requires explicit qualifying event type, date and evidence reference', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push(sql);
+    if (sql.includes('INSERT INTO commission_source_events')) {
+      return { rows: [{ id: 'event-1', source_type: values?.[1], source_event_id: values?.[2], event_at: values?.[4], evidence_reference: values?.[5], status: 'pending' }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const invalid = await fetch(api.url + '/api/commission/events', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source_type: 'registration', source_event_id: 'enroll-1', student_id: 'student-1', amount_etb: 500, event_date: '2026-12-01', evidence_reference: 'proof-1' }),
+    });
+    assert.equal(invalid.status, 400);
+    const valid = await fetch(api.url + '/api/commission/events', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source_type: 'registration', event_type: 'new_enrollment', source_event_id: 'enroll-1', student_id: 'student-1', amount_etb: 500, event_date: '2026-12-01', evidence_reference: 'proof-1' }),
+    });
+    assert.equal(valid.status, 201);
+    assert.equal(statements.filter((sql) => sql.includes('INSERT INTO commission_source_events')).length, 1);
+    assert.equal(statements.filter((sql) => sql.includes('commission_audit_events')).length, 1);
+  } finally { await api.close(); }
+});
+
+test('non-privileged staff cannot create commission source events', async () => {
+  const api = await withApi('operator', async () => ({ rows: [] }));
+  try {
+    const response = await fetch(api.url + '/api/commission/events', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source_type: 'registration', event_type: 'new_enrollment', source_event_id: 'enroll-1', student_id: 'student-1', amount_etb: 500, event_date: '2026-12-01', evidence_reference: 'proof-1' }),
+    });
+    assert.equal(response.status, 403);
+  } finally { await api.close(); }
+});

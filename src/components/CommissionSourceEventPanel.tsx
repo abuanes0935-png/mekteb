@@ -26,6 +26,8 @@ type CommissionRule = {
   fixed_amount_etb: string | number | null;
   percentage_rate: string | number | null;
   eligible_roles: Role[];
+  effective_from: string;
+  effective_to: string | null;
 };
 type CommissionEmployee = {
   employee_id: string;
@@ -111,7 +113,13 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
 
   const availableRules = useMemo(() => {
     if (!earningTarget) return [];
-    return rules.filter((rule) => rule.enabled && rule.source_type === earningTarget.source_type);
+    const eventDate = earningTarget.event_at.slice(0, 10);
+    return rules.filter((rule) =>
+      rule.enabled &&
+      rule.source_type === earningTarget.source_type &&
+      rule.effective_from.slice(0, 10) <= eventDate &&
+      (!rule.effective_to || rule.effective_to.slice(0, 10) > eventDate)
+    );
   }, [earningTarget, rules]);
   const selectedRule = availableRules.find((rule) => rule.id === selectedRuleId) ?? null;
   const eligibleRoleAssignments = useMemo(() => {
@@ -198,7 +206,13 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
 
   function openEarningForm(item: CommissionSourceEvent) {
     setEarningTarget(item);
-    const candidate = rules.find((rule) => rule.enabled && rule.source_type === item.source_type);
+    const eventDate = item.event_at.slice(0, 10);
+    const candidate = rules.find((rule) =>
+      rule.enabled &&
+      rule.source_type === item.source_type &&
+      rule.effective_from.slice(0, 10) <= eventDate &&
+      (!rule.effective_to || rule.effective_to.slice(0, 10) > eventDate)
+    );
     setSelectedRuleId(candidate?.id ?? '');
     setContributors(distributeShare(1));
   }
@@ -221,10 +235,25 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
 
   function removeContributor(index: number) {
     const remaining = contributors.filter((_, currentIndex) => currentIndex !== index);
-    if (remaining.length) {
-      const shares = distributeShare(remaining.length);
-      setContributors(remaining.map((item, currentIndex) => ({ ...item, share_basis_points: shares[currentIndex].share_basis_points })));
+    if (!remaining.length) return;
+
+    // Preserve the remaining contributors' relative agreed shares and redistribute
+    // the removed allocation proportionally, with the final contributor absorbing
+    // rounding cents so the total remains exactly 10,000 basis points.
+    const remainingBasisPoints = remaining.reduce((sum, item) => sum + item.share_basis_points, 0);
+    if (remainingBasisPoints <= 0) {
+      setContributors(distributeShare(remaining.length));
+      return;
     }
+    let allocated = 0;
+    const rebalanced = remaining.map((item, currentIndex) => {
+      const nextShare = currentIndex === remaining.length - 1
+        ? 10000 - allocated
+        : Math.floor(item.share_basis_points * 10000 / remainingBasisPoints);
+      allocated += nextShare;
+      return { ...item, share_basis_points: nextShare };
+    });
+    setContributors(rebalanced);
   }
 
   async function adjustVerifiedAmount(event: React.FormEvent) {

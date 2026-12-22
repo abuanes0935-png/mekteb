@@ -3,6 +3,7 @@ import test from 'node:test';
 import { calculateRegistrationCommission } from './registrationCommission.ts';
 
 const base = {
+  event_type: 'new_enrollment' as const,
   student_id: 'student-1',
   payment_id: 'payment-1',
   payment_amount_etb: 1000,
@@ -98,4 +99,12 @@ test('rejects zero paid amount, invalid rate, and duplicate contributors', () =>
     ...base,
     contributors: [base.contributors[0], { ...base.contributors[0], allocation_percent: 0 }],
   }), /unique/);
+});
+
+
+test('rejects recurring monthly tuition as a registration commission event', () => {
+  assert.throws(() => calculateRegistrationCommission({
+    ...base,
+    event_type: 'monthly_tuition' as never,
+  }), /Only a new enrollment event/);
 });

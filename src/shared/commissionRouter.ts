@@ -471,9 +471,9 @@ export function createCommissionRouter(deps: {
         if (totalCents === null) throw new Error('INVALID_RULE_AMOUNT');
         const created = [];
         let allocated = 0;
-        for (let i=0; i<parsed.length; i++) {
-          const c = parsed[i];
-          const share = i === parsed.length - 1 ? totalCents - allocated : Math.floor(totalCents * c.share_basis_points / 10000);
+        for (let i=0; i<contributorsWithEmployment.length; i++) {
+          const c = contributorsWithEmployment[i];
+          const share = i === contributorsWithEmployment.length - 1 ? totalCents - allocated : Math.floor(totalCents * c.share_basis_points / 10000);
           allocated += share;
           const id = randomUUID();
           const idempotencyKey = `commission:${event.id}:${rule.id}:${c.employee_id}`;
@@ -488,7 +488,7 @@ export function createCommissionRouter(deps: {
           );
           if (row.rows[0]) created.push(row.rows[0]);
         }
-        if (created.length !== parsed.length) throw new Error('COMMISSION_EARNINGS_ALREADY_EXIST');
+        if (created.length !== contributorsWithEmployment.length) throw new Error('COMMISSION_EARNINGS_ALREADY_EXIST');
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
           [randomUUID(),auth.user.id,'earnings_created','source_event',event.id,JSON.stringify({ rule_id:rule.id, contributors:parsed.length })]);
         return created;

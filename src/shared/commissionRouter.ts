@@ -154,11 +154,6 @@ export function createCommissionRouter(deps: {
            previous?.employment_start_date ?? null,startDate,previous?.employment_end_date ?? null,endDate,
            previous?.employment_status ?? null,status,reason]
         );
-        await client.query(
-          'INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
-          [randomUUID(),auth.user.id,'staff_employment_'+(previous ? 'updated' : 'created'),'earning',employeeId,
-           JSON.stringify({ employment_start_date:startDate,employment_end_date:endDate,employment_status:status,reason })]
-        );
         return saved.rows[0];
       });
       return res.json({ employment });

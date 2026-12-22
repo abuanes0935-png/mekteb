@@ -20,6 +20,7 @@ import { apiFetch, apiFetchBlob, formatDate, useAppData, useToast } from '../lib
 import { useI18n } from '../lib/i18n.tsx';
 import { isValidRole, perms } from '../shared/roles.ts';
 import { getStaffAttendanceDate } from '../shared/staffAttendanceDate.ts';
+import { CommissionAdminPanel } from '../components/CommissionAdminPanel.tsx';
 import type {
   FinanceTransaction,
   PayrollAdjustment,
@@ -1564,6 +1565,7 @@ export function PayrollPage() {
                   ]}
                 />
               )}
+              {perms.viewAllCommissionRecords(activeRole) && <CommissionAdminPanel role={activeRole} />}
             </Card>
           )}
           {/* MY SLIPS TAB */}

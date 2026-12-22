@@ -1198,15 +1198,19 @@ test('partial pre-earning refund is blocked until a rule exists for the event da
 });
 
 test('Finance can inspect commission audit events with parameterized filters', async () => {
+  let executedSql = '';
+  let executedValues: unknown[] | undefined;
   const api = await withApi('finance', async (sql, values) => {
-    assert.match(sql, /FROM commission_audit_events/);
-    assert.match(sql, /entity_type=\$1 AND entity_id=\$2 AND action=\$3/);
-    assert.deepEqual(values, ['source_event','event-1','source_event_corrected']);
+    executedSql = sql;
+    executedValues = values;
     return { rows: [{ id: 'audit-1', actor_id: 'finance-a', action: 'source_event_corrected', entity_type: 'source_event', entity_id: 'event-1', metadata: { reason: 'Corrected receipt' } }] };
   });
   try {
     const response = await fetch(api.url + '/api/commission/audit?entity_type=source_event&entity_id=event-1&action=source_event_corrected');
     assert.equal(response.status, 200);
+    assert.match(executedSql, /FROM commission_audit_events/);
+    assert.match(executedSql, /entity_type=\$1 AND entity_id=\$2 AND action=\$3/);
+    assert.deepEqual(executedValues, ['source_event','event-1','source_event_corrected']);
     const body = await response.json() as { events: Array<{ id: string; action: string }> };
     assert.equal(body.events[0]?.id, 'audit-1');
     assert.equal(body.events[0]?.action, 'source_event_corrected');

@@ -89,10 +89,10 @@ export function createCommissionRouter(deps: {
                 employment.employment_end_date::text AS employment_end_date,
                 employment.employment_status
          FROM app_accounts account
-         JOIN app_account_roles account_role ON account_role.user_id=account.id
+         LEFT JOIN app_account_roles account_role ON account_role.user_id=account.id
          LEFT JOIN staff_employment_records employment ON employment.employee_id=account.id
-         WHERE account.deleted_at IS NULL
-           AND account_role.role IN ('operator','supervisor','media_officer','qa','ustaz')
+         WHERE account_role.role IN ('operator','supervisor','media_officer','qa','ustaz')
+            OR employment.employee_id IS NOT NULL
          GROUP BY account.id,account.full_name,account.is_active,
                   employment.employment_start_date,employment.employment_end_date,employment.employment_status
          ORDER BY account.full_name,account.id`

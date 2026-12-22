@@ -174,3 +174,19 @@ test('verified source event with existing earnings cannot be reversed or erased'
     assert.equal(statements.some((sql) => sql.includes("SET status='reversed'")), false);
   } finally { await api.close(); }
 });
+
+test('commission source event rejects impossible calendar dates before writing', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('INSERT INTO')) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source_type: 'registration', event_type: 'new_enrollment', source_event_id: 'enroll-bad-date', student_id: 'student-1', amount_etb: 500, event_date: '2026-02-30', evidence_reference: 'proof-1' }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});

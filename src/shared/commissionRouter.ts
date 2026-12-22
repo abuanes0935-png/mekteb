@@ -705,6 +705,10 @@ export function createCommissionRouter(deps: {
         const eventDate = new Date(event.event_at).toISOString().slice(0, 10);
         const contributorsWithEmployment: Array<Contributor & {
           role: Role;
+          role_assignment_id: string;
+          role_effective_from: string;
+          role_effective_to: string | null;
+          role_evidence_reference: string;
           employment_start_date: string;
           employment_end_date: string | null;
           employment_status: string;
@@ -713,19 +717,26 @@ export function createCommissionRouter(deps: {
           const employmentResult = await client.query(
             `SELECT e.employment_start_date::text AS employment_start_date,
                     e.employment_end_date::text AS employment_end_date,
-                    e.employment_status, ar.role
+                    e.employment_status,r.role,r.id AS role_assignment_id,
+                    r.effective_from::text AS role_effective_from,
+                    r.effective_to::text AS role_effective_to,
+                    r.evidence_reference AS role_evidence_reference
              FROM staff_employment_records e
              JOIN app_accounts account ON account.id=e.employee_id
-             JOIN app_account_roles ar ON ar.user_id=e.employee_id
-             WHERE e.employee_id=$1 AND ar.role = ANY($2::text[])
-             ORDER BY ar.role
+             JOIN staff_role_assignments r ON r.employee_id=e.employee_id
+             WHERE e.employee_id=$1 AND r.role = ANY($2::text[])
+               AND r.effective_from <= $3::date
+               AND (r.effective_to IS NULL OR r.effective_to > $3::date)
+             ORDER BY r.role
              LIMIT 1
-             FOR SHARE OF e, account, ar`,
-            [contributor.employee_id, eligibleRoles]
+             FOR SHARE OF e, account, r`,
+            [contributor.employee_id, eligibleRoles, eventDate]
           );
           const employment = employmentResult.rows[0];
           if (!employment || !validDate(employment.employment_start_date) ||
               (employment.employment_end_date !== null && !validDate(employment.employment_end_date)) ||
+              !validDate(employment.role_effective_from) ||
+              (employment.role_effective_to !== null && !validDate(employment.role_effective_to)) ||
               employment.employment_start_date > eventDate ||
               (employment.employment_end_date && eventDate > employment.employment_end_date)) {
             throw new Error('CONTRIBUTOR_NOT_ELIGIBLE');
@@ -733,6 +744,10 @@ export function createCommissionRouter(deps: {
           contributorsWithEmployment.push({
             ...contributor,
             role: employment.role as Role,
+            role_assignment_id: employment.role_assignment_id,
+            role_effective_from: employment.role_effective_from,
+            role_effective_to: employment.role_effective_to ?? null,
+            role_evidence_reference: employment.role_evidence_reference,
             employment_start_date: employment.employment_start_date,
             employment_end_date: employment.employment_end_date ?? null,
             employment_status: employment.employment_status,
@@ -763,7 +778,7 @@ export function createCommissionRouter(deps: {
             [id,event.id,rule.id,c.employee_id,c.role,c.contribution_evidence,(baseCents/100).toFixed(2),(share/100).toFixed(2),c.share_basis_points,idempotencyKey,
              JSON.stringify({ id:rule.id,source_type:rule.source_type,calculation_method:rule.calculation_method,fixed_amount_etb:rule.fixed_amount_etb,percentage_rate:rule.percentage_rate,eligible_roles:eligibleRoles }),
              JSON.stringify({ id:event.id,source_type:event.source_type,source_event_id:event.source_event_id,event_at:event.event_at,evidence_reference:event.evidence_reference,verified_amount_etb:event.verified_amount_etb,verified_at:event.verified_at,metadata:event.metadata }),
-             JSON.stringify({ employee_id:c.employee_id,role:c.role,employment_start_date:c.employment_start_date,employment_end_date:c.employment_end_date,employment_status:c.employment_status,eligibility_event_date:eventDate }),auth.user.id]
+             JSON.stringify({ employee_id:c.employee_id,role:c.role,role_assignment_id:c.role_assignment_id,role_effective_from:c.role_effective_from,role_effective_to:c.role_effective_to,role_evidence_reference:c.role_evidence_reference,employment_start_date:c.employment_start_date,employment_end_date:c.employment_end_date,employment_status:c.employment_status,eligibility_event_date:eventDate }),auth.user.id]
           );
           if (row.rows[0]) created.push(row.rows[0]);
         }

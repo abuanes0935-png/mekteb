@@ -278,6 +278,12 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
         </p>
       </div>
 
+      {form.source_type === 'performance' && (
+        <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-foreground">
+          Performance metrics, weights and thresholds have not yet been approved or automated. Record a monthly performance event only under a documented Finance/Admin-approved policy; this screen does not score staff performance or invent targets.
+        </p>
+      )}
+
       <form onSubmit={createEvent} className="rounded-lg border border-border p-4">
         <h4 className="mb-3 text-sm font-semibold">Record source event</h4>
         <div className="grid gap-3 sm:grid-cols-2">

@@ -1282,3 +1282,30 @@ test('ordinary staff cannot correct or reopen commission source events', async (
     assert.equal(writes, 0);
   } finally { await api.close(); }
 });
+
+test('verified source correction cannot bypass the retained-payment refund policy', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', source_type: 'registration', source_event_id: 'enroll-1', student_id: 'student-1',
+      event_at: '2026-12-20T00:00:00.000Z', evidence_reference: 'receipt-1',
+      verified_amount_etb: '100.00', status: 'verified',
+      verified_by: 'finance-a', verified_at: '2026-12-20T10:00:00.000Z',
+    }] };
+    if (sql.includes('UPDATE commission_source_events') || sql.includes('INSERT INTO commission_audit_events')) writes += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/correct', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        event_date: '2026-12-20', evidence_reference: 'receipt-1-corrected',
+        amount_etb: 80, student_id: 'student-1', reason: 'Partial refund incorrectly entered as a correction',
+      }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'VERIFIED_AMOUNT_DECREASE_REQUIRES_REFUND_RECONCILIATION');
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});

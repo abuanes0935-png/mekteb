@@ -355,6 +355,9 @@ export function createCommissionRouter(deps: {
         if (earnings.some((earning) => ['approved','settled','adjustment_required'].includes(String(earning.status)))) {
           throw new Error('USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS');
         }
+        if (nextAmount > 0 && earnings.some((earning) => earning.status !== 'pending_review')) {
+          throw new Error('EARNING_REVIEW_ALREADY_STARTED');
+        }
         const pending = earnings.filter((earning) => earning.status === 'pending_review');
         const updatedEvent = await client.query(
           `UPDATE commission_source_events
@@ -431,7 +434,7 @@ export function createCommissionRouter(deps: {
       return res.json(result);
     } catch (error) {
       const code = (error as Error).message;
-      if (['SOURCE_EVENT_NOT_VERIFIED','COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE','USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS','COMMISSION_RULE_SNAPSHOT_INVALID'].includes(code)) {
+      if (['SOURCE_EVENT_NOT_VERIFIED','COMMISSION_EVENT_AMOUNT_CANNOT_INCREASE','USE_COMMISSION_ADJUSTMENT_FOR_APPROVED_EARNINGS','COMMISSION_RULE_SNAPSHOT_INVALID','EARNING_REVIEW_ALREADY_STARTED'].includes(code)) {
         return fail(res,409,code);
       }
       return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const migration = readFileSync(new URL('../../drizzle/0005_commission_ledger.sql', import.meta.url), 'utf8');
+const migration2 = readFileSync(new URL('../../drizzle/0006_commission_event_date.sql', import.meta.url), 'utf8');
 const schema = readFileSync(new URL('./commissionSchema.ts', import.meta.url), 'utf8');
 
 test('commission migration and Drizzle schema define the same core ledger tables', () => {
@@ -49,4 +50,14 @@ test('post-approval corrections are represented as append-only adjustment record
   assert.match(migration, /requested_by TEXT NOT NULL/);
   assert.match(migration, /approved_by TEXT/);
   assert.match(migration, /CREATE TABLE IF NOT EXISTS commission_audit_events/);
+});
+
+
+test('commission event timestamp migration backfills and requires event date plus evidence', () => {
+  assert.match(migration2, /ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ/);
+  assert.match(migration2, /SET event_at = created_at/);
+  assert.match(migration2, /ALTER COLUMN event_at SET NOT NULL/);
+  assert.match(migration2, /ADD COLUMN IF NOT EXISTS evidence_reference TEXT/);
+  assert.match(schema, /eventAt: commissionTimestamp\('event_at'\)\.notNull\(\)/);
+  assert.match(schema, /evidenceReference: text\('evidence_reference'\)/);
 });

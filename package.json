@@ -84,6 +84,7 @@
     "test:commission-scope": "tsx --test src/shared/commissionAccess.test.ts",
     "test:commission-router": "tsx --test src/shared/commissionRouter.test.ts",
     "test:staff-employment-schema": "tsx --test src/db/staffEmploymentSchema.test.ts",
+    "test:staff-role-history-schema": "tsx --test src/db/staffRoleHistorySchema.test.ts",
     "test:exam-payment-identity": "tsx --test src/shared/examPaymentIdentity.test.ts",
     "audit:account-lifecycle": "tsx scripts/audit-account-lifecycle.ts",
     "test:account-snapshot-reconciliation": "tsx --test src/db/accountSnapshotReconciliation.test.ts",

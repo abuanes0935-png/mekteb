@@ -41,7 +41,8 @@ The PostgreSQL smoke job includes disposable-database application and integrity 
 5. **Adjustment accounting:** define how approved `accounting` adjustments affect payable commission. Adjustment approvals are currently auditable correction records; they do not rewrite already paid payroll.
 6. **Fixed-fee refund policy:** decide whether a partial refund preserves, prorates or otherwise modifies a fixed-ETB commission before enabling that operation.
 7. **Employment rehire history:** the current employment master stores one current employment record per employee. Model and backfill multiple employment periods before supporting rehire cases that must preserve more than one separate employment interval.
-8. **Release operations:** run read-only account/student/finance reconciliation, migration preflight, backup/rollback checks, operational monitoring and a controlled dry run before any production cutover.
+8. **Leave/suspension treatment:** define whether leave or suspension affects new commission eligibility and capture any relevant effective dates before enforcing status-based blocks. The current status field does not retroactively revoke already earned commission and is not used as a historical date-range policy.
+9. **Release operations:** run read-only account/student/finance reconciliation, migration preflight, backup/rollback checks, operational monitoring and a controlled dry run before any production cutover.
 
 ## Release disposition
 

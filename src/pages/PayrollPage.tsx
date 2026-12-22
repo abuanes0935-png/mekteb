@@ -1732,17 +1732,37 @@ export function PayrollPage() {
                 </span>
               </div>
               <div className="flex justify-between">
+                <span className="text-muted-foreground">Registration commission</span>
+                <span className="font-mono tabular-nums text-success">
+                  +{(slipDetail.line.registration_commission ?? 0).toLocaleString()} {t('birr')}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Performance commission</span>
+                <span className="font-mono tabular-nums text-success">
+                  +{(slipDetail.line.performance_commission ?? 0).toLocaleString()} {t('birr')}
+                </span>
+              </div>
+              <div className="flex justify-between">
                 <span className="text-muted-foreground">{t('bonuses')}</span>
                 <span className="font-mono tabular-nums text-success">
                   +{slipDetail.line.bonuses.toLocaleString()} {t('birr')}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">{t('deductions')}</span>
+                <span className="text-muted-foreground">Commission deductions</span>
                 <span className="font-mono tabular-nums text-destructive">
                   -{slipDetail.line.deductions.toLocaleString()} {t('birr')}
                 </span>
               </div>
+              {(slipDetail.line.outstanding_deductions ?? 0) > 0 && (
+                <div className="flex justify-between rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-amber-700">
+                  <span>Pending deduction for Finance review</span>
+                  <span className="font-mono tabular-nums">
+                    {(slipDetail.line.outstanding_deductions ?? 0).toLocaleString()} {t('birr')}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between border-t border-border pt-2 text-base font-semibold">
                 <span>{t('net')}</span>
                 <span className="font-mono tabular-nums">

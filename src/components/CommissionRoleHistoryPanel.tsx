@@ -10,6 +10,17 @@ type StaffItem = {
   employment_start_date: string | null;
   employment_end_date: string | null;
 };
+type RoleAssignmentHistoryItem = {
+  id: string;
+  assignment_id: string;
+  employee_id: string;
+  actor_id: string;
+  action: 'assigned' | 'closed';
+  previous_effective_to: string | null;
+  new_effective_to: string | null;
+  reason: string;
+  created_at: string;
+};
 type RoleAssignment = {
   id: string;
   employee_id: string;
@@ -30,6 +41,9 @@ export function CommissionRoleHistoryPanel({ role }: { role: Role }) {
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<RoleAssignment | null>(null);
+  const [history, setHistory] = useState<RoleAssignmentHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [form, setForm] = useState({
     employee_id: '',
     role: 'operator' as Role,
@@ -57,6 +71,23 @@ export function CommissionRoleHistoryPanel({ role }: { role: Role }) {
   }, [role]);
 
   useEffect(() => { void load(); }, [load]);
+
+  async function showHistory(item: RoleAssignment) {
+    setHistoryTarget(item);
+    setHistoryLoading(true);
+    try {
+      const result=await apiFetch<{ history: RoleAssignmentHistoryItem[] }>(
+        `/api/commission/role-assignments/${encodeURIComponent(item.id)}/history`,
+        { role },
+      );
+      setHistory(result.history ?? []);
+    } catch (error) {
+      setHistory([]);
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
 
   async function addAssignment(event: React.FormEvent) {
     event.preventDefault();
@@ -136,7 +167,10 @@ export function CommissionRoleHistoryPanel({ role }: { role: Role }) {
                     <td className="p-3">{item.effective_to ? formatDate(item.effective_to) : 'Open'}</td>
                     <td className="p-3">{item.evidence_reference}</td>
                     <td className="p-3">{item.is_active ? 'Active' : 'Inactive; history retained'}</td>
-                    <td className="p-3">{item.effective_to ? 'Closed' : <button type="button" disabled={busy} onClick={() => void closeAssignment(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Close period</button>}</td>
+                    <td className="p-3"><div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => void showHistory(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted">History</button>
+                      {item.effective_to ? 'Closed' : <button type="button" disabled={busy} onClick={() => void closeAssignment(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Close period</button>}
+                    </div></td>
                   </tr>
                 ))}
               </tbody>
@@ -144,6 +178,34 @@ export function CommissionRoleHistoryPanel({ role }: { role: Role }) {
             {assignments.length === 0 && <p className="p-3 text-sm text-muted-foreground">No role history has been entered. Commission creation remains blocked until verified role periods are recorded.</p>}
           </div>
 
+          {historyTarget && (
+            <div className="rounded-lg border border-border p-4">
+              <div className="mb-3 flex items-start justify-between gap-3">
+                <div><h4 className="text-sm font-semibold">Role assignment audit history</h4><p className="mt-1 text-xs text-muted-foreground">{historyTarget.full_name} · {historyTarget.role} · {historyTarget.id}</p></div>
+                <button type="button" onClick={() => { setHistoryTarget(null); setHistory([]); }} className="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">Close</button>
+              </div>
+              {historyLoading ? <p className="text-sm text-muted-foreground">Loading role history…</p> : history.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No role assignment audit records found.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[700px] text-left text-xs">
+                    <thead className="bg-muted text-muted-foreground"><tr><th className="p-2">Changed</th><th className="p-2">Action / actor</th><th className="p-2">Previous end</th><th className="p-2">New end (exclusive)</th><th className="p-2">Reason</th></tr></thead>
+                    <tbody>
+                      {history.map((item) => (
+                        <tr key={item.id} className="border-t border-border">
+                          <td className="p-2">{formatDate(item.created_at)}</td>
+                          <td className="p-2">{item.action}<br /><span className="text-muted-foreground">{item.actor_id}</span></td>
+                          <td className="p-2">{item.previous_effective_to ?? '—'}</td>
+                          <td className="p-2">{item.new_effective_to ?? 'Open'}</td>
+                          <td className="p-2">{item.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
           <form onSubmit={addAssignment} className="rounded-lg border border-border p-4">
             <h4 className="mb-3 text-sm font-semibold">Record role assignment period</h4>
             <div className="grid gap-3 sm:grid-cols-2">

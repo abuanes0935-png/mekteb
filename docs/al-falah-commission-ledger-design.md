@@ -140,7 +140,7 @@ The review branch now contains:
 - normalized commission rule, source-event, earning, adjustment, and audit tables;
 - effective-dated fixed-ETB / percentage rule creation, disabled by default;
 - authenticated own-record versus privileged all-record read scope;
-- pending source-event capture, privileged verification, contributor allocation and earning calculation;
+- pending source-event capture, privileged verification, cancellation/reversal lifecycle, contributor allocation and earning calculation;
 - pending earning approve/reject transitions and append-only adjustment request/approval records for commission increases, decreases, refunds and accounting corrections; approved refunds/decreases cannot exceed the remaining earning balance;
 - event-date and evidence-reference storage, event-date rule selection, and idempotency keys;
 - audited rule retirement and effective-window closure so future rule versions do not invalidate historic event eligibility;

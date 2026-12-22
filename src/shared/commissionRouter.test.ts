@@ -190,3 +190,25 @@ test('commission source event rejects impossible calendar dates before writing',
     assert.equal(writes, 0);
   } finally { await api.close(); }
 });
+
+test('enabled commission rules cannot overlap within the same source type', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT id FROM commission_rules')) return { rows: [{ id: 'existing-rule' }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/rules', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source_type: 'registration', calculation_method: 'fixed_etb', fixed_amount_etb: 100,
+        eligible_roles: ['operator'], effective_from: '2026-12-01', effective_to: null, enabled: true,
+      }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'OVERLAPPING_ENABLED_COMMISSION_RULE');
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_rules')), false);
+  } finally { await api.close(); }
+});

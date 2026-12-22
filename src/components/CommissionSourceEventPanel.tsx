@@ -437,7 +437,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Contributor</span>
                 <select required value={contributor.employee_id} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, employee_id: e.target.value, role_assignment_id: '' } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm">
                   <option value="">Select staff</option>
-                  {eligibleEmployees.map((employee) => <option key={employee.employee_id} value={employee.employee_id}>{employee.full_name} · {employee.employee_id}</option>)}
+                  {eligibleEmployees.map((employee) => <option key={employee.employee_id} value={employee.employee_id}>{employee.full_name} · {employee.employee_id}{employee.is_active ? '' : ' · inactive account; verify employment dates'}</option>)}
                 </select>
               </label>
               <label className="space-y-1 text-xs"><span className="text-muted-foreground">Role valid on event date</span>

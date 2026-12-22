@@ -96,6 +96,19 @@ export function createCommissionRouter(deps: {
     const id = randomUUID();
     try {
       const rule = await deps.withTransaction(async (client) => {
+        if (body.enabled === true) {
+          // Serialize enabled-rule creation per source type, then reject overlapping effective windows.
+          await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`commission-rule:${sourceType}`]);
+          const overlap = await client.query(
+            `SELECT id FROM commission_rules
+             WHERE source_type=$1 AND enabled=true
+               AND effective_from < COALESCE($3::timestamptz, 'infinity'::timestamptz)
+               AND COALESCE(effective_to, 'infinity'::timestamptz) > $2::timestamptz
+             LIMIT 1`,
+            [sourceType, from, to ?? null]
+          );
+          if (overlap.rows.length) throw new Error('OVERLAPPING_ENABLED_COMMISSION_RULE');
+        }
         const inserted = await client.query(
           `INSERT INTO commission_rules (id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,created_by,updated_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$10)
@@ -107,7 +120,10 @@ export function createCommissionRouter(deps: {
         return inserted.rows[0];
       });
       return res.status(201).json({ rule });
-    } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
+    } catch (error) {
+      if ((error as Error).message === 'OVERLAPPING_ENABLED_COMMISSION_RULE') return fail(res, 409, 'OVERLAPPING_ENABLED_COMMISSION_RULE');
+      return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE');
+    }
   });
 
   // Source events are entered as pending; only Finance/Admin can verify them.

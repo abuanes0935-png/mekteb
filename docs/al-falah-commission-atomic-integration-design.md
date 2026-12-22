@@ -147,7 +147,9 @@ A current compatibility issue still needs a business decision before migration: 
 - Do not infer employment start date from account `created_at`.
 - Finance/Admin must maintain the authoritative staff employment start/end dates and status with a reasoned audit history.
 - Commission earnings snapshot the exact employment evidence used for calculation.
-- Existing role authorization is checked server-side against SQL account role rows. The current platform does not yet provide effective-dated role-assignment history. If roles can change over time, add role history before relying on current role rows to prove a historical role at the event date.
+- Commission eligibility is checked server-side against `staff_role_assignments`, which stores effective-dated role periods with HR evidence references and append-only assignment/closure audit events. Finance/Admin must explicitly backfill verified historical role periods; no history is inferred from today's `app_account_roles` rows.
+- For each contributor, Finance/Admin selects the exact effective-dated role assignment ID. The server verifies that it belongs to the employee, is allowed by the selected rule, and covers the source-event date. This avoids silently choosing one role when a person holds multiple eligible roles.
+- Current SQL account roles remain an access/display attribute and are not proof of a historical role at the event date.
 - Account active/soft-deleted flags control sign-in and account visibility, not historical commission eligibility. A deactivated or soft-deleted account may still earn commission for a qualifying event before its audited employment end date; events after that end date are blocked. The retained account row and employment foreign key preserve attribution; hard deletion remains restricted.
 
 ## Performance commission

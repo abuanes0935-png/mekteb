@@ -76,6 +76,14 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   const [refundTarget, setRefundTarget] = useState<CommissionSourceEvent | null>(null);
   const [retainedAmount, setRetainedAmount] = useState('');
   const [refundReason, setRefundReason] = useState('');
+  const [correctTarget, setCorrectTarget] = useState<CommissionSourceEvent | null>(null);
+  const [correctForm, setCorrectForm] = useState({
+    event_date: todayInEthiopia(),
+    amount_etb: '',
+    evidence_reference: '',
+    student_id: '',
+    reason: '',
+  });
   const [selectedRuleId, setSelectedRuleId] = useState('');
   const [contributors, setContributors] = useState<ContributorForm[]>(distributeShare(1));
   const [form, setForm] = useState({
@@ -256,6 +264,48 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
     setContributors(rebalanced);
   }
 
+  function openCorrection(item: CommissionSourceEvent) {
+    setCorrectTarget(item);
+    setCorrectForm({
+      event_date: item.event_at.slice(0, 10),
+      amount_etb: String(item.verified_amount_etb),
+      evidence_reference: item.evidence_reference,
+      student_id: item.student_id ?? '',
+      reason: '',
+    });
+  }
+
+  async function correctSourceEvent(event: React.FormEvent) {
+    event.preventDefault();
+    if (!correctTarget || !correctForm.event_date || !correctForm.amount_etb ||
+        !correctForm.evidence_reference.trim() || !correctForm.reason.trim() ||
+        (correctTarget.source_type === 'registration' && !correctForm.student_id.trim())) {
+      toast.error('Provide the corrected event date, amount, evidence and required student reference.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiFetch(`/api/commission/events/${encodeURIComponent(correctTarget.id)}/correct`, {
+        method: 'POST',
+        role,
+        body: JSON.stringify({
+          event_date: correctForm.event_date,
+          amount_etb: Number(correctForm.amount_etb),
+          evidence_reference: correctForm.evidence_reference.trim(),
+          student_id: correctTarget.source_type === 'registration' ? correctForm.student_id.trim() : null,
+          reason: correctForm.reason.trim(),
+        }),
+      });
+      toast.success('Source event corrected. It is pending again and must be verified before earning creation.');
+      setCorrectTarget(null);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function adjustVerifiedAmount(event: React.FormEvent) {
     event.preventDefault();
     if (!refundTarget || !refundReason.trim() || retainedAmount === '') {
@@ -382,9 +432,9 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
                   <td className="p-3">{item.evidence_reference}</td>
                   <td className="p-3"><span className={item.status === 'verified' ? 'font-medium text-emerald-600' : item.status === 'pending' ? 'text-amber-600' : 'text-muted-foreground'}>{item.status}</span><br /><span className="text-muted-foreground">{item.earnings_count} earning(s) · {item.pending_earnings_count} pending · {item.approved_earnings_count} approved/settled</span></td>
                   <td className="p-3">
-                    {item.status === 'pending' ? <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => void verifyEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Verify</button><button type="button" disabled={busy} onClick={() => void cancelEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Cancel</button></div>
+                    {item.status === 'pending' ? <div className="flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={() => void verifyEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Verify</button><button type="button" disabled={busy} onClick={() => void cancelEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Cancel</button><button type="button" disabled={busy} onClick={() => openCorrection(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Correct</button></div>
                       : item.status === 'verified' && item.approved_earnings_count === 0 && (item.pending_earnings_count > 0 || item.earnings_count === 0) ? <div className="flex flex-col items-start gap-2">
-                        {item.earnings_count === 0 && <button type="button" disabled={busy || workflowUnavailable} onClick={() => openEarningForm(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Create earnings</button>}
+                        {item.earnings_count === 0 && <><button type="button" disabled={busy} onClick={() => openCorrection(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Correct / reverify</button><button type="button" disabled={busy || workflowUnavailable} onClick={() => openEarningForm(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Create earnings</button></>}
                         <button type="button" disabled={busy} onClick={() => { setRefundTarget(item); setRetainedAmount(String(item.verified_amount_etb)); setRefundReason(''); }} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Adjust retained amount</button>
                       </div>
                       : item.verified_by ? <span className="text-muted-foreground">Verified by {item.verified_by}</span> : '—'}
@@ -397,6 +447,26 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
       )}
 
       {workflowUnavailable && <p className="text-xs text-amber-700">Commission rule or staff employment data is unavailable. Earning generation stays disabled until both are readable.</p>}
+
+      {correctTarget && (
+        <form onSubmit={correctSourceEvent} className="rounded-lg border border-border p-4">
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-semibold">Correct source-event details</h4>
+              <p className="mt-1 text-xs text-muted-foreground">Event identity stays the same. The correction is audited and the event returns to pending; Finance must verify it again. Corrections are unavailable after any earning has been created.</p>
+            </div>
+            <button type="button" onClick={() => setCorrectTarget(null)} className="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">Close</button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs"><span className="text-muted-foreground">Business event date</span><input required type="date" value={correctForm.event_date} onChange={(e) => setCorrectForm({ ...correctForm, event_date: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
+            <label className="space-y-1 text-xs"><span className="text-muted-foreground">Correct amount (ETB)</span><input required type="number" min="0.01" step="0.01" value={correctForm.amount_etb} onChange={(e) => setCorrectForm({ ...correctForm, amount_etb: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
+            {correctTarget.source_type === 'registration' && <label className="space-y-1 text-xs"><span className="text-muted-foreground">Student ID</span><input required maxLength={256} value={correctForm.student_id} onChange={(e) => setCorrectForm({ ...correctForm, student_id: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>}
+            <label className="space-y-1 text-xs"><span className="text-muted-foreground">Evidence reference</span><input required maxLength={500} value={correctForm.evidence_reference} onChange={(e) => setCorrectForm({ ...correctForm, evidence_reference: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
+            <label className="space-y-1 text-xs sm:col-span-2"><span className="text-muted-foreground">Correction reason</span><textarea required maxLength={1000} rows={2} value={correctForm.reason} onChange={(e) => setCorrectForm({ ...correctForm, reason: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
+          </div>
+          <div className="mt-4 flex justify-end"><button type="submit" disabled={busy} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">{busy ? 'Saving…' : 'Save and return to verification'}</button></div>
+        </form>
+      )}
 
       {refundTarget && (
         <form onSubmit={adjustVerifiedAmount} className="rounded-lg border border-border p-4">

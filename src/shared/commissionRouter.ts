@@ -9,7 +9,7 @@ interface CommissionRequest extends express.Request {
   activeRole?: Role;
 }
 type Transaction = <T>(work: (client: PoolClient) => Promise<T>) => Promise<T>;
-type Contributor = { employee_id: string; contribution_evidence: string; share_basis_points: number };
+type Contributor = { employee_id: string; role_assignment_id: string; contribution_evidence: string; share_basis_points: number };
 
 function fail(res: express.Response, status: number, error: string) {
   return res.status(status).json({ error });
@@ -695,12 +695,12 @@ export function createCommissionRouter(deps: {
     for (const raw of contributors) {
       if (!raw || typeof raw !== 'object') return fail(res, 400, 'INVALID_COMMISSION_CONTRIBUTOR');
       const c = raw as Record<string, unknown>;
-      if (!validText(c.employee_id) || seen.has(c.employee_id) || !validText(c.contribution_evidence, 1000) ||
+      if (!validText(c.employee_id) || seen.has(c.employee_id) || !validText(c.role_assignment_id) || !validText(c.contribution_evidence, 1000) ||
           !Number.isInteger(c.share_basis_points) || Number(c.share_basis_points) < 1 || Number(c.share_basis_points) > 10000) {
         return fail(res, 400, 'INVALID_COMMISSION_CONTRIBUTOR');
       }
       seen.add(c.employee_id); totalShare += Number(c.share_basis_points);
-      parsed.push({ employee_id: c.employee_id, contribution_evidence: c.contribution_evidence,
+      parsed.push({ employee_id: c.employee_id, role_assignment_id: c.role_assignment_id, contribution_evidence: c.contribution_evidence,
         share_basis_points: Number(c.share_basis_points) });
     }
     if (totalShare !== 10000) return fail(res, 400, 'CONTRIBUTOR_SHARES_MUST_TOTAL_10000');
@@ -743,12 +743,12 @@ export function createCommissionRouter(deps: {
              JOIN app_accounts account ON account.id=e.employee_id
              JOIN staff_role_assignments r ON r.employee_id=e.employee_id
              WHERE e.employee_id=$1 AND r.role = ANY($2::text[])
-               AND r.effective_from <= $3::date
-               AND (r.effective_to IS NULL OR r.effective_to > $3::date)
-             ORDER BY r.role
+               AND r.id=$3
+               AND r.effective_from <= $4::date
+               AND (r.effective_to IS NULL OR r.effective_to > $4::date)
              LIMIT 1
              FOR SHARE OF e, account, r`,
-            [contributor.employee_id, eligibleRoles, eventDate]
+            [contributor.employee_id, eligibleRoles, contributor.role_assignment_id, eventDate]
           );
           const employment = employmentResult.rows[0];
           if (!employment || !validDate(employment.employment_start_date) ||

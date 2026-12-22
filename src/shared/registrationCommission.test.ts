@@ -42,8 +42,8 @@ test('splits the commission across contributors with exact total allocation', ()
     rule: { ...base.rule, method: 'fixed', amount_or_rate: 100 },
     contributors: [
       base.contributors[0],
-      { staff_id: 'staff-2', role: 'supervisor', employment_start_date: '2026-01-01', allocation_percent: 30 },
-      { staff_id: 'staff-3', role: 'operator', employment_start_date: '2026-02-01', allocation_percent: 20 },
+      { staff_id: 'staff-2', role: 'supervisor' as const, employment_start_date: '2026-01-01', allocation_percent: 30 },
+      { staff_id: 'staff-3', role: 'operator' as const, employment_start_date: '2026-02-01', allocation_percent: 20 },
     ].map((x, i) => i === 0 ? { ...x, allocation_percent: 50 } : x),
   });
   assert.deepEqual(result.map((x) => x.commission_amount_etb), [50, 30, 20]);
@@ -69,7 +69,7 @@ test('rejects allocations that do not total exactly 100 percent', () => {
     ...base,
     contributors: [
       base.contributors[0],
-      { staff_id: 'staff-2', role: 'supervisor', employment_start_date: '2026-01-01', allocation_percent: 25 },
+      { staff_id: 'staff-2', role: 'supervisor' as const, employment_start_date: '2026-01-01', allocation_percent: 25 },
     ],
   }), /total exactly 100/);
 });

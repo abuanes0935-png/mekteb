@@ -61,3 +61,8 @@ test('commission event timestamp migration backfills and requires event date plu
   assert.match(schema, /eventAt: commissionTimestamp\('event_at'\)\.notNull\(\)/);
   assert.match(schema, /evidenceReference: text\('evidence_reference'\)/);
 });
+
+test('commission adjustment schema distinguishes increases, decreases and refunds', () => {
+  assert.match(migration, /adjustment_type IN \\('commission_increase','commission_decrease','refund','accounting'\\)/);
+  assert.match(schema, /commission_increase','commission_decrease','refund','accounting/);
+});

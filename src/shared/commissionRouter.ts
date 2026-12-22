@@ -201,6 +201,24 @@ export function createCommissionRouter(deps: {
     } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
+  router.get('/role-assignments/:id/history', async (req: CommissionRequest, res) => {
+    if (!actor(req,res)) return;
+    if (!validText(req.params.id)) return fail(res,400,'INVALID_ROLE_ASSIGNMENT_ID');
+    try {
+      const history=await deps.withTransaction(async (client)=>(await client.query(
+        `SELECT id,assignment_id,employee_id,actor_id,action,
+                previous_effective_to::text AS previous_effective_to,
+                new_effective_to::text AS new_effective_to,reason,created_at
+         FROM staff_role_assignment_audit_events
+         WHERE assignment_id=$1
+         ORDER BY created_at DESC
+         LIMIT 100`,
+        [req.params.id]
+      )).rows);
+      return res.json({ history });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   router.post('/role-assignments', async (req: CommissionRequest, res) => {
     const auth = actor(req,res); if (!auth) return;
     const body = (req.body ?? {}) as Record<string,unknown>;

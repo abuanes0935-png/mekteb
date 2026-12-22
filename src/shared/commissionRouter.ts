@@ -537,7 +537,7 @@ export function createCommissionRouter(deps: {
           [req.params.id]
         );
         const current=locked.rows[0];
-        if(!current || !['pending','verified'].includes(String(current.status))) {
+        if(!current || !['pending','verified','cancelled'].includes(String(current.status))) {
           throw new Error('SOURCE_EVENT_NOT_CORRECTABLE');
         }
         const earnings=await client.query(

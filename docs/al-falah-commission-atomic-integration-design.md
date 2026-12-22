@@ -1,0 +1,169 @@
+# Al-Falah Commission: Atomic Enrollment and Payroll Integration Design
+
+Date: 2026-12-22  
+Status: deep technical design and implementation gates; no production data or schema changed.
+
+## Executive decision
+
+Do not connect the commission ledger directly to the current JSON-first student and payroll handlers. They write primary state to the JSON snapshot and asynchronously mirror some finance data to SQL. A PostgreSQL transaction cannot make a JSON file write and SQL statements atomic together.
+
+The safe direction is a controlled move of qualifying enrollment payments and payroll settlement to SQL-authoritative transaction boundaries. Where an operation has to notify or project an event, write a transactional outbox row in the same transaction as the authoritative business record, then consume it idempotently.
+
+This is not an abstract preference: the transactional outbox pattern addresses the dual-write failure where the source record commits but event publication fails (or the reverse). Consumers must expect duplicate delivery and deduplicate by stable event identity. See:
+- AWS Prescriptive Guidance, Transactional outbox: https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html
+- PostgreSQL row-level locking: https://www.postgresql.org/docs/current/explicit-locking.html
+- PostgreSQL transaction isolation: https://www.postgresql.org/docs/current/transaction-iso.html
+
+## Current source-of-truth findings
+
+### Enrollment
+
+- `POST /api/students` currently writes student registrations to the JSON application store, initially as pending.
+- The student write and the asynchronous SQL mirror are not one atomic transaction.
+- The normalized SQL tuition ledger records billing/tuition payments. It does not distinguish a qualifying new-enrollment fee from recurring tuition.
+- Therefore neither student creation, student approval, tuition allocation, nor a recurring tuition payment may automatically create a registration commission source event.
+- The existing commission source-event API is intentionally manual and Finance/Admin verified until an authoritative enrollment-fee payment event exists.
+
+### Payroll
+
+- Payroll runs and lines are currently owned by the JSON snapshot.
+- `finance_payroll_runs` is an asynchronous SQL mirror containing run metadata and `lines_json`; it is not a normalized, SQL-authoritative payroll command service.
+- The live payroll preparation, approval and pay paths modify JSON first and mirror afterward. A successful JSON write does not prove that the SQL mirror succeeded.
+- Commission earnings live in SQL. Reading SQL commission rows and then writing the JSON payroll run would create a cross-store consistency gap.
+- The current protected-base calculator is a useful interim guard, but commission amounts are passed as zero in the live prepare route. Commission is not yet settled into payroll.
+
+## Target A: authoritative enrollment-payment event
+
+### Business classification
+
+A registration commission event may be emitted only when all of the following are true:
+
+1. A canonical student/enrollment ID exists.
+2. A dedicated fee/payment record explicitly represents the new-enrollment charge. Recurring monthly tuition is not reclassified.
+3. Finance verifies that payment has actually been received and the amount is the net qualifying amount after known reversals/refunds.
+4. The source event has a stable payment ID, student ID, event date, ETB amount and evidence reference.
+5. The contributor allocation totals exactly 10,000 basis points (100%).
+6. Each contributor is resolved to the canonical staff account and an audited employment record. No waiting period is applied.
+
+### Transaction boundary
+
+The target SQL transaction should:
+- lock the canonical student/enrollment identity;
+- insert or update the dedicated enrollment-fee payment record;
+- record Finance verification and payment audit metadata;
+- insert a `commission_outbox_events` row with stable unique event identity and `event_type = 'new_enrollment'`;
+- commit all source facts together.
+
+Do not write a commission source event directly from the JSON student-registration handler. The SQL transaction must be the source of truth for the qualifying payment and its outbox event.
+
+### Outbox consumer
+
+Use a durable queue table with fields equivalent to:
+
+- event ID / stable idempotency key;
+- event type and schema version;
+- source payment ID and student ID;
+- payload snapshot (amount, currency, event timestamp, evidence reference, verifier);
+- state (`pending`, `processing`, `published`, `failed`);
+- attempt count, next retry time, last error, created/published timestamps.
+
+A consumer should claim work in short SQL transactions using row locks (for example, `FOR UPDATE SKIP LOCKED` for multiple queue workers), project the source into `commission_source_events`, and mark the outbox row published in the same transaction as the projection. Duplicate delivery must be harmless due to a unique constraint on the source identity and a deterministic idempotency key. Keep error details in operational logs without exposing sensitive payment data.
+
+### Refund/reversal
+
+A refund before commission approval changes the qualifying base and requires recalculation/review before approval. A refund after approval must create an append-only commission adjustment and Finance approval; it must not silently rewrite or delete an approved earning. Reversal of a payment with existing earnings must follow the adjustment route, not erase the source event.
+
+## Target B: SQL-authoritative payroll settlement
+
+### Required canonical model
+
+Move payroll run, payroll line, policy snapshot, settlement and payment command to one SQL transaction boundary. A normalized target should retain:
+
+- payroll run ID, month, state and prepared/approved/paid actor/time;
+- one immutable line per payroll run and canonical employee account;
+- base salary, bonus, registration commission, performance commission, requested deduction, commission deduction, outstanding deduction and net;
+- policy snapshot and calculation version;
+- links from settled commission earnings to exactly one payroll run;
+- idempotency operation key, canonical request hash and stored response;
+- payment ledger posting and notification outbox references.
+
+Do not use mutable display names, phone numbers or role strings as employee identities; use the canonical account ID after account backfill and reconciliation.
+
+### Atomic prepare/settle command
+
+For a payroll month:
+
+1. Claim the month-scoped idempotency key and verify the canonical request hash.
+2. Serialize preparation/settlement for the target month (month lock or transaction-scoped advisory lock).
+3. Select eligible approved commission earnings in deterministic order and lock them with `FOR UPDATE`.
+4. Snapshot registration and performance commission separately, using only verified events and approved earnings.
+5. Snapshot active salary records, approved bonuses and the deduction policy.
+6. Apply deductions only to the allowed basis. Base salary is an immutable protected component and must never be reduced.
+7. If commission is insufficient, deduct no more than the available commission and flag the unpaid remainder as outstanding for Finance. Do not push the remainder into base salary.
+8. Insert the payroll run and normalized lines, link each earning to exactly one run, and transition those earnings to `settled` in the same transaction.
+9. Persist the idempotency response before commit. A retry with the same key and same request replays the original response; the same key with a different request hash is rejected.
+
+No partial or duplicate settlement may be possible if two operators prepare the same month or two requests race on the same earning. Use consistent lock ordering and integration tests for concurrent requests.
+
+### Payment command
+
+Payroll approval and payroll payment remain distinct transitions. The paid transition must atomically:
+- verify an approved run;
+- apply the idempotency claim/replay contract;
+- write the paid actor/time;
+- create exactly one payroll expense ledger posting;
+- create a notification outbox event;
+- store the response for safe retry.
+
+Do not call a SQL idempotency helper around a JSON-first write and assume this makes the route atomic. Both financial state and stored replay response must commit on the same SQL connection.
+
+### Money and deductions
+
+Use integer cents or PostgreSQL NUMERIC with explicit two-decimal validation. Avoid floating-point reconciliation of money. Preserve the existing policy:
+- base salary cannot be reduced;
+- default deduction basis is commission only;
+- policy can be changed only by authorized Admin/Finance permissions, with actor, timestamp, previous/new values and reason in audit;
+- every payroll run snapshots the policy so later changes do not rewrite prepared or paid history;
+- any amount not covered by commission remains outstanding for Finance rather than reducing base salary.
+
+A current compatibility issue still needs a business decision before migration: the existing JSON prepare logic clamps net pay to zero when deductions exceed gross, whereas a stricter payment-command validator rejects gross-minus-deduction mismatches. Do not silently normalize historical runs; include a read-only preflight and Finance-approved treatment.
+
+## Staff employment and role evidence
+
+- Do not infer employment start date from account `created_at`.
+- Finance/Admin must maintain the authoritative staff employment start/end dates and status with a reasoned audit history.
+- Commission earnings snapshot the exact employment evidence used for calculation.
+- Existing role authorization is checked server-side against SQL account role rows. The current platform does not yet provide effective-dated role-assignment history. If roles can change over time, add role history before relying on current role rows to prove a historical role at the event date.
+- Account deactivation must block new commission generation while retaining previously earned/approved history.
+
+## Performance commission
+
+The ledger supports a performance source, but Finance/business owners have not approved performance metrics, weighting, thresholds or rates. Do not pre-fill metrics, targets, percentages or fixed amounts. Keep source evidence flexible and keep rules disabled until those business criteria are formally configured.
+
+## Migration and cutover gates
+
+1. Backfill and verify canonical SQL accounts and student identity; do not activate financial routes while identity reconciliation has unresolved conflicts.
+2. Establish SQL-authoritative enrollment fee/payment records and audit, distinct from monthly tuition.
+3. Add and test transactional outbox creation/consumption, duplicate handling, retries, ordering and failure recovery.
+4. Establish SQL-authoritative payroll runs and normalized payroll lines; run read-only parity checks against JSON before switching writes.
+5. Test concurrency, idempotent retries, refunds, reversed payments, month-close locking, commission reservation, outstanding deductions and base-salary protection against disposable PostgreSQL.
+6. Run a controlled dry-run and reconciliation against the current ledgers.
+7. Keep feature flags off until all release gates are signed off. Do not run production migrations or switch production routes as part of this branch review.
+
+## Required failure-mode tests
+
+- source payment commits while consumer is unavailable; event remains retryable and eventually projects exactly once;
+- consumer crashes after projection but before acknowledgment; redelivery does not duplicate source event or earning;
+- enrollment payment transaction rolls back; no outbox event exists;
+- recurring tuition event is rejected as a registration commission source;
+- concurrent earning generation for the same event/rule/contributor produces one earning;
+- concurrent adjustment approvals cannot cumulatively refund/decrease more than the earning balance;
+- concurrent payroll preparation/settlement cannot link one earning to two payroll runs;
+- payroll transaction rollback leaves no partial run, earning settlement, expense posting or completed idempotency record;
+- repeated payroll payment with same key replays the original result; same key with different request is rejected;
+- protected base salary remains unchanged regardless of deductions or policy configuration;
+- account deactivation and employment end-date changes block future eligibility without erasing historical earnings.
+
+## Release disposition
+
+This design deliberately leaves commission SQL disabled by default. The review branch can deliver the rule, source-event, employment, self-service, review and adjustment workflows, but automated enrollment/payment creation and payroll settlement are separate release gates until the current JSON-first authority is replaced or a proven transactionally durable bridge is in place.

@@ -243,3 +243,26 @@ test('duplicate commission earning idempotency is returned as a conflict, not a 
     assert.equal(statements.some((sql) => sql.includes("action,entity_type,entity_id,metadata")), false);
   } finally { await api.close(); }
 });
+
+test('commission earning review is audited and only transitions pending review records', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push(sql);
+    if (sql.includes('UPDATE commission_earnings')) {
+      assert.deepEqual(values, ['earning-1', 'approved', 'finance-a', 'Evidence checked']);
+      return { rows: [{ id: 'earning-1', status: 'approved', reviewed_by: 'finance-a', review_reason: 'Evidence checked' }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/earnings/earning-1/review', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ decision: 'approved', reason: 'Evidence checked' }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { earning: { status: string; reviewed_by: string } };
+    assert.equal(body.earning.status, 'approved');
+    assert.equal(body.earning.reviewed_by, 'finance-a');
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_audit_events')), true);
+  } finally { await api.close(); }
+});

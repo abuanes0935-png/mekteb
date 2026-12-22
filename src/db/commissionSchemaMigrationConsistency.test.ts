@@ -14,8 +14,8 @@ test('commission migration and Drizzle schema define the same core ledger tables
     'commission_adjustments',
     'commission_audit_events',
   ]) {
-    assert.match(migration, new RegExp('CREATE TABLE IF NOT EXISTS ' + table + ' \('));
-    assert.match(schema, new RegExp("pgTable\('" + table + "'"));
+    assert.match(migration, new RegExp('CREATE TABLE IF NOT EXISTS ' + table + ' \\('));
+    assert.match(schema, new RegExp("pgTable\\('" + table + "'"));
   }
 });
 

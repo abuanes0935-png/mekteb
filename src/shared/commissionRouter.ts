@@ -377,6 +377,30 @@ export function createCommissionRouter(deps: {
           throw new Error('EARNING_REVIEW_ALREADY_STARTED');
         }
         const pending = earnings.filter((earning) => earning.status === 'pending_review');
+        let pendingRuleSnapshot: Record<string, unknown> | null = null;
+        let pendingTotalCommission: number | null = null;
+        if (pending.length > 0) {
+          const snapshot = pending[0].rule_snapshot as Record<string, unknown> | null;
+          if (!snapshot || !['fixed_etb','percentage'].includes(String(snapshot.calculation_method))) {
+            throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
+          }
+          if (nextAmount > 0 && snapshot.calculation_method === 'fixed_etb') {
+            throw new Error('FIXED_COMMISSION_REFUND_POLICY_UNDEFINED');
+          }
+          if (pending.some((earning) => String((earning.rule_snapshot as Record<string, unknown> | null)?.id) !== String(snapshot.id))) {
+            throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
+          }
+          pendingTotalCommission = nextAmount === 0 ? 0 : snapshot.calculation_method === 'fixed_etb'
+            ? cents(snapshot.fixed_amount_etb)
+            : Number.isFinite(Number(snapshot.percentage_rate))
+              ? Math.round(nextAmount * Number(snapshot.percentage_rate) / 100)
+              : null;
+          if (pendingTotalCommission === null) throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
+          pendingRuleSnapshot = snapshot;
+        }
+
+        // Validate the entire reconciliation before the first write; the transaction
+        // then changes the source and all pending earnings as one atomic unit.
         const updatedEvent = await client.query(
           `UPDATE commission_source_events
            SET verified_amount_etb=$2,status=$3
@@ -386,24 +410,9 @@ export function createCommissionRouter(deps: {
           [req.params.id,(nextAmount/100).toFixed(2),nextAmount === 0 ? 'reversed' : 'verified']
         );
 
-        if (pending.length > 0) {
-          const snapshot = pending[0].rule_snapshot;
-          if (!snapshot || !['fixed_etb','percentage'].includes(String(snapshot.calculation_method))) {
-            throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
-          }
-          if (nextAmount > 0 && snapshot.calculation_method === 'fixed_etb') {
-            throw new Error('FIXED_COMMISSION_REFUND_POLICY_UNDEFINED');
-          }
-          if (pending.some((earning) => String(earning.rule_snapshot?.id) !== String(snapshot.id))) {
-            throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
-          }
-          const totalCommission = nextAmount === 0 ? 0 : snapshot.calculation_method === 'fixed_etb'
-            ? cents(snapshot.fixed_amount_etb)
-            : Number.isFinite(Number(snapshot.percentage_rate))
-              ? Math.round(nextAmount * Number(snapshot.percentage_rate) / 100)
-              : null;
-          if (totalCommission === null) throw new Error('COMMISSION_RULE_SNAPSHOT_INVALID');
-
+        if (pending.length > 0 && pendingRuleSnapshot) {
+          const snapshot = pendingRuleSnapshot;
+          const totalCommission = pendingTotalCommission as number;
           let allocated = 0;
           for (let index = 0; index < pending.length; index += 1) {
             const earning = pending[index];

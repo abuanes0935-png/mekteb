@@ -14,7 +14,7 @@ export const staffEmploymentRecords = pgTable('staff_employment_records', {
 }, (table) => [
   check('staff_employment_status_check', sql`${table.employmentStatus} IN ('active','leave','suspended','resigned','terminated')`),
   check('staff_employment_dates_check', sql`${table.employmentEndDate} IS NULL OR ${table.employmentEndDate} >= ${table.employmentStartDate}`),
-  check('staff_employment_exit_date_check', sql`${table.employmentStatus} NOT IN ('resigned','terminated') OR ${table.employmentEndDate} IS NOT NULL`),
+  check('staff_employment_exit_date_check', sql`(${table.employmentStatus} IN ('resigned','terminated') AND ${table.employmentEndDate} IS NOT NULL) OR (${table.employmentStatus} NOT IN ('resigned','terminated') AND ${table.employmentEndDate} IS NULL)`),
 ]);
 
 export const staffEmploymentAuditEvents = pgTable('staff_employment_audit_events', {

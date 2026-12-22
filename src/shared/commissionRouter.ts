@@ -320,6 +320,26 @@ export function createCommissionRouter(deps: {
     if (!validText(body.reason,1000)) return fail(res,400,'APPROVAL_REASON_REQUIRED');
     try {
       const adjustment = await deps.withTransaction(async (client) => {
+        const pending = await client.query(
+          `SELECT a.id,a.earning_id,a.adjustment_type,a.amount_etb,a.reason,a.requested_by,e.calculated_amount_etb
+           FROM commission_adjustments a
+           JOIN commission_earnings e ON e.id=a.earning_id
+           WHERE a.id=$1 AND a.approved_by IS NULL
+           FOR UPDATE OF a,e`,
+          [req.params.id]
+        );
+        const item = pending.rows[0];
+        if (!item || item.requested_by === auth.user.id) return null;
+        if (item.adjustment_type === 'refund') {
+          const prior = await client.query(
+            `SELECT COALESCE(SUM(amount_etb),0)::numeric AS refunded
+             FROM commission_adjustments
+             WHERE earning_id=$1 AND adjustment_type='refund' AND approved_by IS NOT NULL AND id<>$2`,
+            [item.earning_id,item.id]
+          );
+          const remaining = Math.round((Number(item.calculated_amount_etb) - Number(prior.rows[0]?.refunded ?? 0)) * 100);
+          if (Math.round(Number(item.amount_etb) * 100) > remaining) throw new Error('REFUND_EXCEEDS_REMAINING_COMMISSION');
+        }
         const result = await client.query(
           `UPDATE commission_adjustments SET approved_by=$2,approved_at=now()
            WHERE id=$1 AND approved_by IS NULL AND requested_by<>$2
@@ -333,7 +353,10 @@ export function createCommissionRouter(deps: {
       });
       if (!adjustment) return fail(res,409,'ADJUSTMENT_NOT_APPROVABLE_OR_SELF_APPROVAL');
       return res.json({ adjustment });
-    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+    } catch (error) {
+      if ((error as Error).message === 'REFUND_EXCEEDS_REMAINING_COMMISSION') return fail(res,409,'REFUND_EXCEEDS_REMAINING_COMMISSION');
+      return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
+    }
   });
 
   return router;

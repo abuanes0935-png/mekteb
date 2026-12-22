@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
+import { calculateProtectedPayrollAmounts } from './src/shared/payrollCalculation.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
@@ -5915,12 +5916,20 @@ async function startServer() {
       const deductions = monthAdjs
         .filter((a) => a.type === 'deduction')
         .reduce((sum, a) => sum + a.amount, 0);
+      // Commission source records are integrated in the next finance phase.
+      // Until verified commission is present, deductions remain outstanding and base salary is protected.
+      const amounts = calculateProtectedPayrollAmounts({
+        base,
+        bonuses,
+        registrationCommission: 0,
+        performanceCommission: 0,
+        requestedDeductions: deductions,
+      });
       return {
         user_id: acc.id,
         base,
         bonuses,
-        deductions,
-        net: Math.max(0, base + bonuses - deductions),
+        ...amounts,
         paid: false,
       };
     });

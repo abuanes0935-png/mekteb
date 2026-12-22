@@ -477,6 +477,79 @@ export function createCommissionRouter(deps: {
     }
   });
 
+  // Correct an event before any earning batch exists. A verified event is returned
+  // to pending so Finance must verify the corrected evidence again.
+  router.post('/events/:id/correct', async (req: CommissionRequest, res) => {
+    const auth = actor(req,res); if (!auth) return;
+    const body = (req.body ?? {}) as Record<string,unknown>;
+    const eventDate = body.event_date;
+    const evidenceReference = body.evidence_reference;
+    const amount = cents(body.amount_etb);
+    const studentId = body.student_id;
+    const reason = body.reason;
+    if (!validDate(eventDate) || !validText(evidenceReference,500) || amount === null || amount <= 0 ||
+        !validText(reason,1000) ||
+        (studentId !== null && studentId !== undefined && !validText(studentId))) {
+      return fail(res,400,'INVALID_SOURCE_EVENT_CORRECTION');
+    }
+    const eventTimestamp=utcMidnight(eventDate);
+    try {
+      const event=await deps.withTransaction(async (client)=>{
+        const locked=await client.query(
+          'SELECT * FROM commission_source_events WHERE id=$1 FOR UPDATE',
+          [req.params.id]
+        );
+        const current=locked.rows[0];
+        if(!current || !['pending','verified'].includes(String(current.status))) {
+          throw new Error('SOURCE_EVENT_NOT_CORRECTABLE');
+        }
+        const earnings=await client.query(
+          'SELECT id,status FROM commission_earnings WHERE source_event_id=$1 LIMIT 1',
+          [req.params.id]
+        );
+        if(earnings.rows.length) throw new Error('USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS');
+        if(current.source_type==='registration' && !validText(studentId)) {
+          throw new Error('STUDENT_ID_REQUIRED_FOR_REGISTRATION');
+        }
+        const updated=await client.query(
+          `UPDATE commission_source_events
+           SET event_at=$2,evidence_reference=$3,verified_amount_etb=$4,student_id=$5,
+               status='pending',verified_by=NULL,verified_at=NULL
+           WHERE id=$1 AND status IN ('pending','verified')
+           RETURNING id,source_type,source_event_id,student_id,event_at,evidence_reference,
+                     verified_amount_etb,currency,status,verified_by,verified_at,created_at`,
+          [req.params.id,eventTimestamp,evidenceReference,(amount/100).toFixed(2),studentId ?? null]
+        );
+        if(!updated.rows[0]) throw new Error('SOURCE_EVENT_NOT_CORRECTABLE');
+        await client.query(
+          'INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'source_event_corrected','source_event',req.params.id,JSON.stringify({
+            reason,
+            previous_status:current.status,
+            previous_event_at:current.event_at,
+            new_event_at:eventTimestamp,
+            previous_evidence_reference:current.evidence_reference,
+            new_evidence_reference:evidenceReference,
+            previous_amount_etb:current.verified_amount_etb,
+            new_amount_etb:(amount/100).toFixed(2),
+            previous_student_id:current.student_id ?? null,
+            new_student_id:studentId ?? null,
+            previous_verified_by:current.verified_by ?? null,
+            previous_verified_at:current.verified_at ?? null,
+          })]
+        );
+        return updated.rows[0];
+      });
+      return res.json({event});
+    } catch(error) {
+      const code=(error as Error).message;
+      if(['SOURCE_EVENT_NOT_CORRECTABLE','USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS','STUDENT_ID_REQUIRED_FOR_REGISTRATION'].includes(code)) {
+        return fail(res,409,code);
+      }
+      return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
+    }
+  });
+
   // Finance/Admin may revise a verified source amount before earning approval.
   // This recalculates pending earnings and preserves the previous amount in the audit trail.
   router.post('/events/:id/adjust-verified-amount', async (req: CommissionRequest, res) => {

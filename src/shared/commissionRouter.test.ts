@@ -718,3 +718,22 @@ test('staff employment audit history is available only to Finance/Admin', async 
     assert.equal(staffReads, 0);
   } finally { await staffApi.close(); }
 });
+
+test('adjustment approval affordance is derived from authenticated reviewer and blocks self-approval', async () => {
+  const api = await withApi('finance', async (sql) => {
+    assert.match(sql, /FROM commission_adjustments a/);
+    return { rows: [
+      { id: 'adj-own', requested_by: 'finance-a', approved_by: null },
+      { id: 'adj-peer', requested_by: 'staff-a', approved_by: null },
+      { id: 'adj-done', requested_by: 'staff-b', approved_by: 'finance-b' },
+    ] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments');
+    assert.equal(response.status, 200);
+    const body = await response.json() as { adjustments: Array<{ id: string; can_approve: boolean }> };
+    assert.deepEqual(body.adjustments.map((item) => [item.id, item.can_approve]), [
+      ['adj-own', false], ['adj-peer', true], ['adj-done', false],
+    ]);
+  } finally { await api.close(); }
+});

@@ -69,7 +69,15 @@ Use a durable queue table with fields equivalent to:
 
 A consumer should claim work in short SQL transactions using row locks (for example, `FOR UPDATE SKIP LOCKED` for multiple queue workers), project the source into `commission_source_events`, and mark the outbox row published in the same transaction as the projection. Duplicate delivery must be harmless due to a unique constraint on the source identity and a deterministic idempotency key. Keep error details in operational logs without exposing sensitive payment data.
 
-### Refund/reversal
+### One source-event, one earning batch
+
+The earning-creation transaction locks the verified source-event row and rejects the creation of any second earning batch for that source event, even when a caller supplies a different rule ID. Idempotency keys remain per event/rule/employee as a last-resort duplicate safeguard, but they are not the primary business invariant. This prevents a source event from being paid twice after a rule is replaced.
+
+## Partial refunds under fixed-amount rules
+
+A full pre-approval refund may reverse the event and reject all pending earnings. A partial refund under a percentage rule recalculates commission from the retained verified amount. A partial refund under a fixed-ETB rule is blocked until Finance defines whether a fixed commission remains unchanged, is prorated, or follows another policy. The system must not assume that fixed fee policy.
+
+## Refund/reversal
 
 A refund before commission approval changes the qualifying base and requires recalculation/review before approval. A refund after approval must create an append-only commission adjustment and Finance approval; it must not silently rewrite or delete an approved earning. Reversal of a payment with existing earnings must follow the adjustment route, not erase the source event.
 

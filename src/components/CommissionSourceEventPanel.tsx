@@ -214,7 +214,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
       const next = current.map((item, index) => index === largestIndex
         ? { ...item, share_basis_points: item.share_basis_points - newShare }
         : item);
-      next.push({ employee_id: '', contribution_evidence: '', share_basis_points: newShare });
+      next.push({ employee_id: '', role_assignment_id: '', contribution_evidence: '', share_basis_points: newShare });
       return next;
     });
   }

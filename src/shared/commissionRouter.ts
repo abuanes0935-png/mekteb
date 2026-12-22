@@ -51,6 +51,43 @@ export function createCommissionRouter(deps: {
   router.use(deps.requireAuth);
 
   // Self-service is derived from the authenticated account, never a client-supplied employee ID.
+  router.get('/audit', async (req: CommissionRequest, res) => {
+    if (!actor(req,res)) return;
+    const entityType = req.query.entity_type;
+    const entityId = req.query.entity_id;
+    const action = req.query.action;
+    if ((entityType !== undefined && !['rule','source_event','earning','adjustment'].includes(String(entityType))) ||
+        (entityId !== undefined && !validText(entityId,256)) ||
+        (action !== undefined && !validText(action,128))) {
+      return fail(res,400,'INVALID_COMMISSION_AUDIT_FILTER');
+    }
+    const filters: string[] = [];
+    const values: unknown[] = [];
+    if (entityType !== undefined) {
+      values.push(entityType);
+      filters.push(`entity_type=${values.length}`);
+    }
+    if (entityId !== undefined) {
+      values.push(entityId);
+      filters.push(`entity_id=${values.length}`);
+    }
+    if (action !== undefined) {
+      values.push(action);
+      filters.push(`action=${values.length}`);
+    }
+    const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
+    try {
+      const events=await deps.withTransaction(async (client)=>(await client.query(
+        `SELECT id,actor_id,action,entity_type,entity_id,metadata,created_at
+         FROM commission_audit_events ${where}
+         ORDER BY created_at DESC
+         LIMIT 500`,
+        values
+      )).rows);
+      return res.json({events});
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   router.get('/records', async (req: CommissionRequest, res) => {
     const user = req.authUser, role = req.activeRole;
     if (!user || !role || !user.is_active) return fail(res, 401, 'UNAUTHENTICATED');

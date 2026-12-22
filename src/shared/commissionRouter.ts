@@ -101,6 +101,24 @@ export function createCommissionRouter(deps: {
     } catch { return fail(res, 503, 'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
+  router.get('/employment/:employeeId/history', async (req: CommissionRequest, res) => {
+    if (!actor(req, res)) return;
+    if (!validText(req.params.employeeId)) return fail(res,400,'INVALID_EMPLOYEE_ID');
+    try {
+      const history = await deps.withTransaction(async (client) => (await client.query(
+        `SELECT id,employee_id,actor_id,action,previous_start_date::text AS previous_start_date,
+                new_start_date::text AS new_start_date,previous_end_date::text AS previous_end_date,
+                new_end_date::text AS new_end_date,previous_status,new_status,reason,created_at
+         FROM staff_employment_audit_events
+         WHERE employee_id=$1
+         ORDER BY created_at DESC
+         LIMIT 100`,
+        [req.params.employeeId]
+      )).rows);
+      return res.json({ history });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   router.post('/employment', async (req: CommissionRequest, res) => {
     const auth = actor(req, res); if (!auth) return;
     const body = (req.body ?? {}) as Record<string, unknown>;

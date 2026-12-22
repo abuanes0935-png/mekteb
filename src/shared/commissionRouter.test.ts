@@ -230,8 +230,6 @@ test('duplicate commission earning idempotency is returned as a conflict, not a 
     if (sql.includes('FROM staff_employment_records')) return { rows: [{
       employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active',
       role: 'operator', role_assignment_id: 'role-history-1', role_effective_from: '2026-01-01', role_effective_to: null, role_evidence_reference: 'HR role appointment file',
-      role_effective_from: '2026-01-01', role_effective_to: null,
-      role_evidence_reference: 'HR role appointment file',
     }] };
     if (sql.includes('INSERT INTO commission_earnings')) return { rows: [] };
     return { rows: [] };

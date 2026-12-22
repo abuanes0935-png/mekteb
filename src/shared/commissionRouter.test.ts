@@ -229,7 +229,7 @@ test('duplicate commission earning idempotency is returned as a conflict, not a 
     }] };
     if (sql.includes('FROM staff_employment_records')) return { rows: [{
       employment_start_date: '2026-01-01', employment_end_date: null, employment_status: 'active',
-      role: 'operator', role_assignment_id: 'role-history-1',
+      role: 'operator', role_assignment_id: 'role-history-1', role_effective_from: '2026-01-01', role_effective_to: null, role_evidence_reference: 'HR role appointment file',
       role_effective_from: '2026-01-01', role_effective_to: null,
       role_evidence_reference: 'HR role appointment file',
     }] };
@@ -240,7 +240,7 @@ test('duplicate commission earning idempotency is returned as a conflict, not a 
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
-        employee_id: 'staff-a', contribution_evidence: 'Registration and onboarding record', share_basis_points: 10000,
+        employee_id: 'staff-a', role_assignment_id: 'role-history-1', contribution_evidence: 'Registration and onboarding record', share_basis_points: 10000,
       }] }),
     });
     assert.equal(response.status, 409);
@@ -333,7 +333,7 @@ test('commission earning eligibility uses server employment records and assigned
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
-        employee_id: 'staff-a', role: 'admin', employment_start_date: '1900-01-01',
+        employee_id: 'staff-a', role_assignment_id: 'role-history-1', role: 'admin', employment_start_date: '1900-01-01',
         contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
       }] }),
     });
@@ -343,7 +343,8 @@ test('commission earning eligibility uses server employment records and assigned
     const employmentQuery = statements.find((sql) => sql.includes('FROM staff_employment_records')) ?? '';
     assert.match(employmentQuery, /staff_role_assignments r/);
     assert.match(employmentQuery, /r\.role = ANY/);
-    assert.match(employmentQuery, /r\.effective_from <= \$3::date/);
+    assert.match(employmentQuery, /r\.effective_from <= \$4::date/);
+    assert.match(employmentQuery, /r\.id=\$3/);
   } finally { await api.close(); }
 });
 
@@ -369,7 +370,7 @@ test('commission earning is rejected when staff employment start date is later t
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
-        employee_id: 'staff-a', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+        employee_id: 'staff-a', role_assignment_id: 'role-history-1', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
       }] }),
     });
     assert.equal(response.status, 409);
@@ -540,7 +541,7 @@ test('account deactivation does not erase commission eligibility earned before e
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
-        employee_id: 'staff-a', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+        employee_id: 'staff-a', role_assignment_id: 'role-history-1', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
       }] }),
     });
     assert.equal(response.status, 201);
@@ -571,7 +572,7 @@ test('commission event after employment end date cannot create earnings', async 
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
-        employee_id: 'staff-a', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
+        employee_id: 'staff-a', role_assignment_id: 'role-history-1', contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
       }] }),
     });
     assert.equal(response.status, 409);
@@ -802,7 +803,7 @@ test('a source event cannot generate a second earning batch under a different ru
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'new-rule-id', contributors: [{
-        employee_id: 'staff-a', contribution_evidence: 'Another claimed contribution', share_basis_points: 10000,
+        employee_id: 'staff-a', role_assignment_id: 'role-history-1', contribution_evidence: 'Another claimed contribution', share_basis_points: 10000,
       }] }),
     });
     assert.equal(response.status, 409);
@@ -920,7 +921,7 @@ test('commission earning is not created from current account role alone without 
     const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
-        employee_id: 'staff-a', role: 'operator', employment_start_date: '2020-01-01',
+        employee_id: 'staff-a', role_assignment_id: 'role-history-1', role: 'operator', employment_start_date: '2020-01-01',
         contribution_evidence: 'Verified contribution evidence', share_basis_points: 10000,
       }] }),
     });

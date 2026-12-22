@@ -1229,3 +1229,34 @@ test('commission audit filters reject unknown entity types', async () => {
     assert.equal(reads, 0);
   } finally { await api.close(); }
 });
+
+test('Finance can reopen a cancelled source event for correction before earnings exist', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', source_type: 'registration', source_event_id: 'enroll-1', student_id: 'student-1',
+      event_at: '2026-12-20T00:00:00.000Z', evidence_reference: 'receipt-1',
+      verified_amount_etb: '100.00', status: 'cancelled', verified_by: null, verified_at: null,
+    }] };
+    if (sql.includes('SELECT id,status FROM commission_earnings WHERE source_event_id')) return { rows: [] };
+    if (sql.includes('UPDATE commission_source_events')) return { rows: [{
+      id: 'event-1', source_type: 'registration', source_event_id: 'enroll-1', status: 'pending',
+      verified_by: null, verified_at: null,
+    }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/correct', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ event_date: '2026-12-22', evidence_reference: 'receipt-corrected', amount_etb: 100, student_id: 'student-1', reason: 'Accidentally cancelled before verification' }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { event: { status: string; verified_by: string | null } };
+    assert.equal(body.event.status, 'pending');
+    assert.equal(body.event.verified_by, null);
+    const audit = statements.find((item) => item.sql.includes('INSERT INTO commission_audit_events'));
+    const metadata = JSON.parse(String(audit?.values?.[5])) as { previous_status: string };
+    assert.equal(metadata.previous_status, 'cancelled');
+  } finally { await api.close(); }
+});

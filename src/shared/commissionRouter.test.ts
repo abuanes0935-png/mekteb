@@ -55,6 +55,7 @@ test('source event requires explicit qualifying event type, date and evidence re
   const api = await withApi('finance', async (sql, values) => {
     statements.push(sql);
     if (sql.includes('INSERT INTO commission_source_events')) {
+      assert.equal(values?.[4], '2026-12-01T00:00:00.000Z');
       return { rows: [{ id: 'event-1', source_type: values?.[1], source_event_id: values?.[2], event_at: values?.[4], evidence_reference: values?.[5], status: 'pending' }] };
     }
     return { rows: [] };

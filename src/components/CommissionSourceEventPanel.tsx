@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiFetch, formatDate, useToast } from '../lib/api.tsx';
 import type { Role } from '../shared/types.ts';
 
@@ -16,15 +16,48 @@ type CommissionSourceEvent = {
   verified_at: string | null;
   earnings_count: number;
 };
+type CommissionRule = {
+  id: string;
+  source_type: 'registration' | 'performance';
+  enabled: boolean;
+  calculation_method: 'fixed_etb' | 'percentage';
+  fixed_amount_etb: string | number | null;
+  percentage_rate: string | number | null;
+  eligible_roles: Role[];
+};
+type CommissionEmployee = {
+  employee_id: string;
+  full_name: string;
+  roles: Role[];
+  employment_start_date: string | null;
+  employment_end_date: string | null;
+  employment_status: string | null;
+};
+type ContributorForm = { employee_id: string; contribution_evidence: string; share_basis_points: number };
 
 const todayInEthiopia = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Addis_Ababa' }).format(new Date());
+const distributeShare = (count: number) => {
+  const each = Math.floor(10000 / count);
+  const remainder = 10000 - each * count;
+  return Array.from({ length: count }, (_, index) => ({
+    employee_id: '',
+    contribution_evidence: '',
+    share_basis_points: each + (index === 0 ? remainder : 0),
+  }));
+};
 
 export function CommissionSourceEventPanel({ role }: { role: Role }) {
   const toast = useToast();
   const [events, setEvents] = useState<CommissionSourceEvent[]>([]);
+  const [rules, setRules] = useState<CommissionRule[]>([]);
+  const [employees, setEmployees] = useState<CommissionEmployee[]>([]);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
+  const [workflowUnavailable, setWorkflowUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [earningTarget, setEarningTarget] = useState<CommissionSourceEvent | null>(null);
+  const [selectedRuleId, setSelectedRuleId] = useState('');
+  const [contributors, setContributors] = useState<ContributorForm[]>(distributeShare(1));
   const [form, setForm] = useState({
     source_type: 'registration' as 'registration' | 'performance',
     source_event_id: '',
@@ -37,8 +70,15 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await apiFetch<{ events: CommissionSourceEvent[] }>('/api/commission/events', { role });
-      setEvents(result.events ?? []);
+      const [eventResult, ruleResult, employeeResult] = await Promise.all([
+        apiFetch<{ events: CommissionSourceEvent[] }>('/api/commission/events', { role }),
+        apiFetch<{ rules: CommissionRule[] }>('/api/commission/rules', { role }).catch(() => null),
+        apiFetch<{ employees: CommissionEmployee[] }>('/api/commission/employment', { role }).catch(() => null),
+      ]);
+      setEvents(eventResult.events ?? []);
+      setRules(ruleResult?.rules ?? []);
+      setEmployees(employeeResult?.employees ?? []);
+      setWorkflowUnavailable(!ruleResult || !employeeResult);
       setUnavailable(false);
     } catch {
       setUnavailable(true);
@@ -48,6 +88,22 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
   }, [role]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const availableRules = useMemo(() => {
+    if (!earningTarget) return [];
+    return rules.filter((rule) => rule.enabled && rule.source_type === earningTarget.source_type);
+  }, [earningTarget, rules]);
+  const selectedRule = availableRules.find((rule) => rule.id === selectedRuleId) ?? null;
+  const eligibleEmployees = useMemo(() => {
+    if (!earningTarget || !selectedRule) return [];
+    const eventDate = earningTarget.event_at.slice(0, 10);
+    return employees.filter((employee) =>
+      Boolean(employee.employment_start_date) &&
+      employee.employment_start_date! <= eventDate &&
+      (!employee.employment_end_date || employee.employment_end_date >= eventDate) &&
+      employee.roles.some((employeeRole) => selectedRule.eligible_roles.includes(employeeRole))
+    );
+  }, [employees, earningTarget, selectedRule]);
 
   async function createEvent(event: React.FormEvent) {
     event.preventDefault();
@@ -106,6 +162,65 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
     }
   }
 
+  function openEarningForm(item: CommissionSourceEvent) {
+    setEarningTarget(item);
+    const candidate = rules.find((rule) => rule.enabled && rule.source_type === item.source_type);
+    setSelectedRuleId(candidate?.id ?? '');
+    setContributors(distributeShare(1));
+  }
+
+  function addContributor() {
+    if (contributors.length >= 10) return;
+    setContributors(distributeShare(contributors.length + 1));
+  }
+
+  function removeContributor(index: number) {
+    const remaining = contributors.filter((_, currentIndex) => currentIndex !== index);
+    if (remaining.length) {
+      const shares = distributeShare(remaining.length);
+      setContributors(remaining.map((item, currentIndex) => ({ ...item, share_basis_points: shares[currentIndex].share_basis_points })));
+    }
+  }
+
+  async function createEarnings(event: React.FormEvent) {
+    event.preventDefault();
+    if (!earningTarget || !selectedRuleId) {
+      toast.error('Select an enabled commission rule for this event.');
+      return;
+    }
+    if (contributors.some((item) => !item.employee_id || !item.contribution_evidence.trim())) {
+      toast.error('Every contributor needs a staff account and contribution evidence.');
+      return;
+    }
+    if (contributors.reduce((sum, item) => sum + item.share_basis_points, 0) !== 10000 ||
+        contributors.some((item) => !Number.isInteger(item.share_basis_points) || item.share_basis_points < 1 || item.share_basis_points > 10000)) {
+      toast.error('Contributor shares must total exactly 100.00%.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiFetch(`/api/commission/events/${encodeURIComponent(earningTarget.id)}/earnings`, {
+        method: 'POST',
+        role,
+        body: JSON.stringify({
+          rule_id: selectedRuleId,
+          contributors: contributors.map(({ employee_id, contribution_evidence, share_basis_points }) => ({
+            employee_id, contribution_evidence: contribution_evidence.trim(), share_basis_points,
+          })),
+        }),
+      });
+      toast.success('Commission earnings created in pending review status.');
+      setEarningTarget(null);
+      setSelectedRuleId('');
+      setContributors(distributeShare(1));
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="space-y-4 border-t border-border pt-5">
       <div>
@@ -132,7 +247,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
             </label>
           )}
           <label className="space-y-1 text-xs"><span className="text-muted-foreground">Event date</span><input required type="date" value={form.event_date} onChange={(e) => setForm({ ...form, event_date: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
-          <label className="space-y-1 text-xs"><span className="text-muted-foreground">Verified amount candidate (ETB)</span><input required min="0.01" step="0.01" type="number" value={form.amount_etb} onChange={(e) => setForm({ ...form, amount_etb: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
+          <label className="space-y-1 text-xs"><span className="text-muted-foreground">Amount to be verified (ETB)</span><input required min="0.01" step="0.01" type="number" value={form.amount_etb} onChange={(e) => setForm({ ...form, amount_etb: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
           <label className="space-y-1 text-xs sm:col-span-2"><span className="text-muted-foreground">Evidence reference (receipt / transaction / report ID)</span><input required maxLength={500} value={form.evidence_reference} onChange={(e) => setForm({ ...form, evidence_reference: e.target.value })} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
         </div>
         <div className="mt-4 flex justify-end"><button type="submit" disabled={busy} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">{busy ? 'Saving…' : 'Record pending event'}</button></div>
@@ -144,7 +259,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
         <p className="text-sm text-muted-foreground">No commission source events have been recorded.</p>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border">
-          <table className="w-full min-w-[780px] text-left text-xs">
+          <table className="w-full min-w-[900px] text-left text-xs">
             <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Source / reference</th><th className="p-3">Student</th><th className="p-3">Amount ETB</th><th className="p-3">Evidence</th><th className="p-3">Status</th><th className="p-3">Action</th></tr></thead>
             <tbody>
               {events.map((item) => (
@@ -155,14 +270,56 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
                   <td className="p-3">{Number(item.verified_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                   <td className="p-3">{item.evidence_reference}</td>
                   <td className="p-3"><span className={item.status === 'verified' ? 'font-medium text-emerald-600' : item.status === 'pending' ? 'text-amber-600' : 'text-muted-foreground'}>{item.status}</span><br /><span className="text-muted-foreground">{item.earnings_count} earning(s)</span></td>
-                  <td className="p-3">{item.status === 'pending' ? <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => void verifyEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Verify</button><button type="button" disabled={busy} onClick={() => void cancelEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Cancel</button></div> : item.verified_by ? <span className="text-muted-foreground">Verified by {item.verified_by}</span> : '—'}</td>
+                  <td className="p-3">
+                    {item.status === 'pending' ? <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => void verifyEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Verify</button><button type="button" disabled={busy} onClick={() => void cancelEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Cancel</button></div>
+                      : item.status === 'verified' && item.earnings_count === 0 ? <button type="button" disabled={busy || workflowUnavailable} onClick={() => openEarningForm(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Create earnings</button>
+                      : item.verified_by ? <span className="text-muted-foreground">Verified by {item.verified_by}</span> : '—'}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <p className="text-xs text-muted-foreground">Earning generation is intentionally withheld until staff employment dates and status are authoritative server-side records. No service-duration waiting period is applied.</p>
+
+      {workflowUnavailable && <p className="text-xs text-amber-700">Commission rule or staff employment data is unavailable. Earning generation stays disabled until both are readable.</p>}
+
+      {earningTarget && (
+        <form onSubmit={createEarnings} className="rounded-lg border border-border p-4">
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <div><h4 className="text-sm font-semibold">Create commission earnings</h4><p className="mt-1 text-xs text-muted-foreground">Event: {earningTarget.source_event_id} · {formatDate(earningTarget.event_at)} · {Number(earningTarget.verified_amount_etb).toLocaleString()} ETB</p></div>
+            <button type="button" onClick={() => setEarningTarget(null)} className="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">Close</button>
+          </div>
+          <label className="block space-y-1 text-xs"><span className="text-muted-foreground">Enabled rule</span>
+            <select required value={selectedRuleId} onChange={(e) => setSelectedRuleId(e.target.value)} className="w-full rounded-md border border-border bg-background p-2 text-sm">
+              <option value="">Select rule</option>
+              {availableRules.map((rule) => <option key={rule.id} value={rule.id}>{rule.calculation_method === 'fixed_etb' ? `Fixed ${Number(rule.fixed_amount_etb).toLocaleString()} ETB` : `${Number(rule.percentage_rate).toLocaleString()}%`} · {rule.eligible_roles.join(', ')} · {rule.id.slice(0, 8)}</option>)}
+            </select>
+          </label>
+          {!availableRules.length && <p className="mt-2 text-xs text-amber-700">No enabled rule exists for this event source.</p>}
+          {contributors.map((contributor, index) => (
+            <div key={index} className="mt-3 grid gap-2 rounded-lg border border-border p-3 sm:grid-cols-[1.2fr_1.4fr_0.7fr_auto]">
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">Contributor</span>
+                <select required value={contributor.employee_id} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, employee_id: e.target.value } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm">
+                  <option value="">Select staff</option>
+                  {eligibleEmployees.map((employee) => <option key={employee.employee_id} value={employee.employee_id}>{employee.full_name} · {employee.employee_id}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">Contribution evidence</span><input required maxLength={1000} value={contributor.contribution_evidence} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, contribution_evidence: e.target.value } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">Share (%)</span><input required type="number" min="0.01" max="100" step="0.01" value={(contributor.share_basis_points / 100).toFixed(2)} onChange={(e) => setContributors((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, share_basis_points: Math.round(Number(e.target.value) * 100) } : item))} className="w-full rounded-md border border-border bg-background p-2 text-sm" /></label>
+              {contributors.length > 1 && <button type="button" onClick={() => removeContributor(index)} className="self-end rounded-md border border-border px-2 py-2 text-xs hover:bg-muted">Remove</button>}
+            </div>
+          ))}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-muted-foreground">Allocated: {(contributors.reduce((sum, item) => sum + item.share_basis_points, 0) / 100).toFixed(2)}% / 100.00%</div>
+            <button type="button" disabled={contributors.length >= 10} onClick={addContributor} className="rounded-md border border-border px-3 py-2 text-xs hover:bg-muted disabled:opacity-50">Add contributor</button>
+          </div>
+          {!eligibleEmployees.length && <p className="mt-2 text-xs text-amber-700">No staff member with a verified employment record, qualifying role and event-date eligibility is available.</p>}
+          <div className="mt-4 flex justify-end"><button type="submit" disabled={busy || workflowUnavailable || !selectedRule || !eligibleEmployees.length} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">{busy ? 'Creating…' : 'Create pending-review earnings'}</button></div>
+        </form>
+      )}
+
+      <p className="text-xs text-muted-foreground">No service-duration waiting period is applied. Employment start dates, account roles and event eligibility are rechecked by the server when earnings are created.</p>
     </section>
   );
 }

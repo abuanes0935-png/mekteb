@@ -63,6 +63,7 @@ export const commissionEarnings = pgTable('commission_earnings', {
   idempotencyKey: text('idempotency_key').notNull().unique(),
   ruleSnapshot: jsonb('rule_snapshot').notNull(),
   eventSnapshot: jsonb('event_snapshot').notNull(),
+  employmentSnapshot: jsonb('employment_snapshot').default({}).notNull(),
   payrollRunId: text('payroll_run_id'),
   createdBy: text('created_by').notNull(),
   reviewedBy: text('reviewed_by'),

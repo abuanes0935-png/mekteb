@@ -73,6 +73,12 @@ A consumer should claim work in short SQL transactions using row locks (for exam
 
 A refund before commission approval changes the qualifying base and requires recalculation/review before approval. A refund after approval must create an append-only commission adjustment and Finance approval; it must not silently rewrite or delete an approved earning. Reversal of a payment with existing earnings must follow the adjustment route, not erase the source event.
 
+## Commission adjustment accounting boundary
+
+The current adjustment API records immutable, reasoned requests and approvals; it does not rewrite the original earning row or directly change a payroll total. Payroll settlement must read approved adjustments as separate ledger facts and calculate the payable commission from them inside the payroll transaction.
+
+Before a settlement service is implemented, define the amount semantics for every adjustment type. At minimum, approved `commission_increase` adds to payable commission, while approved `commission_decrease` and `refund` reduce it and remain bounded by the original earning balance. The `accounting` type currently records an approved accounting correction but its effect on payable commission is not yet specified; do not silently include or exclude it in a payment calculation without a Finance-approved definition. The current code therefore does not claim that approving an adjustment has already changed the amount shown in a payroll run.
+
 ## Target B: SQL-authoritative payroll settlement
 
 ### Required canonical model

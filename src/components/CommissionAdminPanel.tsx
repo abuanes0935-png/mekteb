@@ -106,7 +106,7 @@ export function CommissionAdminPanel({ role }: { role: Role }) {
   }
 
   async function closeRule(ruleId: string) {
-    const effectiveTo = window.prompt('Enter the final effective date (YYYY-MM-DD):');
+    const effectiveTo = window.prompt('Enter the first date the rule should no longer apply (YYYY-MM-DD):');
     if (!effectiveTo) return;
     setBusy(true);
     try {

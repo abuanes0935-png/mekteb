@@ -338,7 +338,7 @@ export function createCommissionRouter(deps: {
     const auth = actor(req, res); if (!auth) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const amount = cents(body.amount_etb);
-    if (!validText(body.earning_id) || !['refund','correction','accounting'].includes(String(body.adjustment_type)) ||
+    if (!validText(body.earning_id) || !['commission_increase','commission_decrease','refund','accounting'].includes(String(body.adjustment_type)) ||
         amount === null || amount <= 0 || !validText(body.reason,1000)) return fail(res,400,'INVALID_COMMISSION_ADJUSTMENT');
     const id = randomUUID();
     try {
@@ -377,7 +377,7 @@ export function createCommissionRouter(deps: {
         );
         const item = pending.rows[0];
         if (!item || item.requested_by === auth.user.id) return null;
-        if (item.adjustment_type === 'refund') {
+        if (item.adjustment_type === 'refund' || item.adjustment_type === 'commission_decrease') {
           const prior = await client.query(
             `SELECT COALESCE(SUM(amount_etb),0)::numeric AS refunded
              FROM commission_adjustments
@@ -385,7 +385,7 @@ export function createCommissionRouter(deps: {
             [item.earning_id,item.id]
           );
           const remaining = Math.round((Number(item.calculated_amount_etb) - Number(prior.rows[0]?.refunded ?? 0)) * 100);
-          if (Math.round(Number(item.amount_etb) * 100) > remaining) throw new Error('REFUND_EXCEEDS_REMAINING_COMMISSION');
+          if (Math.round(Number(item.amount_etb) * 100) > remaining) throw new Error(item.adjustment_type === 'refund' ? 'REFUND_EXCEEDS_REMAINING_COMMISSION' : 'DECREASE_EXCEEDS_REMAINING_COMMISSION');
         }
         const result = await client.query(
           `UPDATE commission_adjustments SET approved_by=$2,approved_at=now()
@@ -402,6 +402,7 @@ export function createCommissionRouter(deps: {
       return res.json({ adjustment });
     } catch (error) {
       if ((error as Error).message === 'REFUND_EXCEEDS_REMAINING_COMMISSION') return fail(res,409,'REFUND_EXCEEDS_REMAINING_COMMISSION');
+      if ((error as Error).message === 'DECREASE_EXCEEDS_REMAINING_COMMISSION') return fail(res,409,'DECREASE_EXCEEDS_REMAINING_COMMISSION');
       return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');
     }
   });

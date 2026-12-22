@@ -540,6 +540,10 @@ export function createCommissionRouter(deps: {
         if(!current || !['pending','verified','cancelled'].includes(String(current.status))) {
           throw new Error('SOURCE_EVENT_NOT_CORRECTABLE');
         }
+        const currentAmount=cents(current.verified_amount_etb);
+        if(current.status==='verified' && currentAmount !== null && amount < currentAmount) {
+          throw new Error('VERIFIED_AMOUNT_DECREASE_REQUIRES_REFUND_RECONCILIATION');
+        }
         const earnings=await client.query(
           'SELECT id,status FROM commission_earnings WHERE source_event_id=$1 LIMIT 1',
           [req.params.id]
@@ -580,7 +584,7 @@ export function createCommissionRouter(deps: {
       return res.json({event});
     } catch(error) {
       const code=(error as Error).message;
-      if(['SOURCE_EVENT_NOT_CORRECTABLE','USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS','STUDENT_ID_REQUIRED_FOR_REGISTRATION'].includes(code)) {
+      if(['SOURCE_EVENT_NOT_CORRECTABLE','USE_COMMISSION_ADJUSTMENT_FOR_EXISTING_EARNINGS','STUDENT_ID_REQUIRED_FOR_REGISTRATION','VERIFIED_AMOUNT_DECREASE_REQUIRES_REFUND_RECONCILIATION'].includes(code)) {
         return fail(res,409,code);
       }
       return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE');

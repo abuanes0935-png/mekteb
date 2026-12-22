@@ -1193,3 +1193,39 @@ test('partial pre-earning refund is blocked until a rule exists for the event da
     assert.equal(writes, 0);
   } finally { await api.close(); }
 });
+
+test('Finance can inspect commission audit events with parameterized filters', async () => {
+  const api = await withApi('finance', async (sql, values) => {
+    assert.match(sql, /FROM commission_audit_events/);
+    assert.match(sql, /entity_type=\$1 AND entity_id=\$2 AND action=\$3/);
+    assert.deepEqual(values, ['source_event','event-1','source_event_corrected']);
+    return { rows: [{ id: 'audit-1', actor_id: 'finance-a', action: 'source_event_corrected', entity_type: 'source_event', entity_id: 'event-1', metadata: { reason: 'Corrected receipt' } }] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/audit?entity_type=source_event&entity_id=event-1&action=source_event_corrected');
+    assert.equal(response.status, 200);
+    const body = await response.json() as { events: Array<{ id: string; action: string }> };
+    assert.equal(body.events[0]?.id, 'audit-1');
+    assert.equal(body.events[0]?.action, 'source_event_corrected');
+  } finally { await api.close(); }
+});
+
+test('ordinary staff cannot view commission audit events', async () => {
+  let reads = 0;
+  const api = await withApi('operator', async () => { reads += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(api.url + '/api/commission/audit');
+    assert.equal(response.status, 403);
+    assert.equal(reads, 0);
+  } finally { await api.close(); }
+});
+
+test('commission audit filters reject unknown entity types', async () => {
+  let reads = 0;
+  const api = await withApi('finance', async () => { reads += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(api.url + '/api/commission/audit?entity_type=employee');
+    assert.equal(response.status, 400);
+    assert.equal(reads, 0);
+  } finally { await api.close(); }
+});

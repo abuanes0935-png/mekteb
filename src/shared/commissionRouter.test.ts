@@ -695,3 +695,26 @@ test('partial refund recalculation is not allowed after any contributor earning 
     assert.equal(sourceWrites, 0);
   } finally { await api.close(); }
 });
+
+test('staff employment audit history is available only to Finance/Admin', async () => {
+  const api = await withApi('finance', async (sql, values) => {
+    assert.match(sql, /FROM staff_employment_audit_events/);
+    assert.deepEqual(values, ['staff-a']);
+    return { rows: [{ id: 'history-1', employee_id: 'staff-a', previous_status: 'active', new_status: 'suspended', reason: 'Verified leave event' }] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/employment/staff-a/history');
+    assert.equal(response.status, 200);
+    const body = await response.json() as { history: Array<{ id: string; reason: string }> };
+    assert.equal(body.history[0]?.id, 'history-1');
+    assert.equal(body.history[0]?.reason, 'Verified leave event');
+  } finally { await api.close(); }
+
+  let staffReads = 0;
+  const staffApi = await withApi('operator', async () => { staffReads += 1; return { rows: [] }; });
+  try {
+    const response = await fetch(staffApi.url + '/api/commission/employment/staff-a/history');
+    assert.equal(response.status, 403);
+    assert.equal(staffReads, 0);
+  } finally { await staffApi.close(); }
+});

@@ -1548,6 +1548,9 @@ export function PayrollPage() {
                     ? 'Finance/Admin view: commission records across staff, subject to your assigned permissions.'
                     : 'Your personal commission records only. Other staff records are not visible.'}
                 </p>
+                <p className="mt-2 text-xs text-amber-700">
+                  Commission records are tracked separately and are not yet included in payroll automatically. Payroll settlement remains disabled until its SQL transaction and reconciliation gates are complete.
+                </p>
               </div>
               {commissionUnavailable ? (
                 <EmptyState message="Commission records are not currently available. The commission service may not be enabled or its database may be unavailable." />

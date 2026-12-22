@@ -578,7 +578,7 @@ export function createCommissionRouter(deps: {
                     e.employment_end_date::text AS employment_end_date,
                     e.employment_status, ar.role
              FROM staff_employment_records e
-             JOIN app_accounts account ON account.id=e.employee_id AND account.deleted_at IS NULL
+             JOIN app_accounts account ON account.id=e.employee_id
              JOIN app_account_roles ar ON ar.user_id=e.employee_id
              WHERE e.employee_id=$1 AND ar.role = ANY($2::text[])
              ORDER BY ar.role

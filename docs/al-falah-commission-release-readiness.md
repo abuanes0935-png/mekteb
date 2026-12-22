@@ -4,7 +4,7 @@
 **Repository:** `abuanes0935-png/mekteb`  
 **Review branch:** `chatgpt/al-falah-review-fixes`  
 **Pull request:** https://github.com/abuanes0935-png/mekteb/pull/5  
-**Reviewed head:** `da0316526c266d598759ddad39fce4b97b92dd46`  
+**Reviewed head:** `289235b50112e394519c1579a609086352df6d86`  
 **PR state:** Open, Draft  
 **Production state:** Not deployed; production migrations not run; commission feature flag remains off by default.
 
@@ -13,26 +13,26 @@
 - Commission rules support registration and performance sources, fixed-ETB or percentage calculations, role eligibility, effective windows, overlap prevention, audited disable/close, and no seeded rates.
 - Registration commission calculations require an explicitly verified `new_enrollment` source event. Recurring monthly tuition is not accepted as a registration commission source.
 - Source events have unique source identity, evidence reference, event date, Finance verification, cancellation/reversal controls, and audited status transitions.
-- Pending or verified source events with no earning batch can be corrected without changing their stable source ID; correction returns the event to pending and requires Finance verification again. Once any earning exists, event-detail correction is blocked.
+- Pending, verified or cancelled source events with no earning batch can be corrected without changing their stable source ID; correction returns the event to pending and requires Finance verification again. A verified amount decrease must use the refund-reconciliation route, not generic correction. Once any earning exists, event-detail correction is blocked.
 - A source event can create only one commission earning batch. Contributor allocation totals exactly 10,000 basis points; per-contributor cent rounding uses a deterministic employee-ID order.
 - Commission earnings store immutable rule, event/payment-verifier and employment/role snapshots.
 - No minimum service-duration waiting period is applied. Eligibility is tied to the actual employment start date, effective-dated eligible role, contribution evidence and verified qualifying event.
 - Employment start/end dates and staff status are Finance/Admin-maintained with reasoned audit history. Account creation dates are not used as a substitute for employment start dates.
 - Effective-dated staff role assignments are separately recorded with HR evidence reference and audit history. Commission generation requires the exact assignment valid on the business-event date; current account roles are not treated as historical proof.
-- Finance/Admin UI supports rule administration, employment records, role periods, source-event entry/verification, contributor allocation, pending earnings review, and adjustment approval. The audit viewer also supports exact entity-ID filtering alongside entity type and action. A Finance/Admin-only audit viewer supports entity/action filtering across rule, source-event, earning and adjustment history.
+- Finance/Admin UI supports rule administration, employment records, role periods, source-event entry/verification/correction, contributor allocation, pending earnings review, adjustment approval and a protected audit viewer with entity type, exact entity ID and action filters.
 - Staff self-service is scoped to the authenticated employee. Staff cannot inspect rules or other staff records, request commission refunds/decreases, or approve adjustments. Requesters cannot approve their own adjustments.
 - Pre-approval percentage refunds recalculate pending commission from the retained amount. Full pre-approval refunds reject pending earnings and reverse the source event. Partial refunds under fixed-ETB rules are intentionally blocked until Finance defines the fixed-fee refund policy.
 - Base salary remains protected in the existing calculation layer. The commission UI explicitly states that SQL commission balances are not yet automatically settled into payroll.
 
 ## CI verification
 
-The latest reviewed head `da0316526c266d598759ddad39fce4b97b92dd46` completed both CI workflows successfully:
+The exact reviewed head `289235b50112e394519c1579a609086352df6d86` passed both pull-request checks:
 
-- Pull-request verify: run `51123695579` — success.
-- Pull-request PostgreSQL migration smoke tests: included in run `51123695579` — success.
-- Push verify and PostgreSQL migration smoke tests: run `51123682154` — success.
+- Pull-request verify: run `51163467638` — success.
+- Pull-request PostgreSQL migration smoke tests: run `51163467638` — success.
+- Push verify: run `51163451033` — success; the separate push PostgreSQL smoke job was still completing at the time of this document update.
 
-The PostgreSQL smoke job includes disposable-database application and integrity checks for the commission ledger and the staff employment/role-history migrations. These CI checks do not run migrations against production. Subsequent commits on this review branch add source-event correction, refund-policy safeguards and the Finance/Admin audit viewer; those changes must also pass both PR checks on the exact current head before merge.
+Earlier code commits `d6a34dde19b902da5bb7abfe72646ce152829e23` and `3e2b863e0219482f177c2b00a655d6cf50faea44` also passed both verify and PostgreSQL migration smoke workflows. These CI checks use disposable test databases and do not run migrations against production.
 
 ## Mandatory gates before production activation
 

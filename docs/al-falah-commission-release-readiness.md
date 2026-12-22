@@ -13,6 +13,7 @@
 - Commission rules support registration and performance sources, fixed-ETB or percentage calculations, role eligibility, effective windows, overlap prevention, audited disable/close, and no seeded rates.
 - Registration commission calculations require an explicitly verified `new_enrollment` source event. Recurring monthly tuition is not accepted as a registration commission source.
 - Source events have unique source identity, evidence reference, event date, Finance verification, cancellation/reversal controls, and audited status transitions.
+- Pending or verified source events with no earning batch can be corrected without changing their stable source ID; correction returns the event to pending and requires Finance verification again. Once any earning exists, event-detail correction is blocked.
 - A source event can create only one commission earning batch. Contributor allocation totals exactly 10,000 basis points; per-contributor cent rounding uses a deterministic employee-ID order.
 - Commission earnings store immutable rule, event/payment-verifier and employment/role snapshots.
 - No minimum service-duration waiting period is applied. Eligibility is tied to the actual employment start date, effective-dated eligible role, contribution evidence and verified qualifying event.

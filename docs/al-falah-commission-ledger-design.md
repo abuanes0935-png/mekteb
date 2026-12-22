@@ -165,4 +165,6 @@ This design is not complete implementation. Do not expose commission as payable 
 
 Finance/Admin may correct the business date, received amount, student link and evidence reference while a source event is pending, verified or cancelled, but only while no commission earning row exists. The correction keeps the original source identity, records old and new values and the actor/reason in the audit log, clears the prior verifier and returns the event to pending. Finance must verify the corrected event again before any earning can be created.
 
+For an already verified event, lowering the amount is not a generic correction: it must use the pre-approval retained-payment refund route. This prevents source correction from bypassing the percentage recalculation or fixed-fee refund policy. A verified amount increase may be corrected only before earnings exist and always returns the event to pending for new verification.
+
 A source event with any earning row is not eligible for detail correction. A pre-approval percentage refund uses the retained amount to recalculate pending earnings; a fixed-ETB partial refund is blocked until Finance defines its treatment. Full refunds reject pending earnings and reverse the event. Already-approved/settled earnings must use audited Finance adjustments. Reversed events cannot be reopened through the correction workflow.

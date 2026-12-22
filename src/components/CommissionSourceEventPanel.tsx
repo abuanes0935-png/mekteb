@@ -317,7 +317,7 @@ export function CommissionSourceEventPanel({ role }: { role: Role }) {
                   <td className="p-3">{item.student_id ?? '—'}</td>
                   <td className="p-3">{Number(item.verified_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                   <td className="p-3">{item.evidence_reference}</td>
-                  <td className="p-3"><span className={item.status === 'verified' ? 'font-medium text-emerald-600' : item.status === 'pending' ? 'text-amber-600' : 'text-muted-foreground'}>{item.status}</span><br /><span className="text-muted-foreground">{item.earnings_count} earning(s)</span></td>
+                  <td className="p-3"><span className={item.status === 'verified' ? 'font-medium text-emerald-600' : item.status === 'pending' ? 'text-amber-600' : 'text-muted-foreground'}>{item.status}</span><br /><span className="text-muted-foreground">{item.earnings_count} earning(s) · {item.pending_earnings_count} pending · {item.approved_earnings_count} approved/settled</span></td>
                   <td className="p-3">
                     {item.status === 'pending' ? <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => void verifyEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Verify</button><button type="button" disabled={busy} onClick={() => void cancelEvent(item.id)} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Cancel</button></div>
                       : item.status === 'verified' && item.approved_earnings_count === 0 && (item.pending_earnings_count > 0 || item.earnings_count === 0) ? <div className="flex flex-col items-start gap-2">

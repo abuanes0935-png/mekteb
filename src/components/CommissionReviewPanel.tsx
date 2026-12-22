@@ -13,6 +13,13 @@ type ReviewableCommission = {
   status: string;
   created_at: string;
   review_reason: string | null;
+  employment_snapshot: {
+    role?: Role;
+    employment_start_date?: string;
+    employment_end_date?: string | null;
+    employment_status?: string;
+    eligibility_event_date?: string;
+  } | null;
 };
 
 export function CommissionReviewPanel({ role }: { role: Role }) {
@@ -69,7 +76,7 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border">
           <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Created</th><th className="p-3">Employee / role</th><th className="p-3">Event</th><th className="p-3">Share</th><th className="p-3">Amount ETB</th><th className="p-3">Contribution evidence</th><th className="p-3">Decision</th></tr></thead>
+            <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Created</th><th className="p-3">Employee / role</th><th className="p-3">Event</th><th className="p-3">Share</th><th className="p-3">Amount ETB</th><th className="p-3">Contribution evidence</th><th className="p-3">Employment evidence</th><th className="p-3">Decision</th></tr></thead>
             <tbody>
               {pending.map((item) => (
                 <tr key={item.id} className="border-t border-border">
@@ -79,6 +86,7 @@ export function CommissionReviewPanel({ role }: { role: Role }) {
                   <td className="p-3">{(item.share_basis_points / 100).toFixed(2)}%</td>
                   <td className="p-3">{Number(item.calculated_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                   <td className="p-3">{item.contribution_evidence}</td>
+                  <td className="p-3">{item.employment_snapshot?.employment_status ?? 'Not available'}<br /><span className="text-muted-foreground">Start: {item.employment_snapshot?.employment_start_date ?? '—'} · Event: {item.employment_snapshot?.eligibility_event_date ?? '—'}</span></td>
                   <td className="p-3"><div className="flex gap-2"><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'approved')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">{busyId === item.id ? 'Saving…' : 'Approve'}</button><button type="button" disabled={busyId !== null} onClick={() => void review(item, 'rejected')} className="rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50">Reject</button></div></td>
                 </tr>
               ))}

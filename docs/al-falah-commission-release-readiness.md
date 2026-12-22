@@ -30,7 +30,7 @@ The exact reviewed head `289235b50112e394519c1579a609086352df6d86` passed both p
 
 - Pull-request verify: run `51163467638` — success.
 - Pull-request PostgreSQL migration smoke tests: run `51163467638` — success.
-- Push verify: run `51163451033` — success; the separate push PostgreSQL smoke job was still completing at the time of this document update.
+- Push verify and PostgreSQL migration smoke tests: run `51163451033` — success.
 
 Earlier code commits `d6a34dde19b902da5bb7abfe72646ce152829e23` and `3e2b863e0219482f177c2b00a655d6cf50faea44` also passed both verify and PostgreSQL migration smoke workflows. These CI checks use disposable test databases and do not run migrations against production.
 

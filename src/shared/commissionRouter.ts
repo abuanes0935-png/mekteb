@@ -59,7 +59,7 @@ export function createCommissionRouter(deps: {
     try {
       const rows = await deps.withTransaction(async (client) => {
         const q = scope.scope === 'all'
-          ? await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason, employment_snapshot FROM commission_earnings ORDER BY created_at DESC LIMIT 500')
+          ? await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason, rule_snapshot, event_snapshot, employment_snapshot FROM commission_earnings ORDER BY created_at DESC LIMIT 500')
           : await client.query('SELECT id, source_event_id, rule_id, employee_id, employee_role, contribution_evidence, eligible_base_etb, calculated_amount_etb, share_basis_points, currency, status, payroll_run_id, created_at, reviewed_by, reviewed_at, review_reason, employment_snapshot FROM commission_earnings WHERE employee_id = $1 ORDER BY created_at DESC LIMIT 500', [scope.employeeId]);
         return q.rows;
       });

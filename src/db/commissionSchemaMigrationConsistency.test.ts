@@ -14,31 +14,31 @@ test('commission migration and Drizzle schema define the same core ledger tables
     'commission_adjustments',
     'commission_audit_events',
   ]) {
-    assert.match(migration, new RegExp('CREATE TABLE IF NOT EXISTS ' + table + ' \\('));
-    assert.match(schema, new RegExp("pgTable\\('" + table + "'"));
+    assert.match(migration, new RegExp('CREATE TABLE IF NOT EXISTS ' + table + ' \('));
+    assert.match(schema, new RegExp("pgTable\('" + table + "'"));
   }
 });
 
 test('commission rules are explicit, configurable, effective-dated and never seeded with a rate', () => {
-  assert.match(migration, /source_type IN \\('registration','performance'\\)/);
-  assert.match(migration, /calculation_method IN \\('fixed_etb','percentage'\\)/);
+  assert.match(migration, /source_type IN \('registration','performance'\)/);
+  assert.match(migration, /calculation_method IN \('fixed_etb','percentage'\)/);
   assert.match(migration, /effective_to IS NULL OR effective_to > effective_from/);
   assert.match(migration, /enabled BOOLEAN NOT NULL DEFAULT FALSE/);
   assert.doesNotMatch(migration, /INSERT INTO commission_rules/i);
 });
 
 test('commission earnings require verified-event linkage, immutable snapshots and idempotency', () => {
-  assert.match(migration, /source_event_id TEXT NOT NULL REFERENCES commission_source_events\\(id\\) ON DELETE RESTRICT/);
-  assert.match(migration, /rule_id TEXT NOT NULL REFERENCES commission_rules\\(id\\) ON DELETE RESTRICT/);
+  assert.match(migration, /source_event_id TEXT NOT NULL REFERENCES commission_source_events\(id\) ON DELETE RESTRICT/);
+  assert.match(migration, /rule_id TEXT NOT NULL REFERENCES commission_rules\(id\) ON DELETE RESTRICT/);
   assert.match(migration, /idempotency_key TEXT NOT NULL UNIQUE/);
   assert.match(migration, /rule_snapshot JSONB NOT NULL/);
   assert.match(migration, /event_snapshot JSONB NOT NULL/);
-  assert.match(migration, /UNIQUE\\(source_event_id, employee_id, rule_id\\)/);
-  assert.match(migration, /share_basis_points INTEGER NOT NULL CHECK \\(share_basis_points > 0 AND share_basis_points <= 10000\\)/);
+  assert.match(migration, /UNIQUE\(source_event_id, employee_id, rule_id\)/);
+  assert.match(migration, /share_basis_points INTEGER NOT NULL CHECK \(share_basis_points > 0 AND share_basis_points <= 10000\)/);
 });
 
 test('verified source events require server verification metadata and recurring tuition is not auto-linked', () => {
-  assert.match(migration, /status IN \\('pending','verified','cancelled','reversed'\\)/);
+  assert.match(migration, /status IN \('pending','verified','cancelled','reversed'\)/);
   assert.match(migration, /status = 'verified' AND verified_at IS NOT NULL AND verified_by IS NOT NULL/);
   assert.match(migration, /source_event_id TEXT NOT NULL/);
   assert.doesNotMatch(migration, /REFERENCES tuition_payments/);
@@ -46,7 +46,7 @@ test('verified source events require server verification metadata and recurring 
 
 test('post-approval corrections are represented as append-only adjustment records', () => {
   assert.match(migration, /CREATE TABLE IF NOT EXISTS commission_adjustments/);
-  assert.match(migration, /earning_id TEXT NOT NULL REFERENCES commission_earnings\\(id\\) ON DELETE RESTRICT/);
+  assert.match(migration, /earning_id TEXT NOT NULL REFERENCES commission_earnings\(id\) ON DELETE RESTRICT/);
   assert.match(migration, /requested_by TEXT NOT NULL/);
   assert.match(migration, /approved_by TEXT/);
   assert.match(migration, /CREATE TABLE IF NOT EXISTS commission_audit_events/);
@@ -63,6 +63,6 @@ test('commission event timestamp migration backfills and requires event date plu
 });
 
 test('commission adjustment schema distinguishes increases, decreases and refunds', () => {
-  assert.match(migration, /adjustment_type IN \\('commission_increase','commission_decrease','refund','accounting'\\)/);
+  assert.match(migration, /adjustment_type IN \('commission_increase','commission_decrease','refund','accounting'\)/);
   assert.match(schema, /commission_increase','commission_decrease','refund','accounting/);
 });

@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS staff_employment_records (
     employment_end_date IS NULL OR employment_end_date >= employment_start_date
   ),
   CONSTRAINT staff_employment_exit_date_check CHECK (
-    employment_status NOT IN ('resigned','terminated') OR employment_end_date IS NOT NULL
+    (employment_status IN ('resigned','terminated') AND employment_end_date IS NOT NULL)
+    OR (employment_status NOT IN ('resigned','terminated') AND employment_end_date IS NULL)
   )
 );
 

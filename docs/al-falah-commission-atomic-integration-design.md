@@ -140,7 +140,7 @@ A current compatibility issue still needs a business decision before migration: 
 - Finance/Admin must maintain the authoritative staff employment start/end dates and status with a reasoned audit history.
 - Commission earnings snapshot the exact employment evidence used for calculation.
 - Existing role authorization is checked server-side against SQL account role rows. The current platform does not yet provide effective-dated role-assignment history. If roles can change over time, add role history before relying on current role rows to prove a historical role at the event date.
-- Account deactivation controls sign-in, not historical commission eligibility. A deactivated account may still earn commission for a qualifying event before its audited employment end date; events after that end date are blocked. Hard deletion remains restricted by the employment foreign key.
+- Account active/soft-deleted flags control sign-in and account visibility, not historical commission eligibility. A deactivated or soft-deleted account may still earn commission for a qualifying event before its audited employment end date; events after that end date are blocked. The retained account row and employment foreign key preserve attribution; hard deletion remains restricted.
 
 ## Performance commission
 
@@ -168,7 +168,7 @@ The ledger supports a performance source, but Finance/business owners have not a
 - payroll transaction rollback leaves no partial run, earning settlement, expense posting or completed idempotency record;
 - repeated payroll payment with same key replays the original result; same key with different request is rejected;
 - protected base salary remains unchanged regardless of deductions or policy configuration;
-- account deactivation alone does not erase historical event-date eligibility; an audited employment end date blocks later events without erasing earlier qualifying earnings.
+- account deactivation or soft deletion alone does not erase historical event-date eligibility; an audited employment end date blocks later events without erasing earlier qualifying earnings.
 
 ## Release disposition
 

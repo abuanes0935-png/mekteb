@@ -3,6 +3,20 @@ import { apiFetch, formatDate, useToast } from '../lib/api.tsx';
 import type { Role } from '../shared/types.ts';
 
 type EmploymentStatus = 'active' | 'leave' | 'suspended' | 'resigned' | 'terminated';
+type EmploymentHistoryItem = {
+  id: string;
+  employee_id: string;
+  actor_id: string;
+  action: 'created' | 'updated';
+  previous_start_date: string | null;
+  new_start_date: string;
+  previous_end_date: string | null;
+  new_end_date: string | null;
+  previous_status: string | null;
+  new_status: EmploymentStatus;
+  reason: string;
+  created_at: string;
+};
 type EmploymentItem = {
   employee_id: string;
   full_name: string;
@@ -26,6 +40,9 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<EmploymentItem | null>(null);
+  const [historyItems, setHistoryItems] = useState<EmploymentHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,6 +58,23 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
   }, [role]);
 
   useEffect(() => { void load(); }, [load]);
+
+  async function showHistory(employee: EmploymentItem) {
+    setHistoryTarget(employee);
+    setHistoryLoading(true);
+    try {
+      const result = await apiFetch<{ history: EmploymentHistoryItem[] }>(
+        `/api/commission/employment/${encodeURIComponent(employee.employee_id)}/history`,
+        { role },
+      );
+      setHistoryItems(result.history ?? []);
+    } catch (error) {
+      setHistoryItems([]);
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
 
   function selectEmployee(id: string) {
     setSelectedId(id);
@@ -104,7 +138,7 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
         <>
           <div className="overflow-x-auto rounded-lg border border-border">
             <table className="w-full min-w-[650px] text-left text-xs">
-              <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Staff member</th><th className="p-3">Roles</th><th className="p-3">Employment start</th><th className="p-3">End date</th><th className="p-3">Status</th><th className="p-3">Account</th></tr></thead>
+              <thead className="bg-muted text-muted-foreground"><tr><th className="p-3">Staff member</th><th className="p-3">Roles</th><th className="p-3">Employment start</th><th className="p-3">End date</th><th className="p-3">Status</th><th className="p-3">Account</th><th className="p-3">Audit</th></tr></thead>
               <tbody>
                 {employees.map((item) => (
                   <tr key={item.employee_id} className="border-t border-border">
@@ -114,11 +148,40 @@ export function CommissionEmploymentPanel({ role }: { role: Role }) {
                     <td className="p-3">{item.employment_end_date ? formatDate(item.employment_end_date) : '—'}</td>
                     <td className="p-3">{item.employment_status ?? 'Not recorded'}</td>
                     <td className="p-3">{item.is_active ? 'Active account' : 'Inactive account'}</td>
+                    <td className="p-3"><button type="button" onClick={() => void showHistory(item)} className="rounded-md border border-border px-2 py-1 hover:bg-muted">History</button></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {historyTarget && (
+            <div className="rounded-lg border border-border p-4">
+              <div className="mb-3 flex items-start justify-between gap-3">
+                <div><h4 className="text-sm font-semibold">Employment audit history</h4><p className="mt-1 text-xs text-muted-foreground">{historyTarget.full_name} · {historyTarget.employee_id}</p></div>
+                <button type="button" onClick={() => { setHistoryTarget(null); setHistoryItems([]); }} className="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">Close</button>
+              </div>
+              {historyLoading ? <p className="text-sm text-muted-foreground">Loading employment history…</p> : historyItems.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No employment history records were found.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[760px] text-left text-xs">
+                    <thead className="bg-muted text-muted-foreground"><tr><th className="p-2">Changed</th><th className="p-2">Action / actor</th><th className="p-2">Previous</th><th className="p-2">New</th><th className="p-2">Reason</th></tr></thead>
+                    <tbody>
+                      {historyItems.map((item) => (
+                        <tr key={item.id} className="border-t border-border">
+                          <td className="p-2">{formatDate(item.created_at)}</td>
+                          <td className="p-2">{item.action}<br /><span className="text-muted-foreground">{item.actor_id}</span></td>
+                          <td className="p-2">{item.previous_status ?? '—'}<br /><span className="text-muted-foreground">{item.previous_start_date ?? '—'} / {item.previous_end_date ?? '—'}</span></td>
+                          <td className="p-2">{item.new_status}<br /><span className="text-muted-foreground">{item.new_start_date} / {item.new_end_date ?? '—'}</span></td>
+                          <td className="p-2">{item.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
           <form onSubmit={save} className="rounded-lg border border-border p-4">
             <h4 className="mb-3 text-sm font-semibold">Create or update employment record</h4>
             <div className="grid gap-3 sm:grid-cols-2">

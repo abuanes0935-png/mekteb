@@ -212,3 +212,34 @@ test('enabled commission rules cannot overlap within the same source type', asyn
     assert.equal(statements.some((sql) => sql.includes('INSERT INTO commission_rules')), false);
   } finally { await api.close(); }
 });
+
+test('duplicate commission earning idempotency is returned as a conflict, not a database outage', async () => {
+  const statements: string[] = [];
+  const api = await withApi('finance', async (sql) => {
+    statements.push(sql);
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-1',
+      student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'proof-1',
+      verified_amount_etb: '500.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+    }] };
+    if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
+      id: 'rule-1', enabled: true, source_type: 'registration', effective_from: '2026-01-01T00:00:00.000Z',
+      effective_to: null, eligible_roles: ['operator'], calculation_method: 'fixed_etb', fixed_amount_etb: '50.00',
+    }] };
+    if (sql.includes('INSERT INTO commission_earnings')) return { rows: [] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/earnings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule_id: 'rule-1', contributors: [{
+        employee_id: 'staff-a', role: 'operator', employment_start_date: '2026-01-01',
+        contribution_evidence: 'Registration and onboarding record', share_basis_points: 10000,
+      }] }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'COMMISSION_EARNINGS_ALREADY_EXIST');
+    assert.equal(statements.some((sql) => sql.includes("action,entity_type,entity_id,metadata")), false);
+  } finally { await api.close(); }
+});

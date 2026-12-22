@@ -670,3 +670,28 @@ test('pre-approval source amount cannot be increased through refund reconciliati
     assert.equal(writes, 0);
   } finally { await api.close(); }
 });
+
+test('partial refund recalculation is not allowed after any contributor earning has been rejected', async () => {
+  let sourceWrites = 0;
+  const api = await withApi('finance', async (sql) => {
+    if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
+      id: 'event-1', status: 'verified', verified_amount_etb: '100.00',
+    }] };
+    if (sql.includes('SELECT id,rule_id,employee_id,share_basis_points')) return { rows: [
+      { id: 'earning-pending', rule_id: 'rule-1', employee_id: 'staff-a', share_basis_points: 7000, status: 'pending_review', rule_snapshot: { calculation_method: 'percentage', percentage_rate: '10' } },
+      { id: 'earning-rejected', rule_id: 'rule-1', employee_id: 'staff-b', share_basis_points: 3000, status: 'rejected', rule_snapshot: { calculation_method: 'percentage', percentage_rate: '10' } },
+    ] };
+    if (sql.includes('UPDATE commission_source_events') || sql.includes('UPDATE commission_earnings')) sourceWrites += 1;
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/events/event-1/adjust-verified-amount', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount_etb: 80, reason: 'Partial refund after contributor review began' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: string };
+    assert.equal(body.error, 'EARNING_REVIEW_ALREADY_STARTED');
+    assert.equal(sourceWrites, 0);
+  } finally { await api.close(); }
+});

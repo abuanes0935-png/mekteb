@@ -149,6 +149,30 @@ export function createCommissionRouter(deps: {
     } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
   });
 
+  // Close a rule's effective window without disabling it, preserving eligibility for
+  // already-recorded events that occurred before the closing timestamp.
+  router.post('/rules/:id/close', async (req: CommissionRequest, res) => {
+    const auth = actor(req, res); if (!auth) return;
+    const effectiveTo = (req.body ?? {}).effective_to;
+    if (!validDate(effectiveTo)) return fail(res,400,'INVALID_RULE_END_DATE');
+    try {
+      const rule = await deps.withTransaction(async (client) => {
+        const updated = await client.query(
+          `UPDATE commission_rules SET effective_to=$2,updated_by=$3,updated_at=now()
+           WHERE id=$1 AND enabled=true AND effective_to IS NULL AND effective_from < $2::timestamptz
+           RETURNING id,source_type,enabled,calculation_method,fixed_amount_etb,percentage_rate,eligible_roles,effective_from,effective_to,updated_by,updated_at`,
+          [req.params.id,effectiveTo,auth.user.id]
+        );
+        if (!updated.rows[0]) return null;
+        await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
+          [randomUUID(),auth.user.id,'rule_effective_window_closed','rule',req.params.id,JSON.stringify({ effective_to:effectiveTo })]);
+        return updated.rows[0];
+      });
+      if (!rule) return fail(res,409,'COMMISSION_RULE_NOT_CLOSABLE');
+      return res.json({ rule });
+    } catch { return fail(res,503,'COMMISSION_DATABASE_UNAVAILABLE'); }
+  });
+
   // Source events are entered as pending; only Finance/Admin can verify them.
   router.post('/events', async (req: CommissionRequest, res) => {
     const auth = actor(req, res); if (!auth) return;

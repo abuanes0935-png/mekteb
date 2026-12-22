@@ -983,7 +983,7 @@ test('commission cent rounding uses stable employee order independent of submitt
     if (sql.includes('SELECT * FROM commission_source_events')) return { rows: [{
       id: 'event-1', status: 'verified', source_type: 'registration', source_event_id: 'enroll-rounding',
       student_id: 'student-1', event_at: '2026-12-22T00:00:00.000Z', evidence_reference: 'receipt-rounding',
-      verified_amount_etb: '10.00', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
+      verified_amount_etb: '10.00', verified_by: 'finance-a', verified_at: '2026-12-22T10:00:00.000Z', metadata: { event_type: 'new_enrollment' },
     }] };
     if (sql.includes('SELECT id FROM commission_earnings WHERE source_event_id')) return { rows: [] };
     if (sql.includes('SELECT * FROM commission_rules')) return { rows: [{
@@ -1016,5 +1016,15 @@ test('commission cent rounding uses stable employee order independent of submitt
     assert.deepEqual(earningsInserts.map((values) => values[3]), ['staff-a', 'staff-b']);
     assert.deepEqual(earningsInserts.map((values) => values[7]), ['0.33', '0.67']);
     assert.deepEqual(earningsInserts.map((values) => values[8]), [3333, 6667]);
+    const ruleSnapshot = JSON.parse(String(earningsInserts[0]?.[10])) as { effective_from: string; effective_to: string | null };
+    const eventSnapshot = JSON.parse(String(earningsInserts[0]?.[11])) as { source_event_id: string; student_id: string; verified_by: string };
+    const employmentSnapshot = JSON.parse(String(earningsInserts[0]?.[12])) as { role_assignment_id: string; role_evidence_reference: string };
+    assert.equal(ruleSnapshot.effective_from, '2026-01-01T00:00:00.000Z');
+    assert.equal(ruleSnapshot.effective_to, null);
+    assert.equal(eventSnapshot.source_event_id, 'enroll-rounding');
+    assert.equal(eventSnapshot.student_id, 'student-1');
+    assert.equal(eventSnapshot.verified_by, 'finance-a');
+    assert.equal(employmentSnapshot.role_assignment_id, 'role-a');
+    assert.equal(employmentSnapshot.role_evidence_reference, 'Personnel role evidence');
   } finally { await api.close(); }
 });

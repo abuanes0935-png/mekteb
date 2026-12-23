@@ -467,12 +467,42 @@ function payrollFinancialLinesSnapshot(linesJson: string): string {
   }));
 }
 
+function payrollNetTotalCents(run: PayrollRun): number {
+  if (!Array.isArray(run.lines) || run.lines.length === 0) {
+    throw new Error('Payroll run must contain lines before its ledger can be verified.');
+  }
+  let total = 0;
+  for (const line of run.lines) {
+    const value = line.net;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      throw new Error('Payroll line net amount is invalid.');
+    }
+    const scaled = value * 100;
+    const cents = Math.round(scaled);
+    if (!Number.isSafeInteger(cents) || Math.abs(scaled - cents) > 1e-7) {
+      throw new Error('Payroll line net amount must use exact ETB cents.');
+    }
+    total += cents;
+    if (!Number.isSafeInteger(total)) {
+      throw new Error('Payroll aggregate net amount exceeds safe ETB cent precision.');
+    }
+  }
+  return total;
+}
+
 export async function upsertSqlPayrollRunAndLedgerInTransaction(
   client: import('pg').PoolClient,
   run: PayrollRun,
   ledgerTransaction?: FinanceTransaction
 ): Promise<void> {
   const linesJson = JSON.stringify(run.lines ?? []);
+  const totalNetCents = payrollNetTotalCents(run);
+  if (run.status === 'paid' && totalNetCents > 0 && !ledgerTransaction) {
+    throw new Error('Paid payroll run with a positive total requires its aggregate ledger transaction.');
+  }
+  if (ledgerTransaction && run.status !== 'paid') {
+    throw new Error('Payroll aggregate ledger transaction is allowed only for a paid run.');
+  }
   // Serialize writes for one payroll month, then enforce monotonic state transitions.
   await client.query(
     "SELECT pg_advisory_xact_lock(hashtext('finance-payroll-month:' || $1))",
@@ -561,11 +591,19 @@ export async function upsertSqlPayrollRunAndLedgerInTransaction(
   }
 
   if (!ledgerTransaction) return;
+  const ledgerAmount = ledgerTransaction.amount_etb;
+  const ledgerScaled = ledgerAmount * 100;
+  const ledgerCents = Math.round(ledgerScaled);
   if (ledgerTransaction.reference !== `PAYROLL:${run.id}` ||
       ledgerTransaction.type !== 'expense' || ledgerTransaction.category !== 'Payroll') {
     throw new Error('Payroll ledger transaction does not match its payroll run.');
   }
-  const amount = roundMoney(ledgerTransaction.amount_etb).toFixed(2);
+  if (typeof ledgerAmount !== 'number' || !Number.isFinite(ledgerAmount) ||
+      !Number.isSafeInteger(ledgerCents) || Math.abs(ledgerScaled - ledgerCents) > 1e-7 ||
+      ledgerCents !== totalNetCents) {
+    throw new Error('Payroll ledger amount must exactly match the paid run net total in ETB cents.');
+  }
+  const amount = (ledgerCents / 100).toFixed(2);
   await client.query(
     `INSERT INTO finance_transactions
       (external_id, type, category, amount_etb, description, payment_method, reference, occurred_at, created_by, created_at)

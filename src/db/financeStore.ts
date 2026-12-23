@@ -515,6 +515,9 @@ export async function upsertSqlPayrollRunAndLedgerInTransaction(
     if (currentRank === undefined || incomingRank === undefined || incomingRank < currentRank) {
       throw new Error('Payroll run status cannot move backwards.');
     }
+    if (incomingRank > currentRank + 1) {
+      throw new Error('Payroll run must be approved before it can be marked paid.');
+    }
     if (existing.status === 'paid') {
       const identical =
         run.status === 'paid' &&

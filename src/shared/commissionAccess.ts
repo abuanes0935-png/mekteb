@@ -37,7 +37,6 @@ export function filterCommissionRecordsForScope<T extends CommissionOwnedRecord>
 
 export function canManageCommissionRecords(role: Role): boolean {
   return (
-    perms.manageCommissionRules(role) &&
     perms.createCommissionEarnings(role) &&
     perms.reviewCommissionEarnings(role) &&
     perms.approveCommissionAdjustments(role)

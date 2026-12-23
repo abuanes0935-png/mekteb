@@ -22,8 +22,11 @@ function toCents(value: number, field: string): number {
   }
   const scaled = value * 100;
   const cents = Math.round(scaled);
-  if (!Number.isSafeInteger(cents) || Math.abs(scaled - cents) > 1e-7) {
+  if (!Number.isFinite(scaled) || !Number.isSafeInteger(cents)) {
     throw new Error(`Payroll amount exceeds safe precision: ${field}`);
+  }
+  if (Math.abs(scaled - cents) > 1e-7) {
+    throw new Error(`Payroll amount must have at most two decimal places: ${field}`);
   }
   return cents;
 }

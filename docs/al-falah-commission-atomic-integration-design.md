@@ -237,3 +237,18 @@ It blocks malformed IDs/records, duplicate canonical account IDs, duplicate empl
 The existing focused payroll preflight test command now exercises this cross-domain gate. The final implementation commit `11423378d2d95201471d33d5208f263138abc7d2` passed both GitHub Actions events: Push and Pull Request, including the disposable PostgreSQL migration-smoke job and the full verify job.
 
 This is a structural preflight primitive, not evidence that a real account/employment/payroll snapshot has been reconciled. The actual snapshot must be assembled from validated source exports and run read-only before SQL-authoritative settlement can be enabled.
+
+## Commission adjustment settlement semantics checkpoint (2026-12-23)
+
+A follow-up inspection of `commission_adjustments`, its approval route, and `calculateProtectedPayrollAmounts` identified a separate policy/data-model blocker before settlement calculation can be wired:
+
+- Adjustment rows store a strictly positive `amount_etb` and one of `commission_increase`, `commission_decrease`, `refund`, or `accounting`. There is no signed delta, debit/credit direction, or normalized effective amount.
+- The approval route caps cumulative `refund` and `commission_decrease` amounts against the original earning. It does not define how an `accounting` adjustment changes payable commission, and does not create a signed payroll delta.
+- `calculateProtectedPayrollAmounts` safely applies a requested deduction only against earned registration/performance commission and preserves base salary. It does not decide how approved adjustments alter the commission balance.
+- The payroll pay-command validator checks commission totals and deduction reconciliation, but it cannot reconstruct adjustment direction from the current schema.
+
+### Settlement stop condition
+
+Do not treat every approved adjustment amount as a positive commission addition or as a deduction. Before payroll integration, Finance/Admin policy must define whether `accounting` is an increase, decrease, or a correction category requiring an explicit signed direction; how approved increases and decreases affect the earning balance; and whether adjustments approved after a payroll month closes belong to that closed month or a later adjustment run. Then add a durable, auditable signed adjustment representation and tests for concurrent approvals, refund caps, month-close behavior, and payroll snapshot immutability.
+
+This is intentionally left as a policy gate rather than guessed in code. Existing protected-base calculation remains valid for amounts supplied by a future authoritative settlement command, but it is not yet an adjustment ledger.

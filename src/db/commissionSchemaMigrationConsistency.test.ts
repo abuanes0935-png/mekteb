@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const migration = readFileSync(new URL('../../drizzle/0005_commission_ledger.sql', import.meta.url), 'utf8');
 const migration2 = readFileSync(new URL('../../drizzle/0006_commission_event_date.sql', import.meta.url), 'utf8');
+const migration3 = readFileSync(new URL('../../drizzle/0007_commission_accounting_direction.sql', import.meta.url), 'utf8');
 const schema = readFileSync(new URL('./commissionSchema.ts', import.meta.url), 'utf8');
 
 test('commission migration and Drizzle schema define the same core ledger tables', () => {
@@ -58,4 +59,13 @@ test('commission event timestamp migration backfills and requires event date plu
 test('commission adjustment schema distinguishes increases, decreases and refunds', () => {
   assert.ok(migration.includes("adjustment_type IN ('commission_increase','commission_decrease','refund','accounting')"));
   assert.ok(schema.includes("commission_increase','commission_decrease','refund','accounting"));
+});
+
+
+test('accounting adjustment direction is persisted and restricted to accounting corrections', () => {
+  assert.ok(migration3.includes('ADD COLUMN IF NOT EXISTS accounting_direction TEXT'));
+  assert.ok(migration3.includes("accounting_direction IN ('increase', 'decrease')"));
+  assert.ok(migration3.includes("adjustment_type = 'accounting' OR accounting_direction IS NULL"));
+  assert.ok(schema.includes("accountingDirection: text('accounting_direction')"));
+  assert.ok(schema.includes("commission_adjustments_direction_type_check"));
 });

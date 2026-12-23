@@ -91,14 +91,18 @@ export function buildPayrollPayCommand(input: {
       ? 0 : toCents(line.registration_commission, `Payroll line ${index + 1} registration commission`);
     const performanceCommissionCents = line.performance_commission === undefined
       ? 0 : toCents(line.performance_commission, `Payroll line ${index + 1} performance commission`);
+    const hasCommissionBreakdown = line.registration_commission !== undefined ||
+      line.performance_commission !== undefined || line.commission_deductions !== undefined;
     const deductionsValue = line.commission_deductions ?? line.deductions;
     const deductionsCents = toCents(deductionsValue, `Payroll line ${index + 1} deductions`);
     const netCents = toCents(line.net, `Payroll line ${index + 1} net`);
     const grossCents = baseCents + bonusesCents + registrationCommissionCents + performanceCommissionCents;
     const commissionCents = registrationCommissionCents + performanceCommissionCents;
+    if (!hasCommissionBreakdown && deductionsCents > 0) {
+      throw new Error(`Payroll line ${index + 1} has legacy deductions with no verified commission balance.`);
+    }
     if (!Number.isSafeInteger(grossCents) || !Number.isSafeInteger(commissionCents) ||
-        (line.registration_commission !== undefined || line.performance_commission !== undefined || line.commission_deductions !== undefined)
-          && deductionsCents > commissionCents ||
+        hasCommissionBreakdown && deductionsCents > commissionCents ||
         grossCents < deductionsCents || grossCents - deductionsCents !== netCents) {
       throw new Error(`Payroll line ${index + 1} net does not reconcile to base, bonuses, and deductions.`);
     }

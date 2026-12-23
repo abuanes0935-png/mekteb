@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { Role } from './types.ts';
 import { canManageCommissionRecords, resolveCommissionReadScope } from './commissionAccess.ts';
+import { isAdminOrOwnerRole } from './roles.ts';
 
 interface CommissionRequest extends express.Request {
   authUser?: { id: string; roles: Role[]; is_active: boolean };
@@ -37,6 +38,21 @@ function actor(req: CommissionRequest, res: express.Response) {
     return null;
   }
   if (!canManageCommissionRecords(role)) {
+    fail(res, 403, 'FORBIDDEN');
+    return null;
+  }
+  return { user, role };
+}
+
+
+function ruleAdminActor(req: CommissionRequest, res: express.Response) {
+  const user = req.authUser;
+  const role = req.activeRole;
+  if (!user || !role || !user.is_active) {
+    fail(res, 401, 'UNAUTHENTICATED');
+    return null;
+  }
+  if (!isAdminOrOwnerRole(role)) {
     fail(res, 403, 'FORBIDDEN');
     return null;
   }
@@ -376,7 +392,7 @@ export function createCommissionRouter(deps: {
   });
 
   router.post('/rules', async (req: CommissionRequest, res) => {
-    const auth = actor(req, res); if (!auth) return;
+    const auth = ruleAdminActor(req, res); if (!auth) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const sourceType = body.source_type, method = body.calculation_method;
     const roles = body.eligible_roles, from = body.effective_from, to = body.effective_to;
@@ -430,7 +446,7 @@ export function createCommissionRouter(deps: {
   // Rules are versioned: disable an old rule and create a new effective-dated rule.
   // Existing earning rows retain their immutable rule snapshot.
   router.post('/rules/:id/disable', async (req: CommissionRequest, res) => {
-    const auth = actor(req, res); if (!auth) return;
+    const auth = ruleAdminActor(req, res); if (!auth) return;
     if (!validText(req.params.id)) return fail(res,400,'INVALID_COMMISSION_RULE_ID');
     try {
       const rule = await deps.withTransaction(async (client) => {
@@ -453,7 +469,7 @@ export function createCommissionRouter(deps: {
   // Close a rule's effective window without disabling it, preserving eligibility for
   // already-recorded events that occurred before the closing timestamp.
   router.post('/rules/:id/close', async (req: CommissionRequest, res) => {
-    const auth = actor(req, res); if (!auth) return;
+    const auth = ruleAdminActor(req, res); if (!auth) return;
     const effectiveTo = (req.body ?? {}).effective_to;
     if (!validDate(effectiveTo)) return fail(res,400,'INVALID_RULE_END_DATE');
     const effectiveToTimestamp = utcMidnight(effectiveTo);

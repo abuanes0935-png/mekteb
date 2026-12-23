@@ -609,6 +609,36 @@ test('commission event after employment end date cannot create earnings', async 
   } finally { await api.close(); }
 });
 
+test('approved accounting adjustment preserves its explicit direction in the response and audit', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const api = await withApi('finance', async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes('FROM commission_adjustments a')) return { rows: [{
+      id: 'adj-accounting', earning_id: 'earning-1', adjustment_type: 'accounting',
+      amount_etb: '5.00', accounting_direction: 'decrease', reason: 'Correction',
+      requested_by: 'staff-a', calculated_amount_etb: '20.00',
+    }] };
+    if (sql.includes('UPDATE commission_adjustments SET approved_by')) return { rows: [{
+      id: 'adj-accounting', earning_id: 'earning-1', adjustment_type: 'accounting',
+      amount_etb: '5.00', accounting_direction: 'decrease', requested_by: 'staff-a',
+      approved_by: 'finance-a', approved_at: '2026-12-23T10:00:00Z',
+    }] };
+    return { rows: [] };
+  });
+  try {
+    const response = await fetch(api.url + '/api/commission/adjustments/adj-accounting/approve', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'Verified accounting correction' }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { adjustment: { accounting_direction: string } };
+    assert.equal(body.adjustment.accounting_direction, 'decrease');
+    const audit = statements.find((item) => item.sql.includes('INSERT INTO commission_audit_events'));
+    assert.ok(audit);
+    assert.match(String(audit?.values?.[5]), /"accounting_direction":"decrease"/);
+  } finally { await api.close(); }
+});
+
 test('Finance/Admin cannot approve their own commission adjustment request', async () => {
   const statements: string[] = [];
   const api = await withApi('finance', async (sql) => {

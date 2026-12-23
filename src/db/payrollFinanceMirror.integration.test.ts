@@ -49,6 +49,20 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
     };
 
     await client.query('BEGIN');
+    await assert.rejects(
+      () => upsertSqlPayrollRunAndLedgerInTransaction(client, run),
+      /positive total requires its aggregate ledger transaction/
+    );
+    await client.query('ROLLBACK');
+
+    await client.query('BEGIN');
+    await assert.rejects(
+      () => upsertSqlPayrollRunAndLedgerInTransaction(client, run, { ...ledger, amount_etb: 999.99 }),
+      /exactly match the paid run net total/
+    );
+    await client.query('ROLLBACK');
+
+    await client.query('BEGIN');
     await upsertSqlPayrollRunAndLedgerInTransaction(client, run, ledger);
     await client.query('COMMIT');
 

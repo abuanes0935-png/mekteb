@@ -20,8 +20,9 @@ function toCents(value: number, field: string): number {
   if (!Number.isFinite(value) || value < 0) {
     throw new Error(`Invalid non-negative payroll amount: ${field}`);
   }
-  const cents = Math.round(value * 100);
-  if (!Number.isSafeInteger(cents)) {
+  const scaled = value * 100;
+  const cents = Math.round(scaled);
+  if (!Number.isSafeInteger(cents) || Math.abs(scaled - cents) > 1e-7) {
     throw new Error(`Payroll amount exceeds safe precision: ${field}`);
   }
   return cents;
@@ -48,9 +49,19 @@ export function calculateProtectedPayrollAmounts(
   const requestedDeductions = toCents(input.requestedDeductions, 'requestedDeductions');
 
   const commissionTotal = registrationCommission + performanceCommission;
+  if (!Number.isSafeInteger(commissionTotal)) {
+    throw new Error('Payroll commission total exceeds safe precision');
+  }
+  const grossTotal = base + bonuses + commissionTotal;
+  if (!Number.isSafeInteger(grossTotal)) {
+    throw new Error('Payroll gross total exceeds safe precision');
+  }
   const commissionDeductions = Math.min(requestedDeductions, commissionTotal);
   const outstandingDeductions = requestedDeductions - commissionDeductions;
-  const net = base + bonuses + commissionTotal - commissionDeductions;
+  const net = grossTotal - commissionDeductions;
+  if (!Number.isSafeInteger(net) || net < 0) {
+    throw new Error('Payroll net total exceeds safe precision');
+  }
 
   return {
     registration_commission: fromCents(registrationCommission),

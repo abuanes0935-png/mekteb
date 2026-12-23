@@ -87,6 +87,7 @@ import {
   upsertSqlFinanceTransaction,
   resolveStudentTuitionEtb,
   syncFinanceSnapshotToSql,
+  syncSqlPayrollRunAndLedger,
   upsertSqlAdjustment,
   upsertSqlExamPayment,
   upsertSqlPayrollRun,
@@ -6071,7 +6072,10 @@ async function startServer() {
       res.status(503).json({ error: 'የደመወዝ ክፍያው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት የደመወዝ ሁኔታውን ያረጋግጡ።' });
       return;
     }
-    void upsertSqlPayrollRun(run).catch((err) =>
+    const payrollLedger = db.financeTransactions.find(
+      (item) => item.reference === `PAYROLL:${run.id}`
+    );
+    void syncSqlPayrollRunAndLedger(run, payrollLedger).catch((err) =>
       console.error('[cloudsql:finance:run-pay]', err)
     );
     res.json({ run });

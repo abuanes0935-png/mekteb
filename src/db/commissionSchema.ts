@@ -100,6 +100,7 @@ export const commissionAdjustments = pgTable('commission_adjustments', {
   check('commission_adjustments_type_check', sql`${table.adjustmentType} IN ('commission_increase','commission_decrease','refund','accounting')`),
   check('commission_adjustments_amount_check', sql`${table.amountEtb} > 0`),
   check('commission_adjustments_accounting_direction_check', sql`${table.accountingDirection} IS NULL OR ${table.accountingDirection} IN ('increase','decrease')`),
+  check('commission_adjustments_direction_type_check', sql`${table.adjustmentType} = 'accounting' OR ${table.accountingDirection} IS NULL`),
   check('commission_adjustments_approval_check', sql`(${table.approvedBy} IS NULL AND ${table.approvedAt} IS NULL) OR (${table.approvedBy} IS NOT NULL AND ${table.approvedAt} IS NOT NULL)`),
 ]);
 

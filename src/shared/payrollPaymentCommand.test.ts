@@ -84,7 +84,11 @@ test('rejects an empty payroll run and unsafe intermediate line totals', () => {
     actorId: 'finance-1', idempotencyKey: key }), /At least one payroll line/);
   assert.throws(() => buildPayrollPayCommand({ run: { ...validRun, lines: [{
     user_id: 'staff-overflow', base: Number.MAX_SAFE_INTEGER / 100,
-    bonuses: Number.MAX_SAFE_INTEGER / 100, deductions: Number.MAX_SAFE_INTEGER / 100,
+    bonuses: Number.MAX_SAFE_INTEGER / 100,
+    registration_commission: Number.MAX_SAFE_INTEGER / 100,
+    performance_commission: 0,
+    commission_deductions: Number.MAX_SAFE_INTEGER / 100,
+    deductions: Number.MAX_SAFE_INTEGER / 100,
     net: Number.MAX_SAFE_INTEGER / 100, paid: false,
   }] }, actorId: 'finance-1', idempotencyKey: key }), /reconcile|safe/);
 });

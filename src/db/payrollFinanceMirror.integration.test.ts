@@ -98,6 +98,8 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
     await client.query('BEGIN');
     await assert.rejects(() => upsertSqlPayrollRunAndLedgerInTransaction(client, {
       ...run, id: 'integration-run-b',
+    }, {
+      ...ledger, id: 'integration-ledger-b', reference: 'PAYROLL:integration-run-b',
     }), /different run ID/);
     await client.query('ROLLBACK');
     const monthOwner = await client.query(

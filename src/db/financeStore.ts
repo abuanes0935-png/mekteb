@@ -115,51 +115,13 @@ export async function upsertSqlAdjustment(adj: PayrollAdjustment): Promise<void>
 
 export async function upsertSqlPayrollRun(run: PayrollRun): Promise<void> {
   if (typeof run.id !== 'string' || !run.id.trim() || run.id.trim() !== run.id || run.id.length > 256 ||
-      typeof run.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(run.month)) {
+      typeof run.month !== 'string' || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(run.month)) {
     throw new Error('Payroll run identity is invalid.');
   }
   try {
-    const linesJson = JSON.stringify(run.lines ?? []);
-    await db
-      .insert(financePayrollRuns)
-      .values({
-        externalId: run.id,
-        month: run.month,
-        status: run.status,
-        preparedBy: run.prepared_by,
-        preparedAt: run.prepared_at,
-        approvedBy: run.approved_by ?? null,
-        approvedAt: run.approved_at ?? null,
-        paidBy: run.paid_by ?? null,
-        paidAt: run.paid_at ?? null,
-        linesJson,
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: financePayrollRuns.month,
-        set: {
-          status: run.status,
-          preparedBy: run.prepared_by,
-          preparedAt: run.prepared_at,
-          approvedBy: run.approved_by ?? null,
-          approvedAt: run.approved_at ?? null,
-          paidBy: run.paid_by ?? null,
-          paidAt: run.paid_at ?? null,
-          linesJson,
-          updatedAt: new Date(),
-        },
-        // A month collision may update only the exact same external run.
-        setWhere: eq(financePayrollRuns.externalId, run.id),
-      });
-
-    const [stored] = await db
-      .select({ externalId: financePayrollRuns.externalId })
-      .from(financePayrollRuns)
-      .where(eq(financePayrollRuns.month, run.month))
-      .limit(1);
-    if (stored?.externalId !== run.id) {
-      throw new Error('Payroll month already belongs to a different run ID.');
-    }
+    await withSqlTransaction((client) =>
+      upsertSqlPayrollRunAndLedgerInTransaction(client, run)
+    );
   } catch (error) {
     sanitizeDbError('upsertSqlPayrollRun', error);
   }

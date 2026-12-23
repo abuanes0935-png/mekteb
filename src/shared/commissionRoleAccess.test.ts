@@ -6,9 +6,14 @@ const privileged = ['owner', 'admin', 'finance'] as const;
 const staff = ['admin', 'finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'] as const;
 const restricted = ['supervisor', 'operator', 'media_officer', 'qa', 'ustaz', 'student'] as const;
 
-test('commission rule, earning creation, review and adjustment approval are privileged operations', () => {
+test('commission rule administration is restricted to Admin and Owner', () => {
+  for (const role of ['owner', 'admin'] as const) assert.equal(perms.manageCommissionRules(role), true);
+  assert.equal(perms.manageCommissionRules('finance'), false);
+  for (const role of restricted) assert.equal(perms.manageCommissionRules(role), false);
+});
+
+test('earning creation, review and adjustment approval remain Finance/Admin/Owner operations', () => {
   const privilegedPermissions = [
-    'manageCommissionRules',
     'createCommissionEarnings',
     'reviewCommissionEarnings',
     'approveCommissionAdjustments',

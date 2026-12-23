@@ -4,7 +4,7 @@ import test from 'node:test';
 
 const migration = readFileSync(new URL('../../drizzle/0005_commission_ledger.sql', import.meta.url), 'utf8');
 const migration2 = readFileSync(new URL('../../drizzle/0006_commission_event_date.sql', import.meta.url), 'utf8');
-const migration3 = readFileSync(new URL('../../drizzle/0007_commission_accounting_direction.sql', import.meta.url), 'utf8');
+const migration3 = readFileSync(new URL('../../drizzle/0013_commission_accounting_direction.sql', import.meta.url), 'utf8');
 const schema = readFileSync(new URL('./commissionSchema.ts', import.meta.url), 'utf8');
 
 test('commission migration and Drizzle schema define the same core ledger tables', () => {

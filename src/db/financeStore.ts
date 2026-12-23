@@ -487,28 +487,69 @@ export async function upsertSqlPayrollRunAndLedgerInTransaction(
   run: PayrollRun,
   ledgerTransaction?: FinanceTransaction
 ): Promise<void> {
-  const runResult = await client.query<{ external_id: string }>(
-    `INSERT INTO finance_payroll_runs
-      (external_id, month, status, prepared_by, prepared_at, approved_by, approved_at, paid_by, paid_at, lines_json, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())
-     ON CONFLICT (month) DO UPDATE SET
-       status = EXCLUDED.status,
-       prepared_by = EXCLUDED.prepared_by,
-       prepared_at = EXCLUDED.prepared_at,
-       approved_by = EXCLUDED.approved_by,
-       approved_at = EXCLUDED.approved_at,
-       paid_by = EXCLUDED.paid_by,
-       paid_at = EXCLUDED.paid_at,
-       lines_json = EXCLUDED.lines_json,
-       updated_at = now()
-     WHERE finance_payroll_runs.external_id = EXCLUDED.external_id
-     RETURNING external_id`,
-    [run.id, run.month, run.status, run.prepared_by, run.prepared_at,
-      run.approved_by ?? null, run.approved_at ?? null, run.paid_by ?? null,
-      run.paid_at ?? null, JSON.stringify(run.lines ?? [])]
+  const linesJson = JSON.stringify(run.lines ?? []);
+  // Serialize writes for one payroll month, then enforce monotonic state transitions.
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtext('finance-payroll-month:' || $1))",
+    [run.month]
   );
-  if (runResult.rows[0]?.external_id !== run.id) {
+  const existingResult = await client.query<{
+    external_id: string; status: string; prepared_by: string; prepared_at: string;
+    approved_by: string | null; approved_at: string | null; paid_by: string | null;
+    paid_at: string | null; lines_json: string;
+  }>(
+    `SELECT external_id, status, prepared_by, prepared_at, approved_by, approved_at,
+            paid_by, paid_at, lines_json
+       FROM finance_payroll_runs WHERE month = $1 FOR UPDATE`,
+    [run.month]
+  );
+  const existing = existingResult.rows[0];
+  if (existing && existing.external_id !== run.id) {
     throw new Error('Payroll month already belongs to a different run ID.');
+  }
+
+  const statusRank: Record<string, number> = { prepared: 0, approved: 1, paid: 2 };
+  if (existing) {
+    const currentRank = statusRank[existing.status];
+    const incomingRank = statusRank[run.status];
+    if (currentRank === undefined || incomingRank === undefined || incomingRank < currentRank) {
+      throw new Error('Payroll run status cannot move backwards.');
+    }
+    if (existing.status === 'paid') {
+      const identical =
+        run.status === 'paid' &&
+        existing.prepared_by === run.prepared_by &&
+        existing.prepared_at === run.prepared_at &&
+        existing.approved_by === (run.approved_by ?? null) &&
+        existing.approved_at === (run.approved_at ?? null) &&
+        existing.paid_by === (run.paid_by ?? null) &&
+        existing.paid_at === (run.paid_at ?? null) &&
+        existing.lines_json === linesJson;
+      if (!identical) {
+        throw new Error('Paid payroll runs are immutable; use an approved Finance adjustment.');
+      }
+    } else {
+      await client.query(
+        `UPDATE finance_payroll_runs
+            SET status = $2, prepared_by = $3, prepared_at = $4,
+                approved_by = $5, approved_at = $6, paid_by = $7, paid_at = $8,
+                lines_json = $9, updated_at = now()
+          WHERE external_id = $1`,
+        [run.id, run.status, run.prepared_by, run.prepared_at,
+          run.approved_by ?? null, run.approved_at ?? null, run.paid_by ?? null,
+          run.paid_at ?? null, linesJson]
+      );
+    }
+  } else {
+    await client.query(
+      `INSERT INTO finance_payroll_runs
+        (external_id, month, status, prepared_by, prepared_at, approved_by, approved_at,
+         paid_by, paid_at, lines_json, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
+      [run.id, run.month, run.status, run.prepared_by, run.prepared_at,
+        run.approved_by ?? null, run.approved_at ?? null, run.paid_by ?? null,
+        run.paid_at ?? null, linesJson]
+    );
   }
 
   if (!ledgerTransaction) return;

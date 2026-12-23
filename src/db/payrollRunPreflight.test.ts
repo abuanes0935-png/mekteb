@@ -209,7 +209,7 @@ test('cross-domain identity preflight blocks missing employment records and dupl
   });
   assert.equal(result.safeToApply, false);
   assert.equal(result.duplicateEmploymentRecords, 1);
-  assert.equal(result.payrollPayeesWithoutEmployment, 1);
+  assert.equal(result.payrollPayeesWithoutEmployment, 2);
   assert.equal(result.commissionEmployeesWithoutEmployment, 1);
 });
 

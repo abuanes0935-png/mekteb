@@ -7,10 +7,10 @@ const validRun = {
   month: '2026-12',
   status: 'approved',
   lines: [
-    { user_id: 'staff-1', base: 1000, bonuses: 50.25, deductions: 10.25,
-      net: 1040, paid: false, paid_at: null },
-    { user_id: 'staff-2', base: 500, bonuses: 0, deductions: 25,
-      net: 475, paid: false },
+    { user_id: 'staff-1', base: 1000, bonuses: 50.25, deductions: 0,
+      net: 1050.25, paid: false, paid_at: null },
+    { user_id: 'staff-2', base: 500, bonuses: 0, deductions: 0,
+      net: 500, paid: false },
   ],
 };
 const key = 'client-key-1234567890';
@@ -21,8 +21,8 @@ test('builds a deterministic command with exact integer cents', () => {
   const second = buildPayrollPayCommand(input);
   assert.deepEqual(first, second);
   assert.equal(first.operationKey, 'payroll-pay:payroll-2026-12');
-  assert.equal(first.totalCents, 151500);
-  assert.equal(first.lines[0].net_cents, 104000);
+  assert.equal(first.totalCents, 155025);
+  assert.equal(first.lines[0].net_cents, 105025);
   assert.match(first.requestHash, /^[a-f0-9]{64}$/);
 });
 
@@ -104,6 +104,14 @@ test('includes registration and performance commission in payable gross without 
     registration_commission_cents: 10000, performance_commission_cents: 5000,
     deductions_cents: 3000, net_cents: 114000,
   });
+});
+
+
+test('rejects legacy deductions when no verified commission balance is present', () => {
+  const legacyLine = { user_id: 'staff-legacy', base: 1000, bonuses: 0,
+    deductions: 10, net: 990, paid: false };
+  assert.throws(() => buildPayrollPayCommand({ run: { ...validRun, lines: [legacyLine] },
+    actorId: 'finance-1', idempotencyKey: key }), /legacy deductions with no verified commission balance/);
 });
 
 test('rejects commission deductions greater than earned commission', () => {

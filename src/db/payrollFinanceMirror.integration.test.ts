@@ -53,15 +53,20 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
     await client.query('COMMIT');
 
     await client.query('BEGIN');
-    await upsertSqlPayrollRunAndLedgerInTransaction(client, {
-      ...run, lines: [{ ...run.lines[0]!, base: 1100, net: 1100 }],
-    }, ledger);
+    await upsertSqlPayrollRunAndLedgerInTransaction(client, run, ledger);
     await client.query('COMMIT');
+
+    await client.query('BEGIN');
+    await assert.rejects(() => upsertSqlPayrollRunAndLedgerInTransaction(client, {
+      ...run, lines: [{ ...run.lines[0]!, base: 1100, net: 1100 }],
+    }, ledger), /Paid payroll runs are immutable/);
+    await client.query('ROLLBACK');
     const retry = await client.query(
       'SELECT external_id, lines_json FROM finance_payroll_runs WHERE month = $1', [run.month]
     );
     assert.equal(retry.rows[0]?.external_id, run.id);
-    assert.match(retry.rows[0]?.lines_json ?? '', /1100/);
+    assert.match(retry.rows[0]?.lines_json ?? '', /1000/);
+    assert.doesNotMatch(retry.rows[0]?.lines_json ?? '', /1100/);
     const ledgerCount = await client.query(
       'SELECT count(*)::int AS count FROM finance_transactions WHERE external_id = $1', [ledger.id]
     );

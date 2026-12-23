@@ -207,3 +207,19 @@ The next implementation unit must be a separate SQL-authoritative payroll comman
 5. exposes parity/preflight results before any controlled cutover.
 
 The command path must not be enabled until canonical employee identity reconciliation, policy snapshot semantics, adjustment accounting treatment, concurrency tests, and read-only JSON/SQL parity checks are complete. Existing JSON routes remain unchanged until that gate is met.
+
+## Canonical employee identity checkpoint (2026-12-23)
+
+The employee identity path was inspected across the commission router, account/employment migrations, and payroll preparation route:
+
+- Commission employment and role-history records use `employee_id` that references `app_accounts.id`; the commission router joins `staff_employment_records`, `staff_role_assignments`, and `app_accounts` on that same ID.
+- Commission earnings also store that employee ID as text. The earnings table currently does not declare a direct foreign key to `app_accounts`; eligibility calculation verifies the account through the employment/role joins.
+- Legacy JSON payroll preparation uses `db.accounts[].id` as each payroll line's `user_id`. The SQL mirror stores those lines inside `finance_payroll_runs.lines_json`; it does not normalize the payee into a foreign-keyed payroll line.
+- The existing pure preflight `inspectPayrollPayeeIdentitySnapshot` can compare every legacy payroll `user_id` against a separately supplied canonical account-ID set and report missing, malformed, or duplicate IDs. It does not itself prove that the canonical backfill set is complete or perform a write.
+- The account/session migration explicitly describes itself as a draft for a future controlled cutover, and the employment/role migrations intentionally do not infer historical data. Source code and migration files do not prove those migrations have been applied in any live database.
+
+### Identity decision
+
+The SQL settlement command can use `app_accounts.id` as the canonical employee key only after a read-only reconciliation proves that each legacy payroll line `user_id`, each commission earning `employee_id`, and each audited employment record resolve to the same canonical account row. Do not join by email, phone, display name, current role, or account creation date. Do not add a payroll-line foreign key or wire a settlement route until that reconciliation and the actual deployed-schema check are complete.
+
+This narrows the implementation blocker: the repository already has a common intended ID namespace, but it does not yet prove complete legacy-to-canonical identity parity or production migration state. The next safe code unit is therefore an aggregate-only identity parity report/test over explicit snapshots, not a live payroll settlement route.

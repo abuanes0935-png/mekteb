@@ -10,7 +10,8 @@ The Express `POST /api/payroll/runs/:id/pay` handler in `server.ts` remains JSON
 - It changes the run to `paid`, sets actor/time, marks each line paid, and appends staff notifications in the loaded JSON state.
 - It creates a JSON aggregate expense when no exact `PAYROLL:<runId>` reference exists.
 - It calls `saveDb()` before returning the successful response.
-- It starts `upsertSqlPayrollRun(run)` asynchronously after JSON persistence; it does not mirror the aggregate ledger in that route.
+- After JSON persistence, it now starts `syncSqlPayrollRunAndLedger(run, payrollLedger)` asynchronously, where `payrollLedger` is the matching `PAYROLL:<runId>` expense from the same loaded JSON snapshot. The SQL payroll-run row and matching aggregate ledger row are committed or rolled back together, and the helper rejects a positive paid run without a ledger row or with a mismatched amount.
+- This improves SQL mirror completeness but does not make the JSON state transition atomic with SQL. The HTTP response still does not wait for the SQL mirror, and a JSON save can succeed while the asynchronous SQL transaction fails.
 - It does not read or require a client idempotency key, and a repeat request after success receives a bad-request response because the run is no longer approved.
 
 ## Existing reusable work is not a live route guarantee

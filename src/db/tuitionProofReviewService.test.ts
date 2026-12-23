@@ -135,6 +135,8 @@ test('approves a pending proof atomically against its one monthly charge', async
   assert.ok(fake.calls.some((call) => call.sql.includes('INSERT INTO tuition_payment_allocations')));
   assert.ok(fake.calls.some((call) => call.sql.includes("SET status = 'paid'")));
   assert.ok(fake.calls.some((call) => call.sql.includes('INSERT INTO finance_transactions')));
+  const ledgerInsert = fake.calls.find((call) => call.sql.includes('INSERT INTO finance_transactions'));
+  assert.equal(ledgerInsert?.values[6], `TUITION:${result.paymentId}`);
   assert.equal(fake.calls.filter((call) => call.sql.includes('INSERT INTO tuition_payment_audit_events')).length, 2);
   assert.ok(fake.calls.some((call) => call.sql.includes('UPDATE tuition_payment_proofs')));
   assert.ok(fake.calls.some((call) => call.sql.includes('UPDATE finance_idempotency_keys')));
@@ -256,4 +258,12 @@ test('rejects invalid receipt year and unsafe ledger amounts before posting', as
     proofId: 'proof-1', reviewerId: 'finance-1', decision: 'approved', receiptYear: '2026',
   }), /TUITION_AMOUNT_EXCEEDS_SAFE_LEDGER_PRECISION/);
   assert.equal(unsafe.calls.some((call) => call.sql.includes('INSERT INTO tuition_payments')), false);
+
+  const centLoss = new FakeClient();
+  centLoss.proofRow.amount = '90071992547409.90';
+  centLoss.chargeAmount = '90071992547409.90';
+  await assert.rejects(() => reviewTuitionPaymentProof(asClient(centLoss), {
+    proofId: 'proof-1', reviewerId: 'finance-1', decision: 'approved', receiptYear: '2026',
+  }), /TUITION_AMOUNT_EXCEEDS_SAFE_LEDGER_PRECISION/);
+  assert.equal(centLoss.calls.some((call) => call.sql.includes('INSERT INTO tuition_payments')), false);
 });

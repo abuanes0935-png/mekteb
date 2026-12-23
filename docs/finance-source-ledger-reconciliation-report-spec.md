@@ -116,8 +116,9 @@ The payroll write path only creates a ledger expense when the aggregate net amou
 
 The payroll payment handler and the SQL mirror path have different responsibilities:
 
-- `POST /api/payroll/runs/:id/pay` marks the run paid, creates the aggregate `PAYROLL:<run.id>` expense in the JSON `financeTransactions` collection when the total is positive, persists the JSON snapshot, and asynchronously calls `upsertSqlPayrollRun(run)`.
-- That handler does not directly call `upsertSqlFinanceTransaction` for the generated payroll expense. Therefore the SQL reconciliation endpoint can temporarily show the paid run without its ledger row.
+- `POST /api/payroll/runs/:id/pay` marks the run paid, creates the aggregate `PAYROLL:<run.id>` expense in the JSON `financeTransactions` collection when the total is positive, and persists the JSON snapshot.
+- Follow-up hardening now passes the matching payroll expense to `syncSqlPayrollRunAndLedger(run, payrollLedger)`. The SQL payroll-run mirror and aggregate ledger entry are therefore committed or rolled back together; the helper rejects a positive paid run without a matching ledger entry and rejects an amount mismatch.
+- This remains an asynchronous mirror after the JSON write, not an atomic JSON-plus-SQL payment command. The SQL reconciliation endpoint may still observe a temporary gap or a failed mirror until a later sync succeeds.
 - This is not necessarily a permanently missing mirror: the authorized all-payroll `GET /api/payroll`, `GET /api/finance/transactions`, and `GET /api/finance/overview` paths call `syncFinanceSnapshotToSql`, which also iterates the JSON finance transactions. The SQL reconciliation endpoint deliberately does not invoke that synchronization, so it reports the SQL mirror as it currently exists.
 - The snapshot sync is sequential and fails on the first SQL write error; it is not one SQL transaction across all collections. Do not interpret a partially completed sync as a complete mirror. The Finance transactions and overview handlers have fallback/error handling, but the SQL reconciliation endpoint remains a read-only observer.
 - `finance_payroll_runs.month` is unique. The current snapshot sync now runs an identity-only preflight before any SQL writes; malformed/duplicate run IDs or months stop the sync.
@@ -175,3 +176,27 @@ Do not wire SQL idempotency into the current JSON-first route as a superficial p
 ### Decision
 
 This assessment is documentation-only. No route behavior was changed because the current JSON-first source-of-truth boundary cannot safely be repaired by adding the SQL idempotency helper alone. The next implementation step is to design and test the selected authority/outbox boundary before wiring the pay endpoint. No migration, production database operation, deployment, or merge was performed.
+
+## Unavailable ledger classification — 2026-12-20
+
+- A source payment without a matching ledger row is marked `missing_ledger` only when the ledger collection was successfully read.
+- If the ledger collection is unavailable, the payment is marked `review_required`; absence cannot be established from an unreadable source.
+- Added a pure unit test for this case. No database or live route behavior was changed.
+
+## Unavailable-source ledger classification — 2026-12-20
+
+- When a source collection is explicitly unavailable in a snapshot, ledger rows carrying that source prefix are classified as `review_required`, not `orphan_ledger`.
+- An orphan conclusion requires the corresponding source collection to have been successfully read. An unavailable source cannot establish that a source record does not exist.
+- This prevents incomplete PostgreSQL tuition coverage from generating false orphan findings for legacy `TUITION:` ledger rows.
+- Added a deterministic unit test covering unavailable Tuition, Exam, and Payroll sources. The report remains read-only.
+
+## Reconciliation preflight hardening — 2026-12-20
+
+- Exact-reference collisions in the source collections are now surfaced as duplicate-source discrepancies instead of allowing multiple source rows to appear individually matched against one ledger row.
+- ETB-to-cents conversion now rejects values outside JavaScript's safe-integer range. Payroll aggregation checks each running total, so unsafe arithmetic is classified as review required rather than compared using a rounded/unsafe amount.
+- A paid payroll run with an empty line collection is review required; it is not silently treated as a zero-value payroll run.
+- Added deterministic tests for duplicate source references, unsafe payroll arithmetic, and empty paid payroll lines.
+- These changes are confined to the pure reconciliation engine and tests. They do not read or change production data, trigger synchronization, or repair ledger entries.
+
+- ETB amount validation now rejects sub-cent values rather than rounding them into a valid ledger amount. Negative tuition amounts are review-required as well; they are not treated as matched or missing-ledger records.
+- Added tests for tuition source amounts with fractional cents and negative values. These remain pure, read-only reconciliation checks.

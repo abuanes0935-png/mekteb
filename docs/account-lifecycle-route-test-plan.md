@@ -37,7 +37,7 @@ Use an ephemeral Express HTTP server, following the pattern in `server/staffAtte
 
 ## Current known gap
 
-As of the branch revision on which this plan is added, the repository has SQL account/session tests and HTTP tests for the extracted staff-attendance QR router, but no dedicated HTTP test for the JSON account-management routes. Do not infer JSON route correctness from SQL tests. Do not change hard-delete semantics or claim the lifecycle is fully verified until the route-level tests exist and pass.
+The account `PATCH` route has dedicated HTTP tests in `src/shared/accountPatchRouter.test.ts`. The legacy `DELETE /api/users/:id` compatibility route has been extracted to `src/shared/accountDeleteRouter.ts`, with isolated HTTP tests in `src/shared/accountDeleteRouter.test.ts`. These tests cover deactivation, access revocation, history preservation, unauthorized access, protected accounts, and missing accounts. Run `npm run test:account-delete-router` and the full acceptance gates before claiming the route is verified.
 
 ## Safety boundary
 

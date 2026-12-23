@@ -25,10 +25,16 @@ test('signs and verifies a v2 session token with the expected payload', () => {
 
 test('rejects expired tokens, wrong secrets and modified signatures', () => {
   const token = signSignedSessionToken(payload, secret);
+  assert.equal(verifySignedSessionToken(token, secret, payload.exp), null);
   assert.equal(verifySignedSessionToken(token, secret, payload.exp + 1), null);
   assert.equal(verifySignedSessionToken(token, 'different-secret', payload.iat + 1), null);
   const tampered = token.slice(0, -1) + (token.endsWith('a') ? 'b' : 'a');
   assert.equal(verifySignedSessionToken(tampered, secret, payload.iat + 1), null);
+});
+
+test('rejects tokens whose issue time is in the future', () => {
+  const futureToken = signSignedSessionToken({ ...payload, iat: payload.iat + 10_000, exp: payload.exp + 10_000 }, secret);
+  assert.equal(verifySignedSessionToken(futureToken, secret, payload.iat + 9_999), null);
 });
 
 test('rejects malformed identity, role, password version, timestamps and token IDs', () => {

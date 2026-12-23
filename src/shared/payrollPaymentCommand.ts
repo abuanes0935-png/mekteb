@@ -4,6 +4,8 @@ export interface PayrollPayCommandLine {
   user_id: string;
   base_cents: number;
   bonuses_cents: number;
+  registration_commission_cents: number;
+  performance_commission_cents: number;
   deductions_cents: number;
   net_cents: number;
 }
@@ -51,7 +53,7 @@ export function buildPayrollPayCommand(input: {
   const idempotencyKey = input?.idempotencyKey;
   if (typeof idempotencyKey !== 'string' ||
       !/^[A-Za-z0-9_-]{16,200}$/.test(idempotencyKey)) {
-    throw new Error('A high-entropy URL-safe idempotency key of 16 to 200 characters is required.');
+    throw new Error('A URL-safe idempotency key of 16 to 200 characters is required.');
   }
 
   const run = input?.run as Record<string, unknown> | null;
@@ -84,15 +86,31 @@ export function buildPayrollPayCommand(input: {
 
     const baseCents = toCents(line.base, `Payroll line ${index + 1} base`);
     const bonusesCents = toCents(line.bonuses, `Payroll line ${index + 1} bonuses`);
-    const deductionsCents = toCents(line.deductions, `Payroll line ${index + 1} deductions`);
+    // Commission fields are optional for legacy approved runs; absent values are zero.
+    const registrationCommissionCents = line.registration_commission === undefined
+      ? 0 : toCents(line.registration_commission, `Payroll line ${index + 1} registration commission`);
+    const performanceCommissionCents = line.performance_commission === undefined
+      ? 0 : toCents(line.performance_commission, `Payroll line ${index + 1} performance commission`);
+    const hasCommissionBreakdown = line.registration_commission !== undefined ||
+      line.performance_commission !== undefined || line.commission_deductions !== undefined;
+    const deductionsValue = line.commission_deductions ?? line.deductions;
+    const deductionsCents = toCents(deductionsValue, `Payroll line ${index + 1} deductions`);
     const netCents = toCents(line.net, `Payroll line ${index + 1} net`);
-    const grossCents = baseCents + bonusesCents;
-    if (!Number.isSafeInteger(grossCents) || grossCents < deductionsCents || grossCents - deductionsCents !== netCents) {
+    const grossCents = baseCents + bonusesCents + registrationCommissionCents + performanceCommissionCents;
+    const commissionCents = registrationCommissionCents + performanceCommissionCents;
+    if (!hasCommissionBreakdown && deductionsCents > 0) {
+      throw new Error(`Payroll line ${index + 1} has legacy deductions with no verified commission balance.`);
+    }
+    if (!Number.isSafeInteger(grossCents) || !Number.isSafeInteger(commissionCents) ||
+        hasCommissionBreakdown && deductionsCents > commissionCents ||
+        grossCents < deductionsCents || grossCents - deductionsCents !== netCents) {
       throw new Error(`Payroll line ${index + 1} net does not reconcile to base, bonuses, and deductions.`);
     }
     totalCents += netCents;
     if (!Number.isSafeInteger(totalCents)) throw new Error('Payroll total exceeds the safe integer-cent range.');
     lines.push({ user_id: userId, base_cents: baseCents, bonuses_cents: bonusesCents,
+      registration_commission_cents: registrationCommissionCents,
+      performance_commission_cents: performanceCommissionCents,
       deductions_cents: deductionsCents, net_cents: netCents });
   }
 

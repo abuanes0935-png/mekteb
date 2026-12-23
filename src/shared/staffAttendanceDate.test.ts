@@ -16,3 +16,10 @@ test('rejects invalid instants', () => {
   assert.equal(getStaffAttendanceDate('not-a-date'), null);
   assert.equal(getStaffAttendanceDate(Number.NaN), null);
 });
+
+test('handles Addis Ababa month and year boundaries', () => {
+  assert.equal(getStaffAttendanceDate('2026-12-31T20:59:59.000Z'), '2026-12-31');
+  assert.equal(getStaffAttendanceDate('2026-12-31T21:00:00.000Z'), '2027-01-01');
+  assert.equal(getStaffAttendanceDate('2027-01-31T20:59:59.000Z'), '2027-01-31');
+  assert.equal(getStaffAttendanceDate('2027-01-31T21:00:00.000Z'), '2027-02-01');
+});

@@ -83,3 +83,73 @@
 - የሚና ብቁነት ሙከራዎች ተጨምረዋል። የSQL ማይግሬሽንም በተለየ ጊዜያዊ PostgreSQL ላይ እንዲፈተሽ በCI ተያይዟል።
 
 **የደህንነት ገደብ፦** ይህ የማይግሬሽን ፋይል ረቂቅ ነው። በቀጥታ ዳታቤዝ ላይ አልተፈጸመም። የስካን አገልግሎት፣ የQR ማስተዳደሪያ መጨረሻ ነጥቦች፣ የግብይት ውስጥ የመግቢያ/መውጫ አፈጻጸምና የድግግሞሽ መከላከያ ገና አልተገነቡም።
+
+## የተጨማሪ የደህንነት ግምገማ — 2026-12-21
+
+የአሁኑ SQL QR አገልግሎትና router ኮድ በድጋሚ ተመርምሯል።
+
+- የQR ጥሬ ሚስጥር 256-bit ዘፈቀደ ነው፤ DB ውስጥ SHA-256 hash ብቻ ይቀመጣል።
+- የስካን ሂደት መጀመሪያ credential ይፈልጋል፣ ከዚያ account ይቆልፋል፣ በመጨረሻ credential እንደገና በlock ያረጋግጣል። ይህ ከaccount deactivation/role change ጋር የlock ቅደም ተከተልን ይጠብቃል።
+- በአንድ ሠራተኛ በአንድ ቀን አንድ መዝገብ ብቻ እንዲኖር DB unique constraint አለ፤ ተደጋጋሚ check-in የቀድሞውን መዝገብ አይቀይርም።
+- Check-out ያለ check-in አይፈቀድም፤ የመውጫ ሰዓት ከመግቢያ ሰዓት በፊት እንዳይሆን DB ይከላከላል።
+- የቀን ስሌት በserver-side Africa/Addis_Ababa timezone ይደረጋል።
+- የQR ማስተዳደር መጨረሻ ነጥቦች owner/admin ብቻ ይፈቅዳሉ፤ SQL ውስጥም actor ንቁነትና ሚና እንደገና ይረጋገጣሉ።
+- የስካን ምላሽ የሠራተኛ ID አያሳይም፤ የተሳሳተ token ምላሽም አጠቃላይ ነው።
+
+### ያልተዘጉ የማስጀመሪያ መስፈርቶች
+
+1. Rate limiter አሁን process-local ነው። ብዙ server instance ሲኖሩ ወይም server ሲrestart የጥያቄ ቆጠራው አይጋራም፤ ከማስጀመር በፊት Redis ወይም ተመሳሳይ shared limiter ያስፈልጋል።
+2. የAttendance ገጽ የQR ማስተዳደር፣ ማሳያ/ማተሚያ እና scanner UI አሁንም አልተገነቡም።
+3. የQR router በSTAFF_ATTENDANCE_QR_SQL_ENABLED=true ብቻ ይነሳል፤ ከዚያም stable SESSION_SECRET እና SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE=true ይፈልጋል። ዋናው account/session ሂደት እስካሁን JSON ላይ ስለሚመሠረት እነዚህን flag-ዎች ማንቃት አይፈቀድም።
+4. የQR የማይግሬሽን ስክሪፕቶች በCI disposable PostgreSQL ላይ ተፈትሸዋል፤ ይህ የproduction DB ማይግሬሽን መፈጸሙን አያመለክትም።
+
+በcommit f7a5a538c64a35e383e229334893bb46b566ddb2 ላይ Build/typecheck እና PostgreSQL integration/migration CI jobs በተሳካ ሁኔታ አልፈዋል። ይህ የCI ማረጋገጫ ብቻ ነው፤ QR feature በproduction ላይ አልተከፈተም፣ ማይግሬሽንም አልተፈጸመም።
+
+## Attendance UI ውህደት ምርመራ — 2026-12-21
+
+የነባሩ `src/pages/AttendancePage.tsx` እና QR router የauth መንገዶች ተነጻጽረዋል።
+
+- AttendancePage የነባሩ `apiFetch` ይጠቀማል፤ ይህ `alfewz_portal_token` የJSON session token ወደ Authorization header ይልካል።
+- QR router ግን `server.ts` ውስጥ `requireSqlAuth` ተጠቅሞ ብቻ ይጫናል፤ `resolveSqlSessionFromToken` የSQL `app_sessions` መዝገብ ይፈልጋል።
+- QR router የሚነሳው `STAFF_ATTENDANCE_QR_SQL_ENABLED=true` ሲሆን ብቻ ነው፤ ይህም `SQL_ACCOUNT_SESSION_CUTOVER_COMPLETE=true` እና የተዘጋጀ `SESSION_SECRET` ይጠይቃል።
+- ስለዚህ አሁን UI ላይ QR API ጥሪ ማከል በነባሩ JSON token 401 እንዲመልስ ያደርጋል፤ ወይም feature gate ስለተዘጋ መንገዱ 404 ይሆናል።
+
+### የውህደት ቅድመ-ሁኔታዎች
+
+1. ሁሉም የlogin አይነቶች፣ logout፣ password rotation፣ account/role lifecycle እና middleware በአንድ የተፈተሸ SQL session authority ላይ መጠናቀቅ።
+2. በstaging ላይ የaccount identity reconciliation፣ backup/restore ሙከራ እና SQL session end-to-end ማረጋገጫ።
+3. ከዚያ በኋላ QR admin UI (roster/issue/rotate/revoke/one-time token display) እና scanner UI በrole-gated መንገድ ማከል።
+4. QR token በአንድ ጊዜ ብቻ ማሳየት፤ browser storage፣ logs፣ analytics ወይም error reports ውስጥ እንዳይቀመጥ ማረጋገጥ።
+5. ብዙ server instance ከተጠቀሙ shared rate limiter ማዘጋጀትና የscanner device authorization/physical access ሂደት መግለጽ።
+
+ይህ ምርመራ ስለሆነ UI ወይም auth cutover አልተቀየረም። በአሁኑ የauth ሁኔታ ውስጥ UI ማያያዝ የማይሰራ ወይም የተሳሳተ session የሚጠቀም ባህሪ ሊፈጥር ስለሚችል በደህንነት ምክንያት ተቆጥቧል።
+
+## የSQL account/session cutover የመግቢያ መንገዶች ኦዲት — 2026-12-21
+
+በserver.ts ውስጥ የauth መንገዶችና middleware በቅርብ ተከታትለዋል። SQL session resolver መኖሩ ብቻ የSQL auth cutover እንደተፈጸመ አያሳይም። ዋናው middleware አሁንም JSON loadDb/resolveSessionFromToken ይጠቀማል፤ requireSqlAuth በQR router ላይ ብቻ ተጠቅሟል።
+
+### በአሁኑ ጊዜ የተረጋገጡ የJSON-authoritative መንገዶች
+
+- POST /api/auth/login — account/password ከdb.accounts ይፈትሻል፤ registerSession() የJSON db.sessions ይፈጥራል እና saveDb() ይጠራል። SQL app_sessions አይፈጥርም።
+- POST /api/auth/student-pin-login — student ID/PIN ከJSON account ይፈትሻል፤ JSON session ይመዘግባል።
+- POST /api/auth/login-link እና /api/auth/student-link — portal link/account መረጃ በJSON ላይ ይመሠረታል፤ session በJSON registerSession() ነው።
+- POST /api/auth/firebase — Firebase identity ከተረጋገጠ በኋላ JSON account ይፈልጋል/ይፈጥራል እና JSON session ይመዘግባል።
+- POST /api/auth/admin-transfer-login — transfer-code/account ሁኔታን በJSON ይጠቀማል፤ session በJSON ይመዘገባል።
+- POST /api/auth/logout — token ከdb.sessions ይሰርዛል እና JSON ይቀመጣል፤ revokeSqlAppSession() አይጠራም።
+- POST /api/auth/admin-security/password — requireAuth የJSON session ይጠቀማል፤ JSON password/session cutoff ይቀይራል፣ SQL password hash እና SQL sessions በአንድ transaction አያዘምንም።
+- POST /api/auth/admin-security/revoke-all — JSON session/link ይሰርዛል እና JSON revocation cutoff ያዘምናል፤ SQL sessions በቀጥታ አይሰርዝም።
+
+### ያሉ የSQL መሠረቶችና ያልተያያዙ ክፍሎች
+
+src/db/appAccount.ts ውስጥ SQL account lookup፣ normalized email lookup፣ role replacement፣ password update፣ activation/deactivation እና soft-delete አገልግሎቶች አሉ። src/db/appSession.ts ውስጥ session create/find/revoke መሠረቶች አሉ። src/db/sqlSessionAuth.ts ደግሞ signed token ከSQL account/session ጋር ያረጋግጣል። ነገር ግን እነዚህ መሠረቶች ከላይ በተዘረዘሩት live login/logout/password መንገዶች ጋር አልተያያዙም።
+
+### የcutover የማይዘለሉ መስፈርቶች
+
+1. ሁሉም login issuer-ዎች (password፣ student PIN፣ portal link፣ Firebase፣ admin transfer) በአንድ የSQL session creation እና account authority ላይ መዋሃድ።
+2. ዋናው requireAuth middleware ወደ SQL session resolver በተቆጣጠረ እና በstaging በተፈተሸ መንገድ መቀየር፤ role selection እና exclusive-admin ገደቦች እንዳይዳከሙ ሙከራ ማድረግ።
+3. Logout፣ password rotation፣ revoke-all፣ account deactivation/deletion፣ role changes እና login-link መፍጠር/መሻር በSQL transaction ውስጥ እንዲጣጣሙ ማድረግ።
+4. Student PIN እና portal-link መለያዎች በSQL ውስጥ በትክክል መወከላቸውን እና brute-force መከላከያዎች በብዙ instance የሚሰሩ መሆናቸውን ማረጋገጥ።
+5. JSON እና SQL መለያዎች መካከል duplicate email/ID፣ role mismatch፣ inactive/deleted accounts፣ password hash compatibility እና orphan sessions የሚፈትሽ read-only reconciliation report ማዘጋጀት።
+6. Staging backup/restore፣ የሁሉም login ዓይነቶች E2E፣ logout/revoke/password-change concurrency፣ role change፣ deactivation እና rollback ሙከራዎች ከተሳኩ በኋላ ብቻ cutover መፍቀድ።
+
+የውሳኔ ማስታወሻ፦ በዚህ review ደረጃ የauth መንገዶችን በከፊል ወደ SQL አልቀየርኩም። ከላይ ያሉት መንገዶች በአንድ ጊዜ ካልተቀየሩ አንዳንድ ተጠቃሚዎች 401/403 ሊያጋጥማቸው፣ logout በአንዱ store ብቻ ሊሰራ ወይም የተሰረዘ session በሌላ store ሊቀጥል ይችላል። ይህ የኦዲት ሰነድ ማሻሻያ ብቻ ነው፤ auth cutover፣ migration ወይም production ለውጥ አይደለም።

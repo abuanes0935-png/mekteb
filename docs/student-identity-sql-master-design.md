@@ -542,3 +542,91 @@ No production data was queried or changed. No migration was created or applied.
 The parent-domain preflight now includes the canonical JSON `payrollRuns` collection. It checks exact account references for each run's required `prepared_by`, nullable `approved_by` and `paid_by`, and every nested `lines[].user_id`. A missing/non-array `lines` field or malformed line fails closed; an empty line array and explicitly null optional actors are valid. This preserves the identity trail for payroll preparation, approval, payment, and each staff payee without reconstructing payroll history from adjustment rows.
 
 The payroll preflight is aggregate-only and does not expose account IDs or compensation values. Payroll amount/status/date validation remains a separate domain audit; this check establishes only parent identity integrity. No production data was queried or changed and no migration was created or applied.
+
+## Student/account preflight regression coverage — 2026-12-21
+
+Expanded `src/db/studentAccountIdentityPreflight.test.ts` with synthetic fixtures for bidirectional disagreement (student `user_id` and account `student_id` point to different accounts), one account claimed by multiple students, one student claimed by multiple accounts, and whitespace-padded ownership identifiers. The preflight remains counts-only and read-only; no student or account identifiers are emitted. These tests strengthen the legacy-link exception detection but do not create a canonical SQL student table or establish production parity.
+
+
+## Student master preflight field-coverage hardening — 2026-12-21
+
+Extended `inspectLegacyStudentMaster` and its synthetic regression tests to cover fields that were present in the `Student` interface but were not previously part of the focused preflight's validation gate:
+
+- Required profile strings now reject blank/whitespace-only `phone` and `source` values (not just wrong types).
+- Optional workflow text fields (`website_reply`, `website_replied_by`, `website_trial_link`, `remaining_lessons`, preferred-time fields, and leave metadata) reject non-string values while preserving nullable legacy text.
+- Optional lifecycle timestamps (`website_replied_at`, `left_at`, `approved_at`) are checked with the same strict calendar-date validation used for existing timestamps.
+- `fee_amount_etb` must be non-negative, finite, safely representable in integer cents, and not contain fractional-cent values before a future SQL NUMERIC conversion.
+
+The new counters are aggregate-only and participate in `safeToApply`. These checks validate shape and basic precision only; they do not establish staging distributions, parent-ID completeness beyond the existing supplied sets, or production parity. No migration or production access was performed.
+
+
+### Student referrer and registrar parent-ID preflight — 2026-12-21
+
+A follow-up comparison of the actual `Student` interface with `inspectStudentParentDomains` found that `referrer_id` and `registered_by` were type-checked by the student-master preflight but were not yet reconciled against the account parent ID set. Added exact-ID account-reference checks for both fields, allowing explicit null values as the current interface does. No role restriction is inferred because the live source does not establish one universal role for either relationship.
+
+Synthetic tests now cover valid account links, missing referrer IDs and malformed registrar IDs. The checks remain aggregate-only; they expose counts, not source identifiers. This closes that specific parent-link coverage gap but does not establish a complete staging or production snapshot reconciliation. No migration or production access was performed.
+
+
+### Website reply actor parent-reference preflight — 2026-12-21
+
+A source-route audit confirmed that `website_replied_by` is populated with the authenticated account ID (`user.id` / staff `userId`) by the website reply endpoint and support-call reply flows. It is therefore an account reference, unlike a free-form display label. The read-only student parent-domain preflight now checks every non-null `Student.website_replied_by` against the account ID domain. Null remains valid for unreplied or legacy records. This check does not impose a role restriction because the reviewed writers establish account identity but do not establish one universal role for every reply path. A missing actor account blocks `safeToApply`. No schema migration, production query, or data mutation was performed.
+
+
+### Student runtime date and paid-month input hardening — 2026-12-21
+
+The student route sanitizer audit found two normalization hazards: JavaScript date parsing can normalize impossible calendar dates (for example, a day beyond the month's length), and paid-month input was truncated, allowing fractional values to become integers silently. The shared server-side student sanitizers now round-trip-check the parsed ISO calendar date and accept paid months only as safe integers in the existing 0–120 range. Invalid values return null rather than being persisted as normalized dates or truncated counts. The read-only master preflight already rejects impossible dates and non-integer paid-month values. No production data or schema was changed.
+
+
+### Student API parent-reference validation — 2026-12-21
+
+The student create and update routes now validate supplied referral account IDs against the current account ID set before persisting them. Registration and update accept an omitted, null, or empty referral as an intentional no-referrer value; malformed or unknown non-empty IDs return HTTP 400. The update route also validates a supplied non-empty leave-reason ID against the leave-reason set before changing a student to `left`, and uses the normalized ID for both storage and penalty lookup. Referral references remain unrestricted by account role because the current business rules and writer paths do not establish one universal allowed role. These are API input checks against the currently loaded JSON domain; they do not constitute SQL foreign keys or a migration. No production data or schema was changed.
+
+
+### Student API route follow-up audit — 2026-12-21
+
+A follow-up source review of `POST /api/students` and `PATCH /api/students/:id` confirmed that the current branch contains the referral-account and leave-reason checks described above. The PATCH leave-reason check runs before status mutation and the normalized ID is used for the leave record and penalty lookup.
+
+Two remaining API hardening items were identified but deliberately not changed in this pass:
+
+- Supplied non-empty `group_id` and `course_id` values that do not resolve are currently converted to null. This can silently turn a malformed assignment into an unassigned student instead of returning HTTP 400.
+- Several text fields call `.trim()` directly (`full_name`, `phone`, `source`, `remaining_lessons`, `leave_note`, and preferred-time note). A non-string JSON value may throw or be stored without the intended type validation, depending on the field and path.
+
+The repository currently has no clearly isolated HTTP test harness for these student routes comparable to the account and QR route tests. These remaining changes should be implemented with extracted, testable request validators and direct route tests rather than broad edits to `server.ts` without regression coverage. No source behavior, database, or production data was changed by this audit.
+
+
+### Student API payload validation hardening — 2026-12-21
+
+The student create and update handlers now run a shared payload type validator before accessing text fields or performing route mutations. It rejects non-object request bodies, non-string values for student text and reference-ID fields, and missing/blank supplied student names. Optional text/reference fields may still be null where the route supports clearing them.
+
+Both create and update now reject unknown non-empty group and course IDs with HTTP 400 rather than silently converting those IDs to null. Explicit null or empty group/course values retain the existing clear/unassigned semantics. The update route validates these references before changing status, referral bonuses, leave penalties, or student fields.
+
+Added `src/shared/studentApiValidation.ts` and focused tests, plus an npm test script and CI step. The latest CI run for this work is pending; no passing result is claimed yet. These checks validate the current JSON-backed routes only. They do not create SQL student foreign keys, move route authority, or modify production data.
+
+
+The group/course reference checks were subsequently extracted into `validateStudentReferenceIds`, shared by the create and update handlers. Its tests cover valid trimmed IDs, explicit clears, and unknown group/course IDs independently. The CI run for the current follow-up commit has not yet been returned; this is not yet a verified green build.
+
+
+### Student API date/time and numeric payload validation — 2026-12-21
+
+The shared `validateStudentApiPayload` guard now also rejects non-string values for `start_date`, `preferred_start_time`, and `preferred_end_time`, and rejects object/array/boolean values for `paid_months` and `fee_amount_etb`. Numeric values and numeric form strings remain accepted here; domain range, date-calendar, time-format, and cent-precision rules continue to be enforced by the existing sanitizers and master preflight rather than this shape validator. Regression tests cover malformed date/time values and invalid numeric JSON types.
+
+The validator remains wired into the existing JSON-backed `POST /api/students` and `PATCH /api/students/:id` handlers. The latest branch head at this documentation update is `f1d1d48fd7ad903c5726e009273f2beb0991623e`; its CI run `50773224851` completed successfully for both `verify` and `postgres-migration-smoke`. This is a unit/type-validation and migration-smoke result, not direct HTTP integration coverage of the student endpoints.
+
+### Remaining student API verification work
+
+- Add direct HTTP tests against the actual `POST /api/students` and `PATCH /api/students/:id` route implementations, including authorization ordering and proof that rejected payloads cause no student, payroll, notification, or SQL-mirror side effects.
+- Preserve the existing authorization contract while extracting test seams; do not test a duplicate or test-only route and describe it as coverage of the live endpoints.
+- Keep the student master in JSON authority until the canonical SQL schema, relationship reconciliation, transaction boundaries, staging rehearsal, and explicit production approval are complete.
+
+No SQL student table or migration was created or applied. No production database or records were accessed or changed, and PR #5 remains draft and unmerged.
+
+
+### Student route HTTP-test seam review — 2026-12-21
+
+A focused inspection of the actual inline Express handlers confirms that extracting only the payload validator would not constitute HTTP coverage of the live routes. The current behavior that route tests must preserve is:
+
+- `POST /api/students`: `requireAuth` runs first, then registration/lead permission is checked (403) before payload validation (400). After validation, it reads the JSON store, validates enrollment/referral/group/course data, creates the student, pushes admin/owner notifications, saves JSON, and starts a best-effort SQL tuition mirror.
+- `PATCH /api/students/:id`: `requireAuth` runs first, then payload validation currently occurs before loading the student or evaluating field-level permissions. Consequently malformed payloads can return 400 before a missing-student 404 or an authorization 403; changing this order would be an API behavior change. After the permission checks it may alter student status, payroll adjustments, notifications, meeting assignments, login-link/session state, save JSON, and start best-effort SQL mirrors.
+- These handlers close over numerous application-specific permission, sanitizer, notification, persistence, and SQL-mirror functions in `server.ts`. A narrow route factory needs explicit dependency injection for those functions and must be mounted by the production server; a parallel test-only endpoint would not test the actual implementation.
+
+The next implementation should extract the actual POST/PATCH handlers behind a shared router factory, inject the current production functions unchanged, mount that factory at the existing `/api/students` path, and add ephemeral-server HTTP tests for authorization ordering, malformed payloads, valid creation/update, unknown references, and no mutation/side effects on rejection. Side-effect assertions should include save calls, payroll adjustments, notifications, meeting assignments, login-link/session state, and SQL mirror invocation. The refactor should not alter the current JSON source of truth or the existing asynchronous mirror semantics. This review did not change runtime code; no production data or database was accessed.

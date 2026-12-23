@@ -8,6 +8,7 @@ import {
   replaceSqlAppAccountRoles,
   setSqlAppAccountActive,
   softDeleteSqlAppAccount,
+  updateSqlAppAccountPassword,
 } from './appAccount.ts';
 
 function fakeClient(handler: (sql: string, values?: unknown[]) => { rows?: unknown[]; rowCount?: number }) {
@@ -90,6 +91,51 @@ test('changing an account to student-only also revokes its staff QR credential',
   });
   assert.equal(await replaceSqlAppAccountRoles(client, 'staff-1', ['student']), true);
   assert.equal(calls.some((call) => call.sql.includes('UPDATE staff_attendance_qr_credentials')), true);
+});
+
+
+test('password rotation updates the hash and revokes all SQL sessions atomically', async () => {
+  const nextHash = 'scrypt:' + 'c'.repeat(32) + ':' + 'd'.repeat(128);
+  const { client, calls } = fakeClient((sql) => {
+    if (sql.includes('SELECT a.id')) {
+      return { rows: [{ id: 'staff-1', is_active: true, role: 'ustaz' }] };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+  assert.equal(await updateSqlAppAccountPassword(client, 'staff-1', nextHash), true);
+  const passwordUpdate = calls.find((call) => call.sql.includes('UPDATE app_accounts'));
+  assert.match(passwordUpdate?.sql ?? '', /password_hash = \$2/);
+  assert.match(passwordUpdate?.sql ?? '', /sessions_revoked_before = clock_timestamp\(\)/);
+  assert.deepEqual(passwordUpdate?.values, ['staff-1', nextHash]);
+  const sessionRevoke = calls.find((call) => call.sql.includes('UPDATE app_sessions'));
+  assert.match(sessionRevoke?.sql ?? '', /revoked_at = COALESCE/);
+  assert.deepEqual(sessionRevoke?.values, ['staff-1']);
+  assert.equal(calls.length, 3);
+});
+
+test('password rotation rejects malformed hashes and does not mutate inactive or missing accounts', async () => {
+  const invalid = fakeClient(() => ({ rows: [] }));
+  await assert.rejects(
+    () => updateSqlAppAccountPassword(invalid.client, 'staff-1', 'plaintext'),
+    /password hash is malformed/
+  );
+  assert.equal(invalid.calls.length, 0);
+
+  const inactive = fakeClient((sql) => sql.includes('SELECT a.id')
+    ? { rows: [{ id: 'staff-1', is_active: false, role: 'ustaz' }] }
+    : { rows: [], rowCount: 1 });
+  assert.equal(
+    await updateSqlAppAccountPassword(inactive.client, 'staff-1', 'scrypt:' + 'c'.repeat(32) + ':' + 'd'.repeat(128)),
+    false
+  );
+  assert.equal(inactive.calls.length, 1);
+
+  const missing = fakeClient(() => ({ rows: [] }));
+  assert.equal(
+    await updateSqlAppAccountPassword(missing.client, 'missing', 'scrypt:' + 'c'.repeat(32) + ':' + 'd'.repeat(128)),
+    false
+  );
+  assert.equal(missing.calls.length, 1);
 });
 
 test('deactivating an account revokes sessions and QR credentials', async () => {

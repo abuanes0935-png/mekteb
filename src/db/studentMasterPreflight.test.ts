@@ -148,3 +148,36 @@ test('requires nullable identity fields while allowing omitted optional identity
   assert.equal(optionalFieldsOmitted.invalidNullableIdentityReferences, 0);
   assert.equal(optionalFieldsOmitted.safeToApply, true);
 });
+
+
+test('rejects blank required profile values and malformed workflow fields', () => {
+  const result = inspectLegacyStudentMaster({
+    students: [{
+      ...validStudent,
+      phone: '   ',
+      source: '',
+      remaining_lessons: 3,
+      website_trial_link: { url: 'https://example.test' },
+    }],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidProfileFields, 1);
+  assert.equal(result.invalidWorkflowFields, 2);
+  assert.equal(result.safeToApply, false);
+});
+
+test('validates optional lifecycle timestamps and fee precision before SQL conversion', () => {
+  const result = inspectLegacyStudentMaster({
+    students: [{
+      ...validStudent,
+      approved_at: '2026-02-31T03:04:05Z',
+      left_at: 'not-a-timestamp',
+      website_replied_at: '2026-01-01T12:00:00Z',
+      fee_amount_etb: 0.001,
+    }],
+    groupIds, courseIds,
+  });
+  assert.equal(result.invalidLifecycleTimestamps, 2);
+  assert.equal(result.invalidFeeAmounts, 1);
+  assert.equal(result.safeToApply, false);
+});

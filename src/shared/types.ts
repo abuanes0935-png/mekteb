@@ -309,8 +309,14 @@ export interface PayrollRunLine {
   user_id: string;
   base: number;
   bonuses: number;
+  /** Legacy-compatible amount actually deducted from earned commission. */
   deductions: number;
   net: number;
+  registration_commission?: number;
+  performance_commission?: number;
+  requested_deductions?: number;
+  commission_deductions?: number;
+  outstanding_deductions?: number;
   paid: boolean;
   paid_at?: string | null;
 }

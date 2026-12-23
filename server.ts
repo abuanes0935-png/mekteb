@@ -1,11 +1,14 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { deactivateAccountRecord } from './src/shared/accountDeactivation.ts';
 import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
+import { calculateProtectedPayrollAmounts } from './src/shared/payrollCalculation.ts';
+import { buildPayrollPayCommand } from './src/shared/payrollPaymentCommand.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
 import { isEnrollmentType } from './src/shared/enrollmentType.ts';
+import { resolveStudentPatchAccess } from './src/shared/studentPatchAuthorization.ts';
+import { validateStudentApiPayload, validateStudentReferenceIds } from './src/shared/studentApiValidation.ts';
 import { resolveStudentAccountLink } from './src/shared/studentAccountLink.ts';
 import crypto from 'node:crypto';
 import { passwordVersionTag, signSignedSessionToken, verifySignedSessionToken } from './src/shared/signedSessionToken.ts';
@@ -85,6 +88,7 @@ import {
   upsertSqlFinanceTransaction,
   resolveStudentTuitionEtb,
   syncFinanceSnapshotToSql,
+  syncSqlPayrollRunAndLedger,
   upsertSqlAdjustment,
   upsertSqlExamPayment,
   upsertSqlPayrollRun,
@@ -95,6 +99,9 @@ import {
 import { requireAuth as requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import { canCheckOutStaffAttendance } from './src/shared/staffAttendanceRules.ts';
 import { createAccountPatchRouter } from './src/shared/accountPatchRouter.ts';
+import { createStudentRegistrationRouter } from './src/shared/studentRegistrationRouter.ts';
+import { createStudentPatchRouter } from './src/shared/studentPatchRouter.ts';
+import { createAccountDeleteRouter } from './src/shared/accountDeleteRouter.ts';
 import { SAFINAT_CHAPTERS } from './src/data/safinatChapters.ts';
 import { SAFINAT_QUESTIONS } from './src/data/safinatQuestions.ts';
 import {
@@ -110,10 +117,12 @@ import {
   submissionTarget,
 } from './src/shared/roles.ts';
 import { buildFinanceReconciliation } from './src/shared/financeReconciliation.ts';
+import { buildFinanceLedgerParityReport } from './src/shared/financeLedgerParity.ts';
 import { decodeTuitionProofImageDataUrl } from './src/shared/tuitionProofImage.ts';
 import { createSessionAuthMiddleware } from './src/shared/sessionAuthMiddleware.ts';
 import { handleTuitionProofImageRequest } from './src/shared/tuitionProofImageHandler.ts';
 import { createStaffAttendanceQrRouter } from './src/shared/staffAttendanceQrRouter.ts';
+import { createCommissionRouter } from './src/shared/commissionRouter.ts';
 import { canEndSupportCall, resolveSupportCallStudentLink } from './src/shared/supportCallStudentLink.ts';
 import { resolveSqlSessionFromToken } from './src/db/sqlSessionAuth.ts';
 import { withSqlTransaction } from './src/db/transaction.ts';
@@ -2164,6 +2173,15 @@ async function startServer() {
   // Exact-origin CORS for explicitly configured portal domains (e.g. Altcloud + VITE_API_BASE_URL)
   app.use('/api', applyConfiguredPortalCors);
 
+  // Commission SQL routes remain disabled until the additive schema migration is
+  // explicitly deployed and verified in the target environment.
+  if (process.env.AL_FALAH_COMMISSION_SQL_ENABLED === 'true') {
+    app.use('/api/commission', createCommissionRouter({
+      requireAuth,
+      withTransaction: withSqlTransaction,
+    }));
+  }
+
   // SQL-backed staff QR endpoints remain disabled until account/session cutover is prepared.
   if (process.env.STAFF_ATTENDANCE_QR_SQL_ENABLED === 'true') {
     app.use('/api', createStaffAttendanceQrRouter({
@@ -3661,27 +3679,13 @@ async function startServer() {
     sanitizeAccount,
   }));
 
-  app.delete('/api/users/:id', requireAuth, (req: AuthedRequest, res) => {
-    if (!perms.deleteAccounts(req.activeRole!)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const db = loadDb();
-    const acc = db.accounts.find((a) => a.id === req.params.id);
-    if (!acc) {
-      res.status(404).json({ error: 'Account not found' });
-      return;
-    }
-    if (acc.id === req.authUser!.id || isExclusiveAdminEmail(acc.email)) {
-      res.status(400).json({ error: 'CANNOT_DELETE_SELF' });
-      return;
-    }
-    // Keep the stable account ID and all operational history. DELETE is retained
-    // as a compatibility alias, but now performs a reversible deactivation.
-    deactivateAccountRecord(db, acc.id);
-    saveDb();
-    res.json({ ok: true, deactivated: true });
-  });
+  app.use('/api/users', createAccountDeleteRouter({
+    requireAuth,
+    loadDb,
+    saveDb,
+    canDeleteAccounts: (role) => perms.deleteAccounts(role),
+    isExclusiveAdminEmail,
+  }));
 
   app.post('/api/users/:id/login-link', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.issueUserLoginLink(req.activeRole!)) {
@@ -3826,7 +3830,8 @@ async function startServer() {
     if (raw === undefined || raw === null || raw === '') return null;
     const s = String(raw).trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
-    return Number.isNaN(Date.parse(s)) ? null : s;
+    const parsed = new Date(`${s}T00:00:00.000Z`);
+    return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== s ? null : s;
   }
 
   function sanitizeTimeHHMM(raw: unknown): string | null {
@@ -3838,10 +3843,8 @@ async function startServer() {
   function sanitizePaidMonths(raw: unknown): number | null {
     if (raw === undefined || raw === null || raw === '') return null;
     const n = Number(raw);
-    if (!Number.isFinite(n)) return null;
-    const rounded = Math.trunc(n);
-    if (rounded < 0 || rounded > 120) return null;
-    return rounded;
+    if (!Number.isSafeInteger(n) || n < 0 || n > 120) return null;
+    return n;
   }
 
   function sanitizeFeeAmountEtb(raw: unknown): number | null {
@@ -3937,365 +3940,55 @@ async function startServer() {
     return { ok: true, loginPath: issued.loginPath, expiresAt: issued.expiresAt };
   }
 
-  app.post('/api/students', requireAuth, (req: AuthedRequest, res) => {
-    const role = req.activeRole!;
-    const user = req.authUser!;
-    if (!perms.registerStudents(role) && !perms.addStudentLead(role)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const db = loadDb();
-    const {
-      full_name,
-      phone,
-      group_id,
-      course_id,
-      referrer_id,
-      source,
-      start_date,
-      paid_months,
-      enrollment_type,
-      fee_amount_etb,
-      remaining_lessons,
-      preferred_start_time,
-      preferred_end_time,
-      preferred_time_note,
-    } = req.body as Partial<Student>;
-    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
-      res.status(400).json({ error: 'Invalid enrollment type' });
-      return;
-    }
-    if (!full_name?.trim()) {
-      res.status(400).json({ error: 'Student name required' });
-      return;
-    }
-    const cleanGroupId = group_id && db.groups.some((g) => g.id === group_id) ? group_id : null;
-    const cleanCourseId = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
-    const cleanStartDate = sanitizeDateYYYYMMDD(start_date) ?? new Date().toISOString().slice(0, 10);
-    const cleanEnrollmentType = sanitizeEnrollmentType(enrollment_type);
-    const cleanPaidMonths = cleanEnrollmentType === 'trial' ? 0 : sanitizePaidMonths(paid_months);
-    const cleanPrefStart = sanitizeTimeHHMM(preferred_start_time);
-    const cleanPrefEnd = sanitizeTimeHHMM(preferred_end_time);
-    const courseObj = cleanCourseId ? db.courses.find((c) => c.id === cleanCourseId) : undefined;
-    const explicitFee = sanitizeFeeAmountEtb(fee_amount_etb);
-    const computedFeeEtb =
-      explicitFee !== null
-        ? explicitFee
-        : cleanEnrollmentType === 'trial'
-        ? 0
-        : courseObj && cleanPaidMonths !== null
-        ? (courseObj.monthly_fee_etb ?? 1500) * cleanPaidMonths
-        : null;
-
-    const student: Student = {
-      id: makeId('st'),
-      full_name: full_name.trim().slice(0, 140),
-      phone: (phone ?? '').trim().slice(0, 40),
-      group_id: cleanGroupId,
-      ustaz_id: null,
-      course_id: cleanCourseId,
-      status: 'pending',
-      referrer_id: perms.registerStudents(role) ? referrer_id || null : user.id,
-      registered_by: user.id,
-      source: (source ?? '').trim().slice(0, 120),
-      start_date: cleanStartDate,
-      paid_months: cleanPaidMonths,
-      enrollment_type: cleanEnrollmentType,
-      fee_amount_etb: computedFeeEtb,
-      remaining_lessons: (remaining_lessons ?? '').trim().slice(0, 500) || null,
-      preferred_start_time: cleanPrefStart,
-      preferred_end_time: cleanPrefEnd,
-      preferred_time_note: (preferred_time_note ?? '').trim().slice(0, 200) || null,
-      created_at: new Date().toISOString(),
-    };
-    db.students.unshift(student);
-    for (const targetRole of ['admin', 'owner'] as Role[]) {
-      pushNotification(db, {
-        target_role: targetRole,
-        title_en: `Pending student registration: ${student.full_name}`,
-        title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
-        link: '/students',
-      });
-    }
-    saveDb();
-    void upsertSqlTuitionRecord(student, db.courses, user.id).catch((err) =>
-      console.error('[cloudsql:finance:student-create]', err)
-    );
-    res.json({ student });
-  });
-
-  app.patch('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
-    const role = req.activeRole!;
-    const user = req.authUser!;
-    const db = loadDb();
-    const financeAdjustmentsToSync: PayrollAdjustment[] = [];
-    const st = db.students.find((s) => s.id === req.params.id);
-    if (!st) {
-      res.status(404).json({ error: 'Student not found' });
-      return;
-    }
-
-    const {
-      full_name,
-      phone,
-      group_id,
-      ustaz_id,
-      course_id,
-      referrer_id,
-      source,
-      status,
-      leave_reason_id,
-      leave_note,
-      start_date,
-      paid_months,
-      enrollment_type,
-      fee_amount_etb,
-      remaining_lessons,
-      preferred_start_time,
-      preferred_end_time,
-      preferred_time_note,
-    } = req.body as Partial<Student>;
-
-    if (enrollment_type !== undefined && !isEnrollmentType(enrollment_type)) {
-      res.status(400).json({ error: 'Invalid enrollment type' });
-      return;
-    }
-
-    if (status !== undefined && !isStudentStatus(status)) {
-      res.status(400).json({ error: 'Invalid student status' });
-      return;
-    }
-
-    const ownSupervisorGroup =
-      role === 'supervisor' &&
-      ((st.group_id && db.groups.some((g) => g.id === st.group_id && g.supervisor_id === user.id)) ||
-        st.registered_by === user.id);
-    const ownOperatorStudent =
-      role === 'operator' &&
-      (st.registered_by === user.id || st.referrer_id === user.id || st.source === 'website');
-    const canEditFields = perms.registerStudents(role) || Boolean(ownSupervisorGroup) || Boolean(ownOperatorStudent);
-    const canEditScheduleOnly = perms.assignStudentSchedules(role);
-
-    const hasNonScheduleUpdates =
-      full_name !== undefined ||
-      phone !== undefined ||
-      group_id !== undefined ||
-      course_id !== undefined ||
-      referrer_id !== undefined ||
-      source !== undefined ||
-      start_date !== undefined ||
-      paid_months !== undefined ||
-      enrollment_type !== undefined ||
-      fee_amount_etb !== undefined ||
-      remaining_lessons !== undefined;
-
-    const hasScheduleUpdates =
-      ustaz_id !== undefined ||
-      preferred_start_time !== undefined ||
-      preferred_end_time !== undefined ||
-      preferred_time_note !== undefined;
-
-    if ((hasNonScheduleUpdates && !canEditFields) || (hasScheduleUpdates && !canEditFields && !canEditScheduleOnly)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-
-    const effectiveStatus = status && status !== st.status ? status : st.status;
-    if (ustaz_id !== undefined) {
-      const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
-      if (nextUstazId) {
-        if (effectiveStatus !== 'approved') {
-          res.status(400).json({ error: 'USTAZ_REQUIRES_FINANCE_APPROVAL' });
-          return;
-        }
-        const validUstaz = db.accounts.some(
-          (a) => a.id === nextUstazId && a.is_active && a.roles.includes('ustaz')
-        );
-        if (!validUstaz) {
-          res.status(400).json({ error: 'Valid active Ustaz account required' });
-          return;
-        }
+  app.use(createStudentRegistrationRouter({
+    requireAuth,
+    loadDb,
+    canRegisterStudents: perms.registerStudents,
+    canAddStudentLead: perms.addStudentLead,
+    validateStudentApiPayload,
+    validateStudentReferenceIds,
+    isEnrollmentType,
+    sanitizeDateYYYYMMDD,
+    sanitizeEnrollmentType,
+    sanitizePaidMonths,
+    sanitizeTimeHHMM,
+    sanitizeFeeAmountEtb,
+    makeId,
+    notifyPendingStudentRegistration: (db, student) => {
+      for (const targetRole of ['admin', 'owner'] as Role[]) {
+        pushNotification(db, {
+          target_role: targetRole,
+          title_en: `Pending student registration: ${student.full_name}`,
+          title_am: `ማጽደቅ የሚጠብቅ የተማሪ ምዝገባ፦ ${student.full_name}`,
+          link: '/students',
+        });
       }
-    }
-
-    if (status && status !== st.status) {
-      if ((status === 'approved' || status === 'cancelled') && !perms.approveStudentRegistration(role)) {
-        res.status(403).json({ error: 'Forbidden' });
-        return;
-      }
-      if (status === 'left' && !perms.markStudentLeft(role)) {
-        res.status(403).json({ error: 'Forbidden' });
-        return;
-      }
-
-      const prevStatus = st.status;
-      st.status = status;
-
-      if (status === 'approved' && prevStatus === 'pending') {
-        st.approved_at = new Date().toISOString();
-        if (st.referrer_id) {
-          const refAccount = db.accounts.find((a) => a.id === st.referrer_id);
-          const refRole = refAccount?.roles?.[0];
-          const amount =
-            (refRole && db.payrollSettings?.referral_by_role?.[refRole]) ??
-            db.payrollSettings?.referral_default ??
-            150;
-          if (amount > 0) {
-            const adj: PayrollAdjustment = {
-              id: makeId('adj'),
-              user_id: st.referrer_id,
-              month: st.approved_at.slice(0, 7),
-              type: 'bonus',
-              source: 'referral',
-              amount,
-              reason: `Approved student referral: ${st.full_name}`,
-              student_id: st.id,
-              waived: false,
-              created_by: user.id,
-              created_at: new Date().toISOString(),
-            };
-            db.payrollAdjustments.unshift(adj);
-            financeAdjustmentsToSync.push(adj);
-            pushNotification(db, {
-              user_id: st.referrer_id,
-              title_en: `Referral bonus (${amount} ETB) added for ${st.full_name}`,
-              title_am: `ለ${st.full_name} የሪፈራል ጉርሻ (${amount} ብር) ተጨምሯል`,
-              link: '/payroll',
-            });
-          }
-        }
-      }
-
-      if (status === 'left') {
-        st.leave_reason_id = leave_reason_id || null;
-        st.leave_note = leave_note || null;
-        st.left_at = new Date().toISOString();
-        const reason = db.leaveReasons.find((r) => r.id === leave_reason_id);
-        const group = db.groups.find((g) => g.id === st.group_id);
-        if (reason?.counts_penalty && group?.supervisor_id && db.payrollSettings.supervisor_penalty > 0) {
-          const penaltyAmount = db.payrollSettings.supervisor_penalty;
-          const penaltyAdj: PayrollAdjustment = {
-            id: makeId('adj'),
-            user_id: group.supervisor_id,
-            month: st.left_at.slice(0, 7),
-            type: 'deduction',
-            source: 'penalty',
-            amount: penaltyAmount,
-            reason: `Student left (${reason.name_en}): ${st.full_name}`,
-            student_id: st.id,
-            waived: false,
-            created_by: user.id,
-            created_at: new Date().toISOString(),
-          };
-          db.payrollAdjustments.unshift(penaltyAdj);
-          financeAdjustmentsToSync.push(penaltyAdj);
-          pushNotification(db, {
-            user_id: group.supervisor_id,
-            title_en: `Supervisor penalty (${penaltyAmount} ETB) recorded for ${st.full_name}`,
-            title_am: `ለ${st.full_name} የሱፐርቫይዘር ቅጣት (${penaltyAmount} ብር) ተመዝግቧል`,
-            link: '/payroll',
-          });
-        }
-      }
-    } else if (!canEditFields && !canEditScheduleOnly) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-
-    if (canEditFields) {
-      if (full_name !== undefined) st.full_name = full_name.trim().slice(0, 140);
-      if (phone !== undefined) st.phone = phone.trim().slice(0, 40);
-      if (group_id !== undefined) {
-        st.group_id = group_id && db.groups.some((g) => g.id === group_id) ? group_id : null;
-      }
-      if (course_id !== undefined) {
-        st.course_id = course_id && db.courses.some((c) => c.id === course_id) ? course_id : null;
-      }
-      if (referrer_id !== undefined && perms.registerStudents(role)) {
-        st.referrer_id = referrer_id || null;
-      }
-      if (source !== undefined) st.source = source.trim().slice(0, 120);
-      if (start_date !== undefined) st.start_date = sanitizeDateYYYYMMDD(start_date);
-      if (paid_months !== undefined) st.paid_months = sanitizePaidMonths(paid_months);
-      if (enrollment_type !== undefined) st.enrollment_type = sanitizeEnrollmentType(enrollment_type);
-      if (fee_amount_etb !== undefined) st.fee_amount_etb = sanitizeFeeAmountEtb(fee_amount_etb);
-      if (remaining_lessons !== undefined) {
-        st.remaining_lessons = (remaining_lessons ?? '').trim().slice(0, 500) || null;
-      }
-    }
-
-    if (canEditFields || canEditScheduleOnly) {
-      if (preferred_start_time !== undefined) {
-        st.preferred_start_time = sanitizeTimeHHMM(preferred_start_time);
-      }
-      if (preferred_end_time !== undefined) {
-        st.preferred_end_time = sanitizeTimeHHMM(preferred_end_time);
-      }
-      if (preferred_time_note !== undefined) {
-        st.preferred_time_note = (preferred_time_note ?? '').trim().slice(0, 200) || null;
-      }
-      if (ustaz_id !== undefined) {
-        const nextUstazId = ustaz_id ? String(ustaz_id).trim() : null;
-        const changed = st.ustaz_id !== nextUstazId;
-        if (changed && st.user_id) {
-          db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
-            (a) => !(a.student_user_id === st.user_id && a.ustaz_id !== nextUstazId)
-          );
-        }
-        st.ustaz_id = nextUstazId;
-        if (changed && nextUstazId) {
-          const ustazAcc = db.accounts.find((a) => a.id === nextUstazId);
-          const ustazName = ustazAcc?.full_name || 'Ustaz';
-          const grp = st.group_id ? db.groups.find((g) => g.id === st.group_id) : undefined;
-          const supAcc = grp?.supervisor_id
-            ? db.accounts.find((a) => a.id === grp.supervisor_id)
-            : undefined;
-          const supName = supAcc?.full_name || null;
-
-          if (st.user_id) {
-            pushNotification(db, {
-              user_id: st.user_id,
-              title_en: `Assigned Ustaz: ${ustazName}${supName ? ` · Supervisor: ${supName}` : ''}`,
-              title_am: `የተመደበልዎ ኡስታዝ፦ ${ustazName}${supName ? ` · ተቆጣጣሪ፦ ${supName}` : ''}`,
-              link: '/meetings',
-            });
-          }
-          if (grp?.supervisor_id) {
-            pushNotification(db, {
-              user_id: grp.supervisor_id,
-              title_en: `Student ${st.full_name} (${grp.name}) assigned to Ustaz ${ustazName}`,
-              title_am: `ተማሪ ${st.full_name} (${grp.name}) ለኡስታዝ ${ustazName} ተመድቧል`,
-              link: '/students',
-            });
-          }
-          pushNotification(db, {
-            user_id: nextUstazId,
-            title_en: `Student assigned to you: ${st.full_name}${supName ? ` (Supervisor: ${supName})` : ''}`,
-            title_am: `አዲስ ተማሪ ተመድቦልዎታል፦ ${st.full_name}${supName ? ` (ተቆጣጣሪ፦ ${supName})` : ''}`,
-            link: '/students',
-          });
-        }
-      }
-    }
-
-    if (st.status === 'left' || st.status === 'cancelled') {
-      st.ustaz_id = null;
-      db.studentMeetingAssignments = db.studentMeetingAssignments.filter(
-        (a) => a.student_id !== st.id && (!st.user_id || a.student_user_id !== st.user_id)
-      );
-      revokeUserLinksAndSessions(db, { studentId: st.id, userId: st.user_id });
-    }
-    saveDb();
-    for (const adjustment of financeAdjustmentsToSync) {
-      void upsertSqlAdjustment(adjustment).catch((err) =>
-        console.error('[cloudsql:finance:student-status-adjustment]', err)
-      );
-    }
-    void upsertSqlTuitionRecord(st, db.courses, user.id).catch((err) =>
-      console.error('[cloudsql:finance:student-patch]', err)
-    );
-    res.json({ student: st });
-  });
+    },
+    saveDb,
+    upsertSqlTuitionRecord,
+    onSqlMirrorError: (err) => console.error('[cloudsql:finance:student-create]', err),
+  }));
+  app.use(createStudentPatchRouter({
+    requireAuth,
+    loadDb,
+    saveDb,
+    permissions: perms,
+    validateStudentApiPayload,
+    validateStudentReferenceIds,
+    isEnrollmentType,
+    isStudentStatus,
+    sanitizeDateYYYYMMDD,
+    sanitizeEnrollmentType,
+    sanitizePaidMonths,
+    sanitizeTimeHHMM,
+    sanitizeFeeAmountEtb,
+    makeId,
+    pushNotification,
+    revokeUserLinksAndSessions,
+    upsertSqlAdjustment,
+    upsertSqlTuitionRecord,
+    onSqlMirrorError: (error, context) => console.error(`[cloudsql:finance:${context}]`, error),
+  }));
 
   app.delete('/api/students/:id', requireAuth, (req: AuthedRequest, res) => {
     if (!perms.deleteStudents(req.activeRole!)) {
@@ -5330,8 +5023,8 @@ async function startServer() {
     }
   });
 
-  // Database-side report: all three SQL collections are read in one repeatable-read,
-  // read-only PostgreSQL snapshot. Tuition payment rows are not normalized in SQL yet.
+  // Database-side report: all source collections and ledger rows are read in one
+  // repeatable-read, read-only PostgreSQL snapshot. Older schemas may not have tuition yet.
   app.get('/api/finance/reconciliation/database', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.activeRole!;
     if (!['finance', 'admin', 'owner'].includes(role)) {
@@ -5341,24 +5034,61 @@ async function startServer() {
     try {
       const snapshot = await readSqlFinanceReconciliationSnapshot();
       const report = buildFinanceReconciliation({
-        tuitionPayments: [],
+        tuitionPayments: snapshot.tuitionPayments,
         examPayments: snapshot.examPayments,
         payrollRuns: snapshot.payrollRuns,
         transactions: snapshot.transactions,
         generatedAt: snapshot.snapshotAt,
         snapshotScope: 'postgresql_snapshot',
-        sourceAvailability: { tuition: false, exam: true, payroll: true, ledger: true },
+        sourceAvailability: { tuition: snapshot.tuitionAvailable, exam: true, payroll: true, ledger: true },
       });
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         report,
         consistency: 'single_postgresql_snapshot',
         read_only: true,
-        limitations: ['Tuition payment source records are not stored in a normalized PostgreSQL table yet.'],
+        limitations: snapshot.tuitionAvailable
+          ? ['Only normalized tuition_payments rows are included; the legacy JSON proof-review route is not yet wired to this SQL source, so older tuition records may be absent from this database report.']
+          : ['Normalized tuition payment table is not available in this database schema; tuition reconciliation is incomplete.'],
       });
     } catch (error) {
       console.error('[finance:reconciliation-database-report]', error);
       res.status(503).json({ error: 'የዳታቤዙን ሪፖርት ማንበብ አልተቻለም። ምንም መዝገብ አልተቀየረም።' });
+    }
+  });
+
+  // Read-only comparison of the JSON and PostgreSQL finance-ledger projections.
+  // These are separate snapshots; the report never synchronizes or repairs either store.
+  app.get('/api/finance/reconciliation/ledger-parity', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.activeRole!;
+    if (!['finance', 'admin', 'owner'].includes(role)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const jsonSnapshot = loadDb();
+      const jsonSnapshotAt = new Date().toISOString();
+      const sqlSnapshot = await readSqlFinanceReconciliationSnapshot();
+      const report = buildFinanceLedgerParityReport({
+        jsonTransactions: jsonSnapshot.financeTransactions,
+        sqlTransactions: sqlSnapshot.transactions,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        report,
+        consistency: 'independent_json_and_postgresql_snapshots',
+        json_snapshot_at: jsonSnapshotAt,
+        postgresql_snapshot_at: sqlSnapshot.snapshotAt,
+        read_only: true,
+        limitations: [
+          'JSON and PostgreSQL are read in separate snapshots, not one cross-store atomic snapshot; differences may include mirror lag.',
+          'This endpoint compares finance ledger projections by immutable transaction ID only. It does not prove source-payment completeness or reconcile legacy JSON tuition payments to normalized SQL tuition payments.',
+          'No synchronization, backfill, repair, or mutation is performed.',
+        ],
+      });
+    } catch (error) {
+      console.error('[finance:ledger-parity-report]', error);
+      res.status(503).json({ error: 'የJSON እና PostgreSQL የፋይናንስ መዝገቦችን ማነጻጸር አልተቻለም። ምንም መዝገብ አልተቀየረም።' });
     }
   });
 
@@ -6198,12 +5928,20 @@ async function startServer() {
       const deductions = monthAdjs
         .filter((a) => a.type === 'deduction')
         .reduce((sum, a) => sum + a.amount, 0);
+      // Commission source records are integrated in the next finance phase.
+      // Until verified commission is present, deductions remain outstanding and base salary is protected.
+      const amounts = calculateProtectedPayrollAmounts({
+        base,
+        bonuses,
+        registrationCommission: 0,
+        performanceCommission: 0,
+        requestedDeductions: deductions,
+      });
       return {
         user_id: acc.id,
         base,
         bonuses,
-        deductions,
-        net: Math.max(0, base + bonuses - deductions),
+        ...amounts,
         paid: false,
       };
     });
@@ -6297,6 +6035,22 @@ async function startServer() {
       res.status(400).json({ error: 'Payroll run must be approved before marking paid' });
       return;
     }
+    // Final payment preflight: reject legacy deductions that cannot be proven
+    // to come from an earned commission balance. Base salary remains protected.
+    try {
+      buildPayrollPayCommand({
+        run,
+        actorId: req.authUser!.id,
+        idempotencyKey: `payroll-run-${run.id}-payment`,
+      });
+    } catch (error) {
+      console.error('[finance:payroll-pay-preflight]', error);
+      res.status(409).json({
+        error: 'PAYROLL_REQUIRES_FINANCE_REVIEW',
+        message: 'የደመወዝ መረጃው ከመሠረታዊ ደመወዝ ጥበቃ ሕግ ጋር መጣጣሙ አልተረጋገጠም። ፋይናንስ እንዲያረጋግጠው ይላኩ።',
+      });
+      return;
+    }
     const now = new Date().toISOString();
     run.status = 'paid';
     run.paid_by = req.authUser!.id;
@@ -6335,7 +6089,10 @@ async function startServer() {
       res.status(503).json({ error: 'የደመወዝ ክፍያው መቀመጡ አልተረጋገጠም። እባክዎ ከመድገምዎ በፊት የደመወዝ ሁኔታውን ያረጋግጡ።' });
       return;
     }
-    void upsertSqlPayrollRun(run).catch((err) =>
+    const payrollLedger = db.financeTransactions.find(
+      (item) => item.reference === `PAYROLL:${run.id}`
+    );
+    void syncSqlPayrollRunAndLedger(run, payrollLedger).catch((err) =>
       console.error('[cloudsql:finance:run-pay]', err)
     );
     res.json({ run });

@@ -84,3 +84,40 @@ Reviewed the current branch implementation on 2026-12-20. This is a code-path re
 4. Add route and UI tests for deactivate/reactivate, payroll preparation, salary/adjustment target selection, attendance history visibility, and meeting assignment retention.
 
 No source behavior was changed in this review step.
+
+
+## Latest branch recheck (2026-12-20)
+
+- Re-ran the same direct-reference pattern against the current review-branch `server.ts` at commit `4e9d00f7466f6031321446cae6815a7139fa7547`: **74 direct JSON account references** remain. This is a source scan, not a SQL cutover test; the count can change as routes are refactored.
+- The payroll active-target issue identified above is already addressed in the current branch: `GET /api/payroll` returns both `staffUsers` (including inactive staff for historical salary review) and `activeStaffUsers` (active accounts only). `PayrollPage` uses `activeStaffUsers` to initialize and populate new salary/adjustment targets while retaining `staffUsers` for historical salary display. No additional payroll behavior change was made in this recheck.
+- The QR route remains guarded by `STAFF_ATTENDANCE_QR_SQL_ENABLED` and SQL account/session cutover checks. The remaining JSON account references mean that gate must not be enabled yet.
+- No live account snapshot, staging database, or production data was accessed or modified.
+
+
+## Correction from latest route/UI recheck (2026-12-20)
+
+The earlier hard-delete finding above is historical and is superseded by the current review-branch implementation:
+
+- `DELETE /api/users/:id` now calls `deactivateAccountRecord` and returns `{ ok: true, deactivated: true }`. It preserves the stable account row and operational history instead of deleting meeting assignments, Ustaz slots, group/student links, payroll, or attendance records.
+- The endpoint protects the current actor and exclusive admin account. Deactivation marks the account inactive, advances its session-revocation cutoff, revokes that user's portal login links, and removes recorded sessions.
+- `UsersPage` now labels the action as deactivation, uses a deactivation confirmation, and sends the compatibility DELETE request. The UI does not describe this action as permanent deletion.
+- Existing automated coverage verifies the deactivation primitive and PATCH-based deactivate/reactivate behavior, including retention of attendance, payroll, and meeting history. A dedicated HTTP test for the DELETE compatibility alias itself remains a useful small coverage addition.
+- The current branch scan count is 74 direct account references in `server.ts`; the previously reported 77/72 counts refer to earlier revisions and should not be treated as current.
+
+No live account records were read or changed. The remaining direct account reads continue to block SQL account/session cutover and QR enablement.
+
+
+## Route-domain grouping of the 74 direct `server.ts` account references (2026-12-20)
+
+The line scan was repeated on the review branch after the startup-normalization review. The references cluster into these migration slices (line ranges are approximate anchors for the inspected revision and will move as code changes):
+
+| Slice | Approximate source lines | Main dependency | Migration caution |
+|---|---:|---|---|
+| Authentication and session resolution/bootstrap | 251–4316 | Account lookup, signed-session checks, Firebase/owner bootstrap, login, password changes, student account creation | Must move together with session resolution and portal-link lifecycle; do not dual-write account/session state. |
+| User administration and student linkage | 3571–4316 | Account list/create/update, student-account linkage, Ustaz validity and referral checks | Preserve API response shape, role safeguards, student linkage uniqueness, and deactivation history. |
+| Payroll and salary targets | 5210, 5953–6223 | Staff roster, active payroll targets, salary and adjustment eligibility | Keep inactive staff visible in historical salary records but exclude them from new payroll targets/runs. |
+| Study progress and teaching assignments | 6976–8144 | Student/Ustaz identity display, slot assignment, meeting roster and teacher eligibility | Preserve assignment history and ensure inactive/non-Ustaz accounts cannot receive new assignments. |
+| Attendance and operational reporting | approximately 11290–12698 | Staff/account lookup for attendance, payroll/operational reports, and target selection | Historical attendance must remain queryable for inactive staff; distinguish current roster from historical identity. |
+| Account labels in secondary reports | approximately 13961 | Account ID to display-name mapping | Prefer stable display-name snapshots for long-lived records where an account may later be deactivated. |
+
+This grouping is a navigation aid, not a complete semantic inventory: it counts syntactic `db.accounts` references in `server.ts` (74 at this revision), not every account read or mutation across the repository. The existing `scripts/audit-account-references.ts` scans only `server.ts`. The next safe implementation slice should begin with a low-risk read-only roster/report endpoint and its route tests, after confirming the exact API contract; authentication/session and startup normalization are deliberately excluded from an early partial cutover.

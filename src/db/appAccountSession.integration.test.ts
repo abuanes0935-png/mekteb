@@ -8,6 +8,7 @@ import {
   replaceSqlAppAccountRoles,
   setSqlAppAccountActive,
   softDeleteSqlAppAccount,
+  updateSqlAppAccountPassword,
 } from './appAccount.ts';
 import {
   createSqlAppSession,
@@ -73,16 +74,77 @@ test('real PostgreSQL account roles and sessions revoke safely on role changes a
   assert.equal(resolvedFirst?.role, 'ustaz');
   const changedPasswordHash = 'scrypt:' + 'e'.repeat(32) + ':' + 'f'.repeat(128);
   await withSqlTransaction((client) => client.query(
-    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    'UPDATE app_accounts SET password_hash = $2, sessions_revoked_before = NULL WHERE id = $1',
     [userId, changedPasswordHash]
   ));
   assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)), null);
   await withSqlTransaction((client) => client.query(
-    'UPDATE app_accounts SET password_hash = $2 WHERE id = $1',
+    'UPDATE app_accounts SET password_hash = $2, sessions_revoked_before = NULL WHERE id = $1',
     [userId, passwordHash]
   ));
   assert.equal((await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken, secret)))?.role, 'ustaz');
   assert.equal(await withSqlTransaction((client) => resolveSqlSessionFromToken(client, firstToken + 'x', secret)), null);
+
+  const passwordRotationJti = randomBytes(8).toString('hex');
+  const passwordRotationHash = hashSessionTokenId(passwordRotationJti);
+  const passwordRotationIssuedAt = new Date(now.getTime() + 2);
+  const passwordRotationExpiresAt = later;
+  await withSqlTransaction((client) => createSqlAppSession(client, {
+    tokenIdHash: passwordRotationHash,
+    userId,
+    activeRole: 'ustaz',
+    issuedAt: passwordRotationIssuedAt,
+    expiresAt: passwordRotationExpiresAt,
+  }));
+  const passwordRotationToken = signSignedSessionToken({
+    uid: userId, role: 'ustaz', pv: passwordVersionTag(passwordHash),
+    iat: passwordRotationIssuedAt.getTime(), exp: passwordRotationExpiresAt.getTime(),
+    jti: passwordRotationJti,
+  }, secret);
+  assert.equal((await withSqlTransaction((client) =>
+    resolveSqlSessionFromToken(client, passwordRotationToken, secret)))?.role, 'ustaz');
+  await withSqlTransaction((client) =>
+    updateSqlAppAccountPassword(client, userId, changedPasswordHash));
+  assert.equal(await withSqlTransaction((client) =>
+    findSqlAppSession(client, passwordRotationHash)), null);
+  assert.equal(await withSqlTransaction((client) =>
+    resolveSqlSessionFromToken(client, passwordRotationToken, secret)), null);
+  await withSqlTransaction((client) => client.query(
+    'UPDATE app_accounts SET password_hash = $2, sessions_revoked_before = NULL WHERE id = $1',
+    [userId, passwordHash]
+  ));
+
+  // A failed password-rotation transaction must preserve both the old hash
+  // and the previously valid SQL session.
+  const rollbackJti = randomBytes(8).toString('hex');
+  const rollbackHash = hashSessionTokenId(rollbackJti);
+  const rollbackIssuedAt = new Date();
+  const rollbackExpiresAt = new Date(rollbackIssuedAt.getTime() + 60 * 60 * 1000);
+  await withSqlTransaction((client) => createSqlAppSession(client, {
+    tokenIdHash: rollbackHash,
+    userId,
+    activeRole: 'ustaz',
+    issuedAt: rollbackIssuedAt,
+    expiresAt: rollbackExpiresAt,
+  }));
+  const rollbackToken = signSignedSessionToken({
+    uid: userId, role: 'ustaz', pv: passwordVersionTag(passwordHash),
+    iat: rollbackIssuedAt.getTime(), exp: rollbackExpiresAt.getTime(), jti: rollbackJti,
+  }, secret);
+  await assert.rejects(() => withSqlTransaction(async (client) => {
+    await updateSqlAppAccountPassword(client, userId, changedPasswordHash);
+    throw new Error('simulated failure after password rotation');
+  }), /simulated failure/);
+  assert.equal((await withSqlTransaction((client) =>
+    findSqlAppSession(client, rollbackHash)))?.user_id, userId);
+  assert.equal((await withSqlTransaction((client) =>
+    resolveSqlSessionFromToken(client, rollbackToken, secret)))?.role, 'ustaz');
+  const rollbackAccount = await pool.query(
+    'SELECT password_hash, sessions_revoked_before FROM app_accounts WHERE id = $1',
+    [userId]
+  );
+  assert.equal(rollbackAccount.rows[0]?.password_hash, passwordHash);
+  assert.equal(rollbackAccount.rows[0]?.sessions_revoked_before, null);
 
   await withSqlTransaction((client) => replaceSqlAppAccountRoles(client, userId, ['student']));
   assert.equal(await withSqlTransaction((client) => findSqlAppSession(client, firstTokenHash)), null);

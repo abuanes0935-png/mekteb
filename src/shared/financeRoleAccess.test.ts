@@ -36,3 +36,33 @@ test('Finance role does not inherit restricted account and student administratio
     assert.equal(perms[permission]('finance'), false, `Finance role must not have ${permission}`);
   }
 });
+
+test('Payroll write and approval permissions are limited to owner, admin, and finance', () => {
+  const privilegedRoles = ['owner', 'admin', 'finance'] as const;
+  const nonPrivilegedRoles = ['supervisor', 'operator', 'media_officer', 'qa', 'ustaz', 'student'] as const;
+  const payrollPermissions = [
+    'setSalariesBonusesPenalties',
+    'preparePayroll',
+    'approvePayroll',
+    'markPayrollPaid',
+    'waivePenalty',
+  ] as const;
+
+  for (const permission of payrollPermissions) {
+    for (const role of privilegedRoles) {
+      assert.equal(perms[permission](role), true, `${role} should have ${permission}`);
+    }
+    for (const role of nonPrivilegedRoles) {
+      assert.equal(perms[permission](role), false, `${role} must not have ${permission}`);
+    }
+  }
+});
+
+test('Staff can view their own salary without gaining access to all salary records', () => {
+  for (const role of ['finance', 'supervisor', 'operator', 'media_officer', 'qa', 'ustaz'] as const) {
+    assert.equal(perms.viewOwnSalary(role), true, `${role} should view own salary`);
+    assert.equal(perms.viewAllSalaries(role), role === 'finance');
+  }
+  assert.equal(perms.viewOwnSalary('student'), false);
+  assert.equal(perms.viewAllSalaries('student'), false);
+});

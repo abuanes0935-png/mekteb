@@ -19,6 +19,9 @@ import {
 import { apiFetch, apiFetchBlob, formatDate, useAppData, useToast } from '../lib/api.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { isValidRole, perms } from '../shared/roles.ts';
+import { getStaffAttendanceDate } from '../shared/staffAttendanceDate.ts';
+import { CommissionAdminPanel } from '../components/CommissionAdminPanel.tsx';
+import { CommissionAdjustmentPanel } from '../components/CommissionAdjustmentPanel.tsx';
 import type {
   FinanceTransaction,
   PayrollAdjustment,
@@ -42,6 +45,30 @@ interface PayrollPayload {
   adjustments: PayrollAdjustment[];
   settings: PayrollSettings;
   runs: PayrollRun[];
+}
+
+interface CommissionRecord {
+  id: string;
+  source_event_id: string;
+  rule_id: string;
+  employee_id: string;
+  employee_role: Role;
+  contribution_evidence: string;
+  eligible_base_etb: string | number;
+  calculated_amount_etb: string | number;
+  share_basis_points: number;
+  currency: string;
+  status: string;
+  payroll_run_id: string | null;
+  created_at: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_reason: string | null;
+}
+
+interface CommissionRecordsPayload {
+  records: CommissionRecord[];
+  scope: 'all' | 'own';
 }
 
 interface FinanceTuitionStudent {
@@ -160,6 +187,8 @@ export function PayrollPage() {
 
   const initialTabParam = searchParams.get('tab');
   const [data, setData] = useState<PayrollPayload | null>(null);
+  const [commissionRecords, setCommissionRecords] = useState<CommissionRecord[]>([]);
+  const [commissionUnavailable, setCommissionUnavailable] = useState(false);
   const [overview, setOverview] = useState<FinanceOverviewPayload | null>(null);
   const [overviewUnavailable, setOverviewUnavailable] = useState(false);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
@@ -191,7 +220,8 @@ export function PayrollPage() {
   });
   const [transactionRequest, setTransactionRequest] = useState<{ fingerprint: string; key: string } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips'>(() => {
+  const canViewCommission = perms.viewAllCommissionRecords(activeRole) || perms.viewOwnCommissionRecords(activeRole);
+  const [tab, setTab] = useState<'runs' | 'tuition' | 'transactions' | 'salaries' | 'adjustments' | 'settings' | 'mySlips' | 'commission'>(() => {
     if (canViewAll && initialTabParam === 'tuition') return 'tuition';
     return canViewAll ? 'runs' : 'mySlips';
   });
@@ -237,7 +267,7 @@ export function PayrollPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, overviewRes, transactionsRes, tuitionPaymentsRes, tuitionProofsRes] = await Promise.all([
+      const [res, overviewRes, transactionsRes, tuitionPaymentsRes, tuitionProofsRes, commissionRes] = await Promise.all([
         apiFetch<PayrollPayload>('/api/payroll', { role: activeRole }),
         canViewAll
           ? apiFetch<FinanceOverviewPayload>('/api/finance/overview', { role: activeRole }).then((payload) => ({ data: payload, unavailable: false })).catch(() => ({ data: null, unavailable: true }))
@@ -251,6 +281,9 @@ export function PayrollPage() {
         canViewAll
           ? apiFetch<TuitionProofsPayload>('/api/finance/tuition-proofs', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ proofs: [], unavailable: true }))
           : Promise.resolve({ proofs: [], unavailable: false }),
+        canViewCommission
+          ? apiFetch<CommissionRecordsPayload>('/api/commission/records', { role: activeRole }).then((payload) => ({ ...payload, unavailable: false })).catch(() => ({ records: [], scope: 'own' as const, unavailable: true }))
+          : Promise.resolve({ records: [], scope: 'own' as const, unavailable: false }),
       ]);
       setData(res);
       setOverview(overviewRes.data);
@@ -262,6 +295,8 @@ export function PayrollPage() {
       setTuitionProofs(tuitionProofsRes.proofs ?? []);
       setTuitionProofsUnavailable(tuitionProofsRes.unavailable);
       setTuitionArrears(tuitionPaymentsRes.arrears ?? []);
+      setCommissionRecords(commissionRes.records ?? []);
+      setCommissionUnavailable(commissionRes.unavailable);
       setSettingsForm({
         referral_default: res?.settings?.referral_default ?? 150,
         referral_by_role: res?.settings?.referral_by_role ?? {},
@@ -277,7 +312,7 @@ export function PayrollPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeRole, canViewAll, toast, transactionFrom, transactionTo]);
+  }, [activeRole, canViewAll, canViewCommission, toast, transactionFrom, transactionTo]);
 
   useEffect(() => {
     load();
@@ -295,7 +330,7 @@ export function PayrollPage() {
     // Prevent spreadsheet formula injection from user-controlled text fields.
     const safeCsvText = (value: string) => /^\s*[=+\-@]/.test(value) ? "'" + value : value;
     const rows = transactions.map((item) => [
-      item.occurred_at.slice(0, 10), item.type, safeCsvText(item.category), safeCsvText(item.description),
+      getStaffAttendanceDate(item.occurred_at) ?? '—', item.type, safeCsvText(item.category), safeCsvText(item.description),
       safeCsvText(item.payment_method), safeCsvText(item.reference ?? ''), item.amount_etb.toFixed(2),
     ]);
     const csv = [header, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
@@ -604,6 +639,7 @@ export function PayrollPage() {
     { key: 'transactions', label: t('financeTransactionsTab'), show: canViewAll },
     { key: 'salaries', label: t('salaries'), show: canViewAll },
     { key: 'adjustments', label: t('adjustments'), show: canViewAll },
+    { key: 'commission', label: 'Commission', show: canViewCommission },
     { key: 'settings', label: t('settings'), show: canSetMoney },
     { key: 'mySlips', label: t('mySlips'), show: canViewOwn },
   ];
@@ -630,7 +666,7 @@ export function PayrollPage() {
     tuitionFilter === 'all' ? true : s.status === tuitionFilter
   );
   const transactionReportRows = Object.values(transactions.reduce<Record<string, { period: string; income: number; expense: number }>>((groups, item) => {
-    const date = item.occurred_at.slice(0, 10);
+    const date = getStaffAttendanceDate(item.occurred_at) ?? '—';
     const period = transactionGrouping === 'year' ? date.slice(0, 4) : transactionGrouping === 'month' ? date.slice(0, 7) : date;
     if (!groups[period]) groups[period] = { period, income: 0, expense: 0 };
     groups[period][item.type] += item.amount_etb;
@@ -1502,6 +1538,41 @@ export function PayrollPage() {
             </Card>
           )}
 
+          {/* COMMISSION SELF-SERVICE / FINANCE VIEW */}
+          {tab === 'commission' && canViewCommission && (
+            <Card>
+              <div className="mb-4">
+                <h2 className="text-base font-semibold text-foreground">Commission records</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {perms.viewAllCommissionRecords(activeRole)
+                    ? 'Finance/Admin view: commission records across staff, subject to your assigned permissions.'
+                    : 'Your personal commission records only. Other staff records are not visible.'}
+                </p>
+                <p className="mt-2 text-xs text-amber-700">
+                  Commission records are tracked separately and are not yet included in payroll automatically. Payroll settlement remains disabled until its SQL transaction and reconciliation gates are complete.
+                </p>
+              </div>
+              {commissionUnavailable ? (
+                <EmptyState message="Commission records are not currently available. The commission service may not be enabled or its database may be unavailable." />
+              ) : commissionRecords.length === 0 ? (
+                <EmptyState message="No commission records have been recorded yet." />
+              ) : (
+                <DataTable
+                  rows={commissionRecords}
+                  cols={[
+                    { key: 'date', label: 'Date', value: (x) => x.created_at, render: (x) => formatDate(x.created_at) },
+                    { key: 'role', label: 'Role', value: (x) => roleLabel(x.employee_role), render: (x) => roleLabel(x.employee_role) },
+                    { key: 'evidence', label: 'Contribution evidence', value: (x) => x.contribution_evidence, render: (x) => x.contribution_evidence || '—' },
+                    { key: 'amount', label: 'Commission (' + t('birr') + ')', numeric: true, value: (x) => Number(x.calculated_amount_etb), render: (x) => Number(x.calculated_amount_etb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) },
+                    { key: 'status', label: t('status'), value: (x) => x.status, render: (x) => <StatusTag status={x.status} /> },
+                    { key: 'review', label: 'Review note', value: (x) => x.review_reason ?? '', render: (x) => x.review_reason || '—' },
+                  ]}
+                />
+              )}
+              {perms.viewAllCommissionRecords(activeRole) && <CommissionAdminPanel role={activeRole} />}
+              <CommissionAdjustmentPanel role={activeRole} />
+            </Card>
+          )}
           {/* MY SLIPS TAB */}
           {tab === 'mySlips' && (
             <Card>
@@ -1731,17 +1802,37 @@ export function PayrollPage() {
                 </span>
               </div>
               <div className="flex justify-between">
+                <span className="text-muted-foreground">Registration commission</span>
+                <span className="font-mono tabular-nums text-success">
+                  +{(slipDetail.line.registration_commission ?? 0).toLocaleString()} {t('birr')}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Performance commission</span>
+                <span className="font-mono tabular-nums text-success">
+                  +{(slipDetail.line.performance_commission ?? 0).toLocaleString()} {t('birr')}
+                </span>
+              </div>
+              <div className="flex justify-between">
                 <span className="text-muted-foreground">{t('bonuses')}</span>
                 <span className="font-mono tabular-nums text-success">
                   +{slipDetail.line.bonuses.toLocaleString()} {t('birr')}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">{t('deductions')}</span>
+                <span className="text-muted-foreground">Commission deductions</span>
                 <span className="font-mono tabular-nums text-destructive">
                   -{slipDetail.line.deductions.toLocaleString()} {t('birr')}
                 </span>
               </div>
+              {(slipDetail.line.outstanding_deductions ?? 0) > 0 && (
+                <div className="flex justify-between rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-amber-700">
+                  <span>Pending deduction for Finance review</span>
+                  <span className="font-mono tabular-nums">
+                    {(slipDetail.line.outstanding_deductions ?? 0).toLocaleString()} {t('birr')}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between border-t border-border pt-2 text-base font-semibold">
                 <span>{t('net')}</span>
                 <span className="font-mono tabular-nums">

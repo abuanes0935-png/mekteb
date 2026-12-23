@@ -223,3 +223,17 @@ The employee identity path was inspected across the commission router, account/e
 The SQL settlement command can use `app_accounts.id` as the canonical employee key only after a read-only reconciliation proves that each legacy payroll line `user_id`, each commission earning `employee_id`, and each audited employment record resolve to the same canonical account row. Do not join by email, phone, display name, current role, or account creation date. Do not add a payroll-line foreign key or wire a settlement route until that reconciliation and the actual deployed-schema check are complete.
 
 This narrows the implementation blocker: the repository already has a common intended ID namespace, but it does not yet prove complete legacy-to-canonical identity parity or production migration state. The next safe code unit is therefore an aggregate-only identity parity report/test over explicit snapshots, not a live payroll settlement route.
+
+## Cross-domain identity preflight implementation checkpoint (2026-12-23)
+
+Implemented `inspectPayrollCommissionIdentitySnapshot` in `src/db/payrollRunPreflight.ts`, with focused tests in `src/db/payrollRunPreflight.test.ts`. The aggregate-only check compares:
+- payroll line `user_id` values;
+- commission earning `employee_id` values;
+- employment record `employee_id` values;
+- the explicitly supplied canonical `app_accounts.id` snapshot.
+
+It blocks malformed IDs/records, duplicate canonical account IDs, duplicate employment records, duplicate payees within a payroll run, payroll or commission references missing from canonical accounts, and payroll/commission employees without one unique employment record. Its output contains counts only; it does not expose employee identifiers, infer identity from personal attributes, query production, or write data.
+
+The existing focused payroll preflight test command now exercises this cross-domain gate. The final implementation commit `11423378d2d95201471d33d5208f263138abc7d2` passed both GitHub Actions events: Push and Pull Request, including the disposable PostgreSQL migration-smoke job and the full verify job.
+
+This is a structural preflight primitive, not evidence that a real account/employment/payroll snapshot has been reconciled. The actual snapshot must be assembled from validated source exports and run read-only before SQL-authoritative settlement can be enabled.

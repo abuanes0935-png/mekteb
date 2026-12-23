@@ -1,5 +1,5 @@
 -- Disposable PostgreSQL smoke tests for the commission ledger migrations.
--- Run only against a CI/test database after drizzle/0005, drizzle/0006, and drizzle/0007.
+-- Run only against a CI/test database after drizzle/0005, drizzle/0006, and drizzle/0013.
 BEGIN;
 
 INSERT INTO commission_rules
@@ -41,7 +41,7 @@ INSERT INTO commission_adjustments
 VALUES
   ('smoke-adjustment-accounting','smoke-earning-1','accounting',3.00,'decrease','signed accounting correction','smoke-finance');
 
-DO $
+DO $$
 BEGIN
   IF (SELECT accounting_direction FROM commission_adjustments
       WHERE id='smoke-adjustment-accounting') <> 'decrease' THEN
@@ -57,7 +57,7 @@ BEGIN
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
-END $;
+END $$;
 
 DO $$
 BEGIN

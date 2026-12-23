@@ -88,6 +88,7 @@ export const commissionAdjustments = pgTable('commission_adjustments', {
   earningId: text('earning_id').notNull().references(() => commissionEarnings.id, { onDelete: 'restrict' }),
   adjustmentType: text('adjustment_type').notNull(),
   amountEtb: numeric('amount_etb', { precision: 18, scale: 2 }).notNull(),
+  accountingDirection: text('accounting_direction'),
   reason: text('reason').notNull(),
   evidenceReference: text('evidence_reference'),
   requestedBy: text('requested_by').notNull(),
@@ -98,6 +99,7 @@ export const commissionAdjustments = pgTable('commission_adjustments', {
   index('commission_adjustments_earning_idx').on(table.earningId, table.createdAt),
   check('commission_adjustments_type_check', sql`${table.adjustmentType} IN ('commission_increase','commission_decrease','refund','accounting')`),
   check('commission_adjustments_amount_check', sql`${table.amountEtb} > 0`),
+  check('commission_adjustments_accounting_direction_check', sql`${table.accountingDirection} IS NULL OR ${table.accountingDirection} IN ('increase','decrease')`),
   check('commission_adjustments_approval_check', sql`(${table.approvedBy} IS NULL AND ${table.approvedAt} IS NULL) OR (${table.approvedBy} IS NOT NULL AND ${table.approvedAt} IS NOT NULL)`),
 ]);
 

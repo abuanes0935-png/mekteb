@@ -6,3 +6,9 @@ ALTER TABLE commission_adjustments
 ALTER TABLE commission_adjustments
   ADD CONSTRAINT commission_adjustments_accounting_direction_check
   CHECK (accounting_direction IS NULL OR accounting_direction IN ('increase', 'decrease'));
+
+-- Non-accounting adjustments must not carry an accounting sign. Historical
+-- accounting rows may remain NULL until Finance has evidence to classify them.
+ALTER TABLE commission_adjustments
+  ADD CONSTRAINT commission_adjustments_direction_type_check
+  CHECK (adjustment_type = 'accounting' OR accounting_direction IS NULL);

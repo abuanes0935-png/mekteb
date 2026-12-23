@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectPayrollPayeeIdentitySnapshot, inspectPayrollRunIdentitySnapshot, inspectPayrollRunSnapshot } from './payrollRunPreflight.ts';
+import { inspectPayrollCommissionIdentitySnapshot, inspectPayrollPayeeIdentitySnapshot, inspectPayrollRunIdentitySnapshot, inspectPayrollRunSnapshot } from './payrollRunPreflight.ts';
 const paidAt = '2026-12-02T10:00:00.000Z';
 const line = { user_id: 'staff-1', base: 1000, bonuses: 100, deductions: 50, net: 1050, paid: true, paid_at: paidAt };
 const baseRun = { id: 'run-1', month: '2026-12', status: 'paid', prepared_by: 'admin-1',
@@ -169,4 +169,60 @@ test('blocks payroll runs with missing or blank preparation actor metadata', () 
   ] });
   assert.equal(result.safeToApply, false);
   assert.equal(result.inconsistentPreparationMetadata, 1);
+});
+
+
+test('cross-domain payroll commission identity preflight accepts exact canonical account and employment IDs', () => {
+  const result = inspectPayrollCommissionIdentitySnapshot({
+    canonicalAccountIds: ['staff-1', 'staff-2'],
+    employmentRecords: [{ employee_id: 'staff-1' }, { employee_id: 'staff-2' }],
+    payrollRuns: [{ lines: [{ user_id: 'staff-1' }] }],
+    commissionEarnings: [{ employee_id: 'staff-2' }, { employee_id: 'staff-1' }],
+  });
+  assert.equal(result.safeToApply, true);
+  assert.equal(result.payrollLines, 1);
+  assert.equal(result.commissionEarnings, 2);
+  assert.equal(result.missingPayrollAccountReferences, 0);
+  assert.equal(result.missingCommissionAccountReferences, 0);
+});
+
+test('cross-domain identity preflight blocks payroll and commission IDs missing from canonical accounts', () => {
+  const result = inspectPayrollCommissionIdentitySnapshot({
+    canonicalAccountIds: ['staff-1'],
+    employmentRecords: [{ employee_id: 'staff-1' }],
+    payrollRuns: [{ lines: [{ user_id: 'legacy-payee' }] }],
+    commissionEarnings: [{ employee_id: 'orphan-earning' }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.missingPayrollAccountReferences, 1);
+  assert.equal(result.missingCommissionAccountReferences, 1);
+  assert.equal(JSON.stringify(result).includes('legacy-payee'), false);
+  assert.equal(JSON.stringify(result).includes('orphan-earning'), false);
+});
+
+test('cross-domain identity preflight blocks missing employment records and duplicate employment identities', () => {
+  const result = inspectPayrollCommissionIdentitySnapshot({
+    canonicalAccountIds: ['staff-1', 'staff-2'],
+    employmentRecords: [{ employee_id: 'staff-1' }, { employee_id: 'staff-1' }],
+    payrollRuns: [{ lines: [{ user_id: 'staff-1' }, { user_id: 'staff-2' }] }],
+    commissionEarnings: [{ employee_id: 'staff-2' }],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.duplicateEmploymentRecords, 1);
+  assert.equal(result.payrollPayeesWithoutEmployment, 1);
+  assert.equal(result.commissionEmployeesWithoutEmployment, 1);
+});
+
+test('cross-domain identity preflight blocks malformed records and duplicate payroll payees', () => {
+  const result = inspectPayrollCommissionIdentitySnapshot({
+    canonicalAccountIds: ['staff-1'],
+    employmentRecords: [{ employee_id: 'staff-1' }],
+    payrollRuns: [{ lines: [{ user_id: 'staff-1' }, { user_id: 'staff-1' }, null] }, { lines: null }],
+    commissionEarnings: [{ employee_id: ' ' }, null],
+  });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.duplicatePayrollPayeesWithinRuns, 1);
+  assert.equal(result.malformedPayrollLines, 1);
+  assert.equal(result.malformedPayrollRuns, 1);
+  assert.equal(result.malformedCommissionEarnings, 2);
 });

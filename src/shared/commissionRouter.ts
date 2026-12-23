@@ -1017,8 +1017,14 @@ export function createCommissionRouter(deps: {
     if (!scope.allowed) return fail(res,403,'FORBIDDEN');
     const body = (req.body ?? {}) as Record<string, unknown>;
     const amount = cents(body.amount_etb);
-    if (!validText(body.earning_id) || !['commission_increase','commission_decrease','refund','accounting'].includes(String(body.adjustment_type)) ||
-        amount === null || amount <= 0 || !validText(body.reason,1000)) return fail(res,400,'INVALID_COMMISSION_ADJUSTMENT');
+    const adjustmentType = String(body.adjustment_type);
+    const accountingDirection = body.accounting_direction;
+    if (!validText(body.earning_id) || !['commission_increase','commission_decrease','refund','accounting'].includes(adjustmentType) ||
+        amount === null || amount <= 0 || !validText(body.reason,1000) ||
+        (adjustmentType === 'accounting' && accountingDirection !== 'increase' && accountingDirection !== 'decrease') ||
+        (adjustmentType !== 'accounting' && accountingDirection !== undefined && accountingDirection !== null)) {
+      return fail(res,400,'INVALID_COMMISSION_ADJUSTMENT');
+    }
     if (!canManage && !['commission_increase','accounting'].includes(String(body.adjustment_type))) {
       return fail(res,403,'FORBIDDEN');
     }
@@ -1030,12 +1036,12 @@ export function createCommissionRouter(deps: {
         if (!target || !['approved','settled'].includes(target.status)) throw new Error('EARNING_NOT_APPROVED');
         if (!canManage && target.employee_id !== user.id) throw new Error('FORBIDDEN');
         const inserted = await client.query(
-          `INSERT INTO commission_adjustments (id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by,approved_by,approved_at,created_at`,
-          [id,body.earning_id,body.adjustment_type,(amount/100).toFixed(2),body.reason,validText(body.evidence_reference,500)?body.evidence_reference:null,user.id]
+          `INSERT INTO commission_adjustments (id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by,accounting_direction)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,earning_id,adjustment_type,amount_etb,reason,evidence_reference,requested_by,accounting_direction,approved_by,approved_at,created_at`,
+          [id,body.earning_id,adjustmentType,(amount/100).toFixed(2),body.reason,validText(body.evidence_reference,500)?body.evidence_reference:null,user.id,adjustmentType === 'accounting' ? accountingDirection : null]
         );
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
-          [randomUUID(),user.id,'adjustment_requested','adjustment',id,JSON.stringify({ earning_id:body.earning_id,amount_etb:amount/100,requester_scope:canManage?'management':'own' })]);
+          [randomUUID(),user.id,'adjustment_requested','adjustment',id,JSON.stringify({ earning_id:body.earning_id,amount_etb:amount/100,accounting_direction:adjustmentType === 'accounting' ? accountingDirection : null,requester_scope:canManage?'management':'own' })]);
         return inserted.rows[0];
       });
       return res.status(201).json({ adjustment });

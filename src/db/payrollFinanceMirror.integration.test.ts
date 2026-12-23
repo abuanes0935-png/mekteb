@@ -121,6 +121,11 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
       ...preparedRun, status: 'paid', approved_by: 'owner',
       approved_at: '2027-02-01T09:00:00.000Z', paid_by: 'finance',
       paid_at: '2027-02-02T10:00:00.000Z',
+    }, {
+      ...ledger, id: 'integration-ledger-state',
+      reference: 'PAYROLL:integration-run-state',
+      occurred_at: '2027-02-02T10:00:00.000Z',
+      created_at: '2027-02-02T10:00:00.000Z',
     }), /must be approved before it can be marked paid/);
     await client.query('ROLLBACK');
 

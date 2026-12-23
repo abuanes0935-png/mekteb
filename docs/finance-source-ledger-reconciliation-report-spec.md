@@ -116,8 +116,9 @@ The payroll write path only creates a ledger expense when the aggregate net amou
 
 The payroll payment handler and the SQL mirror path have different responsibilities:
 
-- `POST /api/payroll/runs/:id/pay` marks the run paid, creates the aggregate `PAYROLL:<run.id>` expense in the JSON `financeTransactions` collection when the total is positive, persists the JSON snapshot, and asynchronously calls `upsertSqlPayrollRun(run)`.
-- That handler does not directly call `upsertSqlFinanceTransaction` for the generated payroll expense. Therefore the SQL reconciliation endpoint can temporarily show the paid run without its ledger row.
+- `POST /api/payroll/runs/:id/pay` marks the run paid, creates the aggregate `PAYROLL:<run.id>` expense in the JSON `financeTransactions` collection when the total is positive, and persists the JSON snapshot.
+- Follow-up hardening now passes the matching payroll expense to `syncSqlPayrollRunAndLedger(run, payrollLedger)`. The SQL payroll-run mirror and aggregate ledger entry are therefore committed or rolled back together; the helper rejects a positive paid run without a matching ledger entry and rejects an amount mismatch.
+- This remains an asynchronous mirror after the JSON write, not an atomic JSON-plus-SQL payment command. The SQL reconciliation endpoint may still observe a temporary gap or a failed mirror until a later sync succeeds.
 - This is not necessarily a permanently missing mirror: the authorized all-payroll `GET /api/payroll`, `GET /api/finance/transactions`, and `GET /api/finance/overview` paths call `syncFinanceSnapshotToSql`, which also iterates the JSON finance transactions. The SQL reconciliation endpoint deliberately does not invoke that synchronization, so it reports the SQL mirror as it currently exists.
 - The snapshot sync is sequential and fails on the first SQL write error; it is not one SQL transaction across all collections. Do not interpret a partially completed sync as a complete mirror. The Finance transactions and overview handlers have fallback/error handling, but the SQL reconciliation endpoint remains a read-only observer.
 - `finance_payroll_runs.month` is unique. The current snapshot sync now runs an identity-only preflight before any SQL writes; malformed/duplicate run IDs or months stop the sync.

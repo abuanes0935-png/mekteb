@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateProtectedPayrollAmounts } from './payrollCalculation.ts';
+import { calculateProtectedPayrollAmounts, normalizeApprovedCommissionAdjustments } from './payrollCalculation.ts';
 
 test('deductions are taken from commission before touching no base salary', () => {
   const result = calculateProtectedPayrollAmounts({
@@ -78,4 +78,40 @@ test('rejects negative, non-finite, and unsafe money amounts', () => {
     base: Number.MAX_SAFE_INTEGER, bonuses: 0, registrationCommission: 0,
     performanceCommission: 0, requestedDeductions: 0,
   }), /safe precision/);
+});
+
+
+test('normalizes approved commission adjustments using explicit signed components', () => {
+  const result = normalizeApprovedCommissionAdjustments([
+    { adjustment_type: 'commission_increase', amount_etb: 50 },
+    { adjustment_type: 'commission_decrease', amount_etb: 10 },
+    { adjustment_type: 'refund', amount_etb: 5 },
+    { adjustment_type: 'accounting', amount_etb: 7, accounting_direction: 'increase' },
+    { adjustment_type: 'accounting', amount_etb: 2, accounting_direction: 'decrease' },
+  ]);
+  assert.deepEqual(result, {
+    commission_increases: 50,
+    commission_decreases_and_refunds: 15,
+    accounting_increases: 7,
+    accounting_decreases: 2,
+    net_adjustment: 40,
+  });
+});
+
+test('refuses accounting adjustment without an explicit Finance-approved direction', () => {
+  assert.throws(() => normalizeApprovedCommissionAdjustments([
+    { adjustment_type: 'accounting', amount_etb: 25 },
+  ]), /explicit direction/);
+});
+
+test('rejects invalid adjustment amounts and unknown adjustment types', () => {
+  assert.throws(() => normalizeApprovedCommissionAdjustments([
+    { adjustment_type: 'refund', amount_etb: 0 },
+  ]), /greater than zero/);
+  assert.throws(() => normalizeApprovedCommissionAdjustments([
+    { adjustment_type: 'refund', amount_etb: 1.001 },
+  ]), /at most two decimal places/);
+  assert.throws(() => normalizeApprovedCommissionAdjustments([
+    { adjustment_type: 'other' as 'refund', amount_etb: 1 },
+  ]), /Unsupported commission adjustment type/);
 });

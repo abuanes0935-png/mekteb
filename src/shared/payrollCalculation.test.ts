@@ -55,7 +55,7 @@ test('rejects amounts with more than two decimal places instead of silently roun
   assert.throws(() => calculateProtectedPayrollAmounts({
     base: 1000, bonuses: 0, registrationCommission: 0.009,
     performanceCommission: 0, requestedDeductions: 0,
-  }), /Invalid non-negative/);
+  }), /at most two decimal places/);
 });
 
 test('rejects unsafe aggregate totals even when individual inputs are valid', () => {

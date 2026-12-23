@@ -1,5 +1,5 @@
 -- Disposable PostgreSQL smoke tests for the commission ledger migrations.
--- Run only against a CI/test database after drizzle/0005 and drizzle/0006.
+-- Run only against a CI/test database after drizzle/0005, drizzle/0006, and drizzle/0007.
 BEGIN;
 
 INSERT INTO commission_rules
@@ -34,6 +34,30 @@ INSERT INTO commission_audit_events
   (id,actor_id,action,entity_type,entity_id,metadata)
 VALUES
   ('smoke-audit-1','smoke-admin','smoke_test','earning','smoke-earning-1','{}'::jsonb);
+
+-- Accounting corrections retain an explicit signed direction in the ledger.
+INSERT INTO commission_adjustments
+  (id,earning_id,adjustment_type,amount_etb,accounting_direction,reason,requested_by)
+VALUES
+  ('smoke-adjustment-accounting','smoke-earning-1','accounting',3.00,'decrease','signed accounting correction','smoke-finance');
+
+DO $
+BEGIN
+  IF (SELECT accounting_direction FROM commission_adjustments
+      WHERE id='smoke-adjustment-accounting') <> 'decrease' THEN
+    RAISE EXCEPTION 'Accounting adjustment direction was not persisted';
+  END IF;
+
+  BEGIN
+    INSERT INTO commission_adjustments
+      (id,earning_id,adjustment_type,amount_etb,accounting_direction,reason,requested_by)
+    VALUES
+      ('smoke-invalid-direction','smoke-earning-1','refund',1.00,'increase','invalid direction/type pair','smoke-finance');
+    RAISE EXCEPTION 'Non-accounting adjustment unexpectedly accepted an accounting direction';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $;
 
 DO $$
 BEGIN

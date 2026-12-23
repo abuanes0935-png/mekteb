@@ -252,3 +252,10 @@ A follow-up inspection of `commission_adjustments`, its approval route, and `cal
 Do not treat every approved adjustment amount as a positive commission addition or as a deduction. Before payroll integration, Finance/Admin policy must define whether `accounting` is an increase, decrease, or a correction category requiring an explicit signed direction; how approved increases and decreases affect the earning balance; and whether adjustments approved after a payroll month closes belong to that closed month or a later adjustment run. Then add a durable, auditable signed adjustment representation and tests for concurrent approvals, refund caps, month-close behavior, and payroll snapshot immutability.
 
 This is intentionally left as a policy gate rather than guessed in code. Existing protected-base calculation remains valid for amounts supplied by a future authoritative settlement command, but it is not yet an adjustment ledger.
+
+
+### Explicit accounting-direction implementation checkpoint (2026-12-23)
+
+The adjustment request API now requires `accounting_direction` to be exactly `increase` or `decrease` when `adjustment_type='accounting'`. Non-accounting adjustment types reject a supplied direction. The value is stored in the additive `commission_adjustments.accounting_direction` column, returned by the approval route, and included in the append-only approval audit metadata. A database check constraint limits stored values to the two supported directions. Historical rows remain NULL: no direction is inferred or backfilled.
+
+The router tests cover missing-direction rejection, persistence on request, and preservation through approval and audit. This closes the ambiguity of the accounting category only; it does not yet define how adjustments approved after month close are assigned to payroll, nor does it wire approved adjustments into live payroll settlement. The review branch remains isolated from production.

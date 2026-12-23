@@ -76,3 +76,71 @@ export function calculateProtectedPayrollAmounts(
     net: fromCents(net),
   };
 }
+
+
+export type CommissionAccountingDirection = 'increase' | 'decrease';
+
+export interface ApprovedCommissionAdjustmentInput {
+  adjustment_type: 'commission_increase' | 'commission_decrease' | 'refund' | 'accounting';
+  amount_etb: number;
+  /** Required for accounting corrections; never inferred from a positive amount. */
+  accounting_direction?: CommissionAccountingDirection | null;
+}
+
+export interface NormalizedCommissionAdjustments {
+  commission_increases: number;
+  commission_decreases_and_refunds: number;
+  accounting_increases: number;
+  accounting_decreases: number;
+  net_adjustment: number;
+}
+
+/**
+ * Normalizes approved adjustment rows into explicit signed components.
+ * This is a pure calculation primitive only: callers must provide the
+ * Finance-approved direction for every accounting correction.
+ */
+export function normalizeApprovedCommissionAdjustments(
+  adjustments: readonly ApprovedCommissionAdjustmentInput[]
+): NormalizedCommissionAdjustments {
+  let commissionIncreases = 0;
+  let commissionDecreasesAndRefunds = 0;
+  let accountingIncreases = 0;
+  let accountingDecreases = 0;
+
+  for (const adjustment of adjustments) {
+    const amount = toCents(adjustment.amount_etb, 'commission adjustment');
+    if (amount === 0) throw new Error('Commission adjustment amount must be greater than zero');
+    switch (adjustment.adjustment_type) {
+      case 'commission_increase':
+        commissionIncreases += amount;
+        break;
+      case 'commission_decrease':
+      case 'refund':
+        commissionDecreasesAndRefunds += amount;
+        break;
+      case 'accounting':
+        if (adjustment.accounting_direction === 'increase') accountingIncreases += amount;
+        else if (adjustment.accounting_direction === 'decrease') accountingDecreases += amount;
+        else throw new Error('Accounting adjustment requires an explicit direction');
+        break;
+      default:
+        throw new Error('Unsupported commission adjustment type');
+    }
+  }
+
+  const net = commissionIncreases + accountingIncreases -
+    commissionDecreasesAndRefunds - accountingDecreases;
+  if (![commissionIncreases, commissionDecreasesAndRefunds, accountingIncreases, accountingDecreases, net]
+    .every(Number.isSafeInteger)) {
+    throw new Error('Commission adjustment aggregate exceeds safe precision');
+  }
+
+  return {
+    commission_increases: fromCents(commissionIncreases),
+    commission_decreases_and_refunds: fromCents(commissionDecreasesAndRefunds),
+    accounting_increases: fromCents(accountingIncreases),
+    accounting_decreases: fromCents(accountingDecreases),
+    net_adjustment: net / 100,
+  };
+}

@@ -10524,6 +10524,7 @@ async function startServer() {
     'salawat-10': '98',
   };
   const adhkarCacheDownloads = new Set<string>();
+  const ADHKAR_FETCH_UA = 'Mozilla/5.0 (compatible; AlFalahCenter/1.0)';
 
   function warmAdhkarMp3InBackground(
     key: string,
@@ -10535,9 +10536,15 @@ async function startServer() {
     if (adhkarCacheDownloads.has(key)) return;
     adhkarCacheDownloads.add(key);
     void (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45_000);
       try {
         fs.mkdirSync(targetDir, { recursive: true });
-        const resp = await fetch(url, { redirect: 'follow' });
+        const resp = await fetch(url, {
+          redirect: 'follow',
+          headers: { 'User-Agent': ADHKAR_FETCH_UA },
+          signal: controller.signal,
+        });
         if (!resp.ok || !resp.body) return;
         const arr = Buffer.from(await resp.arrayBuffer());
         if (arr.length < minBytes) return;
@@ -10547,6 +10554,7 @@ async function startServer() {
       } catch {
         // leave uncached; client will still stream directly on next try
       } finally {
+        clearTimeout(timer);
         adhkarCacheDownloads.delete(key);
       }
     })();
@@ -10576,12 +10584,117 @@ async function startServer() {
       res.status(206);
       res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
       res.setHeader('Content-Length', String(end - start + 1));
+      if (req.method === 'HEAD') {
+        res.end();
+        return true;
+      }
       fs.createReadStream(filePath, { start, end }).pipe(res);
       return true;
     }
     res.setHeader('Content-Length', String(stat.size));
+    if (req.method === 'HEAD') {
+      res.end();
+      return true;
+    }
     fs.createReadStream(filePath).pipe(res);
     return true;
+  }
+
+  async function proxyRemoteMp3Stream(
+    req: express.Request,
+    res: express.Response,
+    urls: string[]
+  ): Promise<void> {
+    const reqRange = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    let clientClosed = false;
+    let activeController: AbortController | null = null;
+    const onClose = () => {
+      clientClosed = true;
+      try {
+        activeController?.abort();
+      } catch {
+        // ignore abort error
+      }
+    };
+    req.once('close', onClose);
+    res.once('close', onClose);
+
+    try {
+      for (const candidateUrl of urls) {
+        if (!candidateUrl || clientClosed) break;
+        const controller = new AbortController();
+        activeController = controller;
+        const connectTimer = setTimeout(() => controller.abort(), 12_000);
+        try {
+          const upstreamHeaders: Record<string, string> = {
+            'User-Agent': ADHKAR_FETCH_UA,
+            Accept: 'audio/mpeg, audio/*;q=0.9, */*;q=0.1',
+          };
+          if (reqRange) {
+            upstreamHeaders.Range = reqRange;
+          }
+          const resp = await fetch(candidateUrl, {
+            method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+            redirect: 'follow',
+            headers: upstreamHeaders,
+            signal: controller.signal,
+          });
+          clearTimeout(connectTimer);
+          if ((!resp.ok && resp.status !== 206) || (req.method !== 'HEAD' && !resp.body)) {
+            await resp.body?.cancel().catch(() => {});
+            continue;
+          }
+          if (clientClosed || res.headersSent) {
+            await resp.body?.cancel().catch(() => {});
+            return;
+          }
+          res.status(resp.status === 206 ? 206 : 200);
+          const upstreamCt = resp.headers.get('content-type') || '';
+          res.setHeader(
+            'Content-Type',
+            upstreamCt.startsWith('audio/') ? upstreamCt : 'audio/mpeg'
+          );
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          const contentLength = resp.headers.get('content-length');
+          if (contentLength) res.setHeader('Content-Length', contentLength);
+          const contentRange = resp.headers.get('content-range');
+          if (contentRange) res.setHeader('Content-Range', contentRange);
+
+          if (req.method === 'HEAD' || !resp.body) {
+            res.end();
+            return;
+          }
+
+          const reader = resp.body.getReader();
+          while (!clientClosed) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0 && !res.writableEnded) {
+              const ok = res.write(Buffer.from(value));
+              if (!ok) {
+                await new Promise<void>((resolve) => {
+                  const doneDrain = () => resolve();
+                  res.once('drain', doneDrain);
+                  res.once('close', doneDrain);
+                });
+              }
+            }
+          }
+          if (!res.writableEnded) res.end();
+          return;
+        } catch {
+          clearTimeout(connectTimer);
+          // try next fallback URL
+        }
+      }
+      if (!clientClosed && !res.headersSent) {
+        res.status(502).json({ error: 'Unable to stream Adhkar audio right now' });
+      }
+    } finally {
+      req.off('close', onClose);
+      res.off('close', onClose);
+    }
   }
 
   app.get('/api/adhkar/stream/:reciter/:period', (req, res) => {
@@ -10597,10 +10710,15 @@ async function startServer() {
     const filePath = path.join(ADHKAR_MP3_CACHE_DIR, `${cacheKey}.mp3`);
     if (sendLocalMp3WithRange(req, res, filePath, 100_000)) return;
 
-    // Not cached yet: trigger background disk cache and immediately redirect to live stream
     const remoteUrl = entry[period];
-    warmAdhkarMp3InBackground(cacheKey, remoteUrl, ADHKAR_MP3_CACHE_DIR, filePath, 100_000);
-    res.redirect(302, remoteUrl);
+    const fallbackUrl =
+      reciter !== 'afasy'
+        ? ADHKAR_STREAM_SOURCES.afasy[period]
+        : 'https://www.hisnmuslim.com/audio/ar/75.mp3';
+    if (req.method === 'GET') {
+      warmAdhkarMp3InBackground(cacheKey, remoteUrl, ADHKAR_MP3_CACHE_DIR, filePath, 100_000);
+    }
+    void proxyRemoteMp3Stream(req, res, [remoteUrl, fallbackUrl]);
   });
 
   app.get('/api/adhkar/item-audio/:itemId', (req, res) => {
@@ -10614,8 +10732,10 @@ async function startServer() {
     if (sendLocalMp3WithRange(req, res, filePath, 10_000)) return;
 
     const remoteUrl = `https://www.hisnmuslim.com/audio/ar/${clipId}.mp3`;
-    warmAdhkarMp3InBackground(`item-${clipId}`, remoteUrl, ADHKAR_ITEM_AUDIO_DIR, filePath, 10_000);
-    res.redirect(302, remoteUrl);
+    if (req.method === 'GET') {
+      warmAdhkarMp3InBackground(`item-${clipId}`, remoteUrl, ADHKAR_ITEM_AUDIO_DIR, filePath, 10_000);
+    }
+    void proxyRemoteMp3Stream(req, res, [remoteUrl]);
   });
 
   app.post('/api/adhkar/reminders/mark-sent', (req, res) => {
@@ -10715,7 +10835,12 @@ async function startServer() {
       body.voice === 'Fenrir' || body.voice === 'Kore' || body.voice === 'Charon'
         ? body.voice
         : 'Charon';
-    const stylePreset = body.stylePreset === 'madinah_adhkar' ? 'madinah_adhkar' : 'coach';
+    const stylePreset =
+      body.stylePreset === 'madinah_adhkar'
+        ? 'madinah_adhkar'
+        : body.stylePreset === 'assistant'
+          ? 'assistant'
+          : 'coach';
     try {
       const audio = await generateQuranCoachSpeech({ text, lang, voice, stylePreset });
       res.json(audio);
@@ -12740,7 +12865,19 @@ async function startServer() {
       ? process.argv[portFlagIdx + 1]
       : '';
   const cliPort = Number(cliPortRaw);
-  const port = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT);
+  const conflictsWithNginx =
+    Number.isFinite(nginxPort) && nginxPort > 0 && envPort === nginxPort;
+  const port =
+    Number.isFinite(cliPort) && cliPort > 0
+      ? cliPort
+      : Number.isFinite(envPort) && envPort > 0 && !conflictsWithNginx
+        ? envPort
+        : Number.isFinite(defaultAppPort) && defaultAppPort > 0
+          ? defaultAppPort
+          : Number(process.env.DEV_PORT || 3000);
   const httpServer = http.createServer(app);
 
   const wssLive = new WebSocketServer({
@@ -14264,22 +14401,25 @@ self.addEventListener('activate', (event) => {
     let viteServer: ViteDevServer | null = null;
     let viteInitError: unknown = null;
 
-    const viteReadyPromise: Promise<ViteDevServer> = (async () => {
-      const { createServer: createViteServer } = await import('vite');
-      const v = await createViteServer({
-        server: {
-          middlewareMode: true,
-          port,
-          ws: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-        },
-        appType: 'spa',
-      });
-      viteServer = v;
-      return v;
-    })().catch((err) => {
-      viteInitError = err;
-      throw err;
-    });
+    const viteReadyPromise: Promise<ViteDevServer | null> = (async () => {
+      try {
+        const { createServer: createViteServer } = await import('vite');
+        const v = await createViteServer({
+          server: {
+            middlewareMode: true,
+            port,
+            ws: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+          },
+          appType: 'spa',
+        });
+        viteServer = v;
+        return v;
+      } catch (err) {
+        viteInitError = err;
+        console.error('[vite:init-error]', err);
+        return null;
+      }
+    })();
 
     if (process.env.DISABLE_HMR === 'true') {
       app.get('/@vite/client', (_req, res) => {
@@ -14334,6 +14474,10 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       }
       try {
         const vite = viteServer ?? (await viteReadyPromise);
+        if (!vite) {
+          next(viteInitError ?? new Error('Vite dev server failed to initialize'));
+          return;
+        }
         vite.middlewares(req, res, next);
       } catch (err) {
         next(viteInitError ?? err);
@@ -14347,6 +14491,10 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       }
       try {
         const vite = viteServer ?? (await viteReadyPromise);
+        if (!vite) {
+          next(viteInitError ?? new Error('Vite dev server failed to initialize'));
+          return;
+        }
         const htmlPath = path.resolve(process.cwd(), 'index.html');
         const template = fs.readFileSync(htmlPath, 'utf-8');
         const html = injectFirebaseRuntimeOverride(await vite.transformIndexHtml(req.originalUrl, template));
@@ -14514,17 +14662,51 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
   const pushCheckTimer = setInterval(runBackgroundQuranStudyPushCheck, 45_000);
   pushCheckTimer.unref();
 
-  httpServer.on('error', (err) => {
+  let listenAttempts = 0;
+  const maxListenRetries = 5;
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err?.code === 'EADDRINUSE' && listenAttempts < maxListenRetries) {
+      listenAttempts += 1;
+      console.warn(`[httpServer] Port ${port} busy, retrying (${listenAttempts}/${maxListenRetries})...`);
+      setTimeout(() => {
+        if (!shuttingDown) {
+          httpServer.listen(port, '0.0.0.0');
+        }
+      }, 400);
+      return;
+    }
     console.error('[httpServer:error]', err);
+    if (err?.code === 'EADDRINUSE' || err?.code === 'EACCES') {
+      process.exit(1);
+    }
   });
 
+  let shuttingDown = false;
   const shutdownGracefully = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     try {
       clearInterval(pushCheckTimer);
+      clearInterval(schedulerTimer);
+      for (const wss of [wssLive, wssRecitationLive, wssSupportCall]) {
+        try {
+          for (const client of wss.clients) {
+            try {
+              client.terminate();
+            } catch {
+              // ignore
+            }
+          }
+          wss.close();
+        } catch {
+          // ignore
+        }
+      }
       httpServer.close(() => {
         process.exit(0);
       });
-      const forceExit = setTimeout(() => process.exit(0), 2000);
+      (httpServer as http.Server & { closeAllConnections?: () => void }).closeAllConnections?.();
+      const forceExit = setTimeout(() => process.exit(0), 1200);
       forceExit.unref();
     } catch {
       process.exit(0);

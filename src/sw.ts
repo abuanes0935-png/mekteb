@@ -52,10 +52,10 @@ interface SwGlobalScope {
 
 declare const self: SwGlobalScope;
 
-const SHELL_CACHE = 'alfalah-shell-v3';
-const RUNTIME_CACHE = 'alfalah-runtime-v3';
-const FONTS_CACHE = 'alfalah-fonts-v3';
-const API_CACHE = 'alfalah-api-v3';
+const SHELL_CACHE = 'alfalah-shell-v4';
+const RUNTIME_CACHE = 'alfalah-runtime-v4';
+const FONTS_CACHE = 'alfalah-fonts-v4';
+const API_CACHE = 'alfalah-api-v4';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, FONTS_CACHE, API_CACHE]);
 
 const rawManifest = self.__WB_MANIFEST;
@@ -84,6 +84,14 @@ function isCacheableApiPath(pathname: string): boolean {
     '/api/push/',
     '/api/auth/',
     '/api/ai/',
+    '/api/adhkar/stream',
+    '/api/adhkar/item-audio',
+    '/api/quran/coach-clip',
+    '/api/quran/coach-tts',
+    '/api/quran/phrase-audio',
+    '/api/quran/study-call-tts',
+    '/api/nooraniya/audio',
+    '/api/kitab/audio',
   ];
   return !blockedPrefixes.some((p) => pathname.startsWith(p));
 }
@@ -188,8 +196,8 @@ self.addEventListener('message', (event: SwMessageEvent) => {
 self.addEventListener('fetch', (event: SwFetchEvent) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  // Bypass Range requests (partial 206 responses cannot be stored in Cache API)
-  if (req.headers.has('range')) return;
+  // Bypass Range and media streaming requests so audio/video playback is never aborted by SW timeouts
+  if (req.headers.has('range') || req.destination === 'audio' || req.destination === 'video') return;
 
   let url: URL;
   try {

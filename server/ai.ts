@@ -1169,11 +1169,12 @@ export async function askCenterAssistant(opts: {
       const response = await generateWithFallback(
         ai,
         [
-          { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 3_500 },
+          { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 3_000 },
         ],
         () => ({
           contents: promptText,
           config: {
+            maxOutputTokens: 220,
             systemInstruction:
               `You are the fast, warm voice-enabled assistant bot ("የቁርአን ማዕከል ረዳት") for Al-Falah Quran Center & Studio.\n` +
               `${langRule}\n` +
@@ -1866,13 +1867,18 @@ export async function generateQuranCoachSpeech(opts: {
   text: string;
   lang: 'am' | 'ar' | 'en';
   voice?: CoachVoiceId;
-  stylePreset?: 'coach' | 'madinah_adhkar';
+  stylePreset?: 'coach' | 'madinah_adhkar' | 'assistant';
 }): Promise<{ audioBase64: string; mimeType: string }> {
   const cleanText = sanitizeCoachSpokenText(opts.text);
   if (!cleanText) {
     throw new Error('COACH_TEXT_EMPTY');
   }
-  const stylePreset = opts.stylePreset === 'madinah_adhkar' ? 'madinah_adhkar' : 'coach';
+  const stylePreset =
+    opts.stylePreset === 'madinah_adhkar'
+      ? 'madinah_adhkar'
+      : opts.stylePreset === 'assistant'
+        ? 'assistant'
+        : 'coach';
   const voice: CoachVoiceId =
     opts.voice === 'Fenrir' || opts.voice === 'Kore' || opts.voice === 'Charon'
       ? opts.voice
@@ -1904,18 +1910,30 @@ export async function generateQuranCoachSpeech(opts: {
       ? opts.lang === 'ar'
         ? 'Very deep, booming, warm baritone male Hadith and Adhkar narrator voice in the dignified, serene broadcast style of Al-Masjid an-Nabawi in Madinah (المسجد النبوي الشريف), like the reverent opening narrator before Morning Adhkar. Low resonant chest voice, slow calm pace, crystal-clear Classical Arabic Tashkeel pronunciation, gentle natural pauses between phrases. Read ONLY the exact given text word-for-word with zero extra words or commentary.'
         : 'Very deep, warm, resonant baritone male narrator voice in the calm, dignified broadcast style of Al-Masjid an-Nabawi in Madinah. Measured peaceful pace, rich low timbre, clear gentle articulation, reading ONLY the exact given text word-for-word.'
-      : opts.lang === 'ar'
-        ? 'Direct, clear male Quran teacher reading ONLY the exact given Arabic/Tajweed phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
-        : opts.lang === 'en'
-          ? 'Direct, clear male Quran teacher reading ONLY the exact given phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
-          : 'Direct, clear Ethiopian male Quran Ustaz reading ONLY the exact given Amharic and Arabic recitation phrase word-for-word cleanly with zero extra words, greetings, or commentary.';
+      : stylePreset === 'assistant'
+        ? opts.lang === 'ar'
+          ? 'Warm, crisp, brisk Arabic assistant speaking the exact text naturally.'
+          : opts.lang === 'en'
+            ? 'Warm, crisp, brisk English assistant speaking the exact text naturally.'
+            : 'Warm, crisp, brisk Ethiopian Amharic male assistant speaking ONLY the exact text naturally.'
+        : opts.lang === 'ar'
+          ? 'Direct, clear male Quran teacher reading ONLY the exact given Arabic/Tajweed phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
+          : opts.lang === 'en'
+            ? 'Direct, clear male Quran teacher reading ONLY the exact given phrase word-for-word at a crisp steady pace with zero extra words or commentary.'
+            : 'Direct, clear Ethiopian male Quran Ustaz reading ONLY the exact given Amharic and Arabic recitation phrase word-for-word cleanly with zero extra words, greetings, or commentary.';
 
   const task = (async () => {
     const ttsAi = getLiveAiClient();
-    const ttsAttempts: Array<{ model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'; delayMs: number }> = [
-      { model: 'gemini-3.8-flash-lite-tts', delayMs: 0 },
-      { model: 'gemini-3.8-flash-tts', delayMs: 120 },
-    ];
+    const ttsAttempts: Array<{ model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'; delayMs: number; timeoutMs: number }> =
+      stylePreset === 'assistant'
+        ? [
+            { model: 'gemini-3.8-flash-lite-tts', delayMs: 0, timeoutMs: 5_500 },
+            { model: 'gemini-3.8-flash-tts', delayMs: 80, timeoutMs: 5_500 },
+          ]
+        : [
+            { model: 'gemini-3.8-flash-lite-tts', delayMs: 0, timeoutMs: 18_000 },
+            { model: 'gemini-3.8-flash-tts', delayMs: 120, timeoutMs: 18_000 },
+          ];
     let rawBase64 = '';
     let rawMimeType: string | undefined;
     let lastError: unknown;
@@ -1949,7 +1967,7 @@ export async function generateQuranCoachSpeech(opts: {
                 },
               },
             }),
-            18_000
+            attempt.timeoutMs
           );
           const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
           rawBase64 = inlineData?.data ?? '';
@@ -3338,7 +3356,8 @@ export function warmInitialNooraniyaLessonsOnIdle(): void {
   startupNooraniyaWarmStarted = true;
 
   void (async () => {
-    await sleep(4_000);
+    const initialDelayMs = process.env.NODE_ENV === 'production' ? 4_000 : 15_000;
+    await sleep(initialDelayMs);
 
     const waitUntilTrulyIdle = async () => {
       while (

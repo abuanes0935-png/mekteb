@@ -289,6 +289,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
   // Direct uninterrupted full Adhkar MP3 stream player state
   const streamAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastStreamUrlRef = useRef<string>('');
+  const streamBufferTimerRef = useRef<number | null>(null);
   const [selectedTrackId, setSelectedTrackId] = useState<string>('afasy');
   const [streamPlaying, setStreamPlaying] = useState(false);
   const [streamBuffering, setStreamBuffering] = useState(false);
@@ -367,14 +368,22 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
     setLoadingAudioId(null);
   }, []);
 
+  const clearStreamBufferTimer = useCallback(() => {
+    if (streamBufferTimerRef.current !== null) {
+      window.clearTimeout(streamBufferTimerRef.current);
+      streamBufferTimerRef.current = null;
+    }
+  }, []);
+
   const stopStream = useCallback(() => {
+    clearStreamBufferTimer();
     const el = streamAudioRef.current;
     if (el) {
       el.pause();
     }
     setStreamPlaying(false);
     setStreamBuffering(false);
-  }, []);
+  }, [clearStreamBufferTimer]);
 
   useEffect(() => {
     const el = streamAudioRef.current;
@@ -391,6 +400,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
     }
     if (lastStreamUrlRef.current === streamUrl) return;
     lastStreamUrlRef.current = streamUrl;
+    clearStreamBufferTimer();
     el.pause();
     setStreamPlaying(false);
     setStreamBuffering(false);
@@ -398,38 +408,57 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
     setStreamDuration(0);
     setStreamError(false);
     el.load();
-  }, [streamUrl]);
+  }, [clearStreamBufferTimer, streamUrl]);
 
   const toggleStreamPlay = useCallback(async () => {
     const el = streamAudioRef.current;
     if (!el) return;
-    if (!el.paused) {
+    if (!el.paused && !streamError) {
+      clearStreamBufferTimer();
       el.pause();
       setStreamPlaying(false);
       setStreamBuffering(false);
       return;
     }
     stopAudio();
+    clearStreamBufferTimer();
+    if (streamError) {
+      el.load();
+    }
     setStreamError(false);
     // Show buffering indicator only if media still needs initial buffer
     if (el.readyState < 3) {
       setStreamBuffering(true);
+      streamBufferTimerRef.current = window.setTimeout(() => {
+        if (el.paused || el.readyState < 2) {
+          setStreamBuffering(false);
+          setStreamPlaying(false);
+          setStreamError(true);
+          try {
+            el.pause();
+          } catch {
+            // ignore
+          }
+        }
+      }, 12_000);
     }
     try {
       await el.play();
       setStreamPlaying(true);
     } catch {
+      clearStreamBufferTimer();
       setStreamError(true);
       setStreamPlaying(false);
       setStreamBuffering(false);
     }
-  }, [stopAudio]);
+  }, [clearStreamBufferTimer, stopAudio, streamError]);
 
   useEffect(() => {
     return () => {
+      clearStreamBufferTimer();
       stopAudio();
     };
-  }, [stopAudio]);
+  }, [clearStreamBufferTimer, stopAudio]);
 
   const items = useMemo(() => getAdhkarForPeriod(period), [period]);
   const countsMap = period === 'morning' ? progress.morning : progress.evening;
@@ -599,7 +628,30 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
           audio.currentTime = 0;
         }
         await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          let startTimer: number | null = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              audio.onplaying = null;
+              audio.onwaiting = null;
+              audio.onended = null;
+              audio.onerror = null;
+              try {
+                audio.pause();
+              } catch {
+                // ignore
+              }
+              reject(new Error('Item audio start timeout'));
+            }
+          }, 7_000);
+          const clearStartTimer = () => {
+            if (startTimer !== null) {
+              window.clearTimeout(startTimer);
+              startTimer = null;
+            }
+          };
           audio.onplaying = () => {
+            clearStartTimer();
             if (playbackCancelRef.current === token) {
               setLoadingAudioId(null);
               setPlayingId(item.id);
@@ -610,9 +662,27 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
               setLoadingAudioId(item.id);
             }
           };
-          audio.onended = () => resolve();
-          audio.onerror = () => reject(new Error('Item audio failed'));
-          audio.play().catch(reject);
+          audio.onended = () => {
+            clearStartTimer();
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          };
+          audio.onerror = () => {
+            clearStartTimer();
+            if (!settled) {
+              settled = true;
+              reject(new Error('Item audio failed'));
+            }
+          };
+          audio.play().catch((err) => {
+            clearStartTimer();
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          });
         });
         if (playbackCancelRef.current !== token) return;
         handleIncrementDhikr(item, 1);
@@ -665,7 +735,7 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
               stylePreset: 'madinah_adhkar',
             }),
           }),
-          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 9000)),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
         ]);
         if (res?.audioBase64) {
           src = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
@@ -979,17 +1049,36 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
             <audio
               ref={streamAudioRef}
               src={streamUrl}
-              preload="auto"
+              preload="metadata"
               playsInline
               loop={streamLoop}
               onPlay={() => {
                 setStreamPlaying(true);
                 setStreamError(false);
               }}
-              onPause={() => setStreamPlaying(false)}
-              onWaiting={() => setStreamBuffering(true)}
-              onPlaying={() => setStreamBuffering(false)}
-              onCanPlay={() => setStreamBuffering(false)}
+              onPause={() => {
+                clearStreamBufferTimer();
+                setStreamPlaying(false);
+                setStreamBuffering(false);
+              }}
+              onWaiting={() => {
+                if (streamAudioRef.current && !streamAudioRef.current.paused) {
+                  setStreamBuffering(true);
+                }
+              }}
+              onPlaying={() => {
+                clearStreamBufferTimer();
+                setStreamBuffering(false);
+                setStreamError(false);
+              }}
+              onCanPlay={() => {
+                clearStreamBufferTimer();
+                setStreamBuffering(false);
+              }}
+              onLoadedData={() => {
+                clearStreamBufferTimer();
+                setStreamBuffering(false);
+              }}
               onTimeUpdate={(e) => setStreamCurrentTime(e.currentTarget.currentTime)}
               onLoadedMetadata={(e) => {
                 if (Number.isFinite(e.currentTarget.duration)) {
@@ -997,9 +1086,11 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
                 }
               }}
               onEnded={() => {
+                clearStreamBufferTimer();
                 if (!streamLoop) setStreamPlaying(false);
               }}
               onError={() => {
+                clearStreamBufferTimer();
                 setStreamError(true);
                 setStreamPlaying(false);
                 setStreamBuffering(false);
@@ -1099,13 +1190,22 @@ export function PublicAdhkarPage({ embedded = false }: { embedded?: boolean }) {
             </div>
 
             {streamError && (
-              <p className="mt-2 text-xs text-amber-300">
-                {lang === 'ar'
-                  ? 'تعذّر تحميل هذا التسجيل حالياً، جرّب قارئاً آخر أدناه.'
-                  : lang === 'en'
-                    ? 'Could not load this stream right now; try another reciter below.'
-                    : 'ይህን ድምጽ አሁን መክፈት አልተቻለም፤ ከታች ሌላ ቃሪ ይምረጡ።'}
-              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-300">
+                <span>
+                  {lang === 'ar'
+                    ? 'تعذّر تحميل هذا التسجيل حالياً، جرّب إعادة المحاولة أو قارئاً آخر.'
+                    : lang === 'en'
+                      ? 'Could not load this stream right now; retry or choose another reciter.'
+                      : 'ይህን ድምጽ አሁን መክፈት አልተቻለም፤ እንደገና ይሞክሩ ወይም ሌላ ቃሪ ይምረጡ።'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void toggleStreamPlay()}
+                  className="rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-white/25"
+                >
+                  {lang === 'ar' ? 'إعادة' : lang === 'en' ? 'Retry' : 'እንደገና ሞክር'}
+                </button>
+              </div>
             )}
 
             <div className="mt-3 flex flex-wrap gap-1.5">

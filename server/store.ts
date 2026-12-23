@@ -139,12 +139,40 @@ export interface PushSubscriptionRecord {
 
 // Set DATA_DIR to a persistent mounted directory on hosts that support durable volumes.
 // Without it, the app keeps the existing project-local data directory behavior.
-const CONFIGURED_DATA_DIR = (process.env.DATA_DIR ?? '').trim();
-const ROOT_DATA_DIR = CONFIGURED_DATA_DIR
-  ? path.resolve(CONFIGURED_DATA_DIR)
-  : fs.existsSync(path.resolve(process.cwd(), 'data'))
-    ? path.resolve(process.cwd(), 'data')
-    : path.resolve(import.meta.dirname, '..', 'data');
+const RAW_CONFIGURED_DATA_DIR = (process.env.DATA_DIR ?? '').trim();
+const DEFAULT_LOCAL_DATA_DIR = fs.existsSync(path.resolve(process.cwd(), 'data'))
+  ? path.resolve(process.cwd(), 'data')
+  : path.resolve(import.meta.dirname, '..', 'data');
+
+function isUsableConfiguredDataDir(raw: string): boolean {
+  if (!raw) return false;
+  try {
+    return fs.statSync(path.resolve(raw)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isMalformedDataDirValue(raw: string): boolean {
+  return /[*?%#^@!()[\]{}<>|"`]/.test(raw);
+}
+
+const USE_CONFIGURED_DATA_DIR = Boolean(
+  RAW_CONFIGURED_DATA_DIR &&
+    (isUsableConfiguredDataDir(RAW_CONFIGURED_DATA_DIR) ||
+      (process.env.NODE_ENV === 'production' &&
+        !isMalformedDataDirValue(RAW_CONFIGURED_DATA_DIR) &&
+        path.isAbsolute(RAW_CONFIGURED_DATA_DIR)))
+);
+
+if (RAW_CONFIGURED_DATA_DIR && !USE_CONFIGURED_DATA_DIR) {
+  console.warn(
+    `[store] Ignoring invalid or unavailable DATA_DIR setting; using local data directory at ${DEFAULT_LOCAL_DATA_DIR}. Please remove or fix DATA_DIR in your environment settings.`
+  );
+}
+
+const CONFIGURED_DATA_DIR = USE_CONFIGURED_DATA_DIR ? RAW_CONFIGURED_DATA_DIR : '';
+const ROOT_DATA_DIR = CONFIGURED_DATA_DIR ? path.resolve(CONFIGURED_DATA_DIR) : DEFAULT_LOCAL_DATA_DIR;
 const DATA_DIR = ROOT_DATA_DIR;
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const FALLBACK_DATA_DIR = path.join(os.tmpdir(), 'alfewz-data');

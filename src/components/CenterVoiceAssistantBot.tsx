@@ -190,7 +190,8 @@ export function CenterVoiceAssistantBot() {
   const speakText = useCallback(
     async (text: string, msgId: string, force = false) => {
       if (!force && !voiceEnabled) return;
-      const clean = text.replace(/\s+/g, ' ').trim().slice(0, 650);
+      const maxLen = force ? 420 : 240;
+      const clean = text.replace(/\s+/g, ' ').trim().slice(0, maxLen);
       if (!clean) return;
 
       stopSpeaking();
@@ -201,7 +202,7 @@ export function CenterVoiceAssistantBot() {
           ? 'am'
           : lang;
 
-      const cacheKey = `${ttsLang}|${clean}`;
+      const cacheKey = `ast|${ttsLang}|${clean}`;
       const audio = audioRef.current ?? new Audio();
       audioRef.current = audio;
 
@@ -236,12 +237,13 @@ export function CenterVoiceAssistantBot() {
               text: clean,
               lang: ttsLang,
               voice: 'Charon',
+              stylePreset: 'assistant',
             }),
           }
         );
         const res = await Promise.race([
           ttsReq,
-          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), force ? 8500 : 7000)),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), force ? 5500 : 4200)),
         ]);
         if (speechSeqRef.current !== mySeq) return;
         if (res?.audioBase64) {
@@ -265,12 +267,12 @@ export function CenterVoiceAssistantBot() {
           return;
         }
       } catch {
-        // fall back only on explicit user listen click
+        // fall back cleanly on timeout/error
       } finally {
         if (speechSeqRef.current === mySeq) setLoadingTtsId(null);
       }
 
-      if (force && speechSeqRef.current === mySeq) {
+      if (speechSeqRef.current === mySeq && force) {
         setSpeakingMsgId(msgId);
         speakBrowserFallback(clean, ttsLang, () => {
           if (speechSeqRef.current === mySeq) setSpeakingMsgId(null);
@@ -377,14 +379,23 @@ export function CenterVoiceAssistantBot() {
         };
       }
 
-      if (t.includes('ኑራንያ') || t.includes('nooraniya') || t.includes('ፊደል') || t.includes('النورانية')) {
+      if (
+        t.includes('ኑራንያ') ||
+        t.includes('ኑራኒያ') ||
+        t.includes('nooraniya') ||
+        t.includes('ፊደል') ||
+        t.includes('النورانية')
+      ) {
         const text =
           lang === 'en'
             ? 'Al-Qaida Al-Nooraniya (/nooraniya) includes all 17 color-coded lessons, single & 3x–20x teacher repeat, direct/spelling modes, and live AI pronunciation checking.'
             : 'ቃኢዳቱ ኑራንያ (/nooraniya) 17ቱንም የፊደልና የተጅዊድ ትምህርቶች በቀለም፣ በ1x ወይም 3x–20x የመምህር ድምፅ መደጋገም እና ሲቀሩ በAI ማይክ እርማት ይዟል።';
         return {
           text,
-          spokenText: text,
+          spokenText:
+            lang === 'en'
+              ? 'Nooraniya has 17 lessons with repeat audio and AI pronunciation checks.'
+              : 'ቃኢዳቱ ኑራንያ 17 ትምህርቶች ከመደጋገም ድምፅ እና AI እርማት ጋር አለው።',
           route: '/nooraniya',
           actionLabel: lang === 'en' ? 'Open Nooraniya' : 'ኑራኒያን ክፈት',
         };
@@ -397,33 +408,42 @@ export function CenterVoiceAssistantBot() {
             : 'የሰፊነቱን-ነጃት ዲጂታል ኪታብ (/kitab) 10 ምዕራፎችን ከአማርኛ ትርጉም፣ 78 ገጽ ሙሉ PDF፣ 10 የኡስታዝ አሕመድ ኡመር የድምፅ ትምህርቶች፣ ፈተና እና የኪታብ AI ረዳት ጋር ይሰጣል።';
         return {
           text,
-          spokenText: text,
+          spokenText:
+            lang === 'en'
+              ? 'Safinat Kitab includes 10 chapters, PDF, audio lessons, and quizzes.'
+              : 'ሰፊነቱን-ነጃት ኪታብ 10 ምዕራፎችን ከድምፅ ትምህርትና PDF ጋር ይዟል።',
           route: '/kitab',
           actionLabel: lang === 'en' ? 'Open Kitab' : 'ኪታቡን ክፈት',
         };
       }
 
-      if (t.includes('አዝካር') || t.includes('adhkar') || t.includes('ሶባህ') || t.includes('أذكار')) {
+      if (t.includes('አዝካር') || t.includes('adhkar') || t.includes('azkar') || t.includes('ሶባህ') || t.includes('أذكار')) {
         const text =
           lang === 'en'
             ? 'Daily Adhkar (/adhkar) gives morning and evening remembrances with Arabic Tashkeel, Amharic/English phonetics, audio playback, tap counter, and daily scheduled voice reminders.'
             : 'አዝካሩ ሶባህ ወል መሳእ (/adhkar) የጠዋትና የማታ አዝካሮችን ከድምፅ ንባብ፣ ከተስቢሕ መቁጠሪያ እና ከዕለታዊ የሰዓት ማስታወሻ ጋር ያቀርባል።';
         return {
           text,
-          spokenText: text,
+          spokenText:
+            lang === 'en'
+              ? 'Daily Adhkar has morning and evening recitations, audio, and reminders.'
+              : 'የጠዋትና የማታ አዝካር ከድምፅ ንባብ እና ከማስታወሻ ጋር ይገኛል።',
           route: '/adhkar',
           actionLabel: lang === 'en' ? 'Open Adhkar' : 'አዝካርን ክፈት',
         };
       }
 
-      if (t.includes('ጁምዓ') || t.includes('ቀጥታ') || t.includes('live') || t.includes('بث')) {
+      if (t.includes('ጁምዓ') || t.includes('ቀጥታ') || t.includes('ላይቭ') || t.includes('live') || t.includes('بث')) {
         const text =
           lang === 'en'
             ? 'Al-Falah Studio broadcasts live every Friday night at 3:30 LT (/live) with Tajweed lessons, live Q&A, competitions, and tests.'
             : 'ዘወትር ጁምዓ ምሽት 3:30 ላይ በአል-ፈላህ ስቱዲዮ (/live) ቀጥታ የተጅዊድ ትምህርት፣ ጥያቄና መልስ፣ ውድድር እና ፈተና ይቀርባል።';
         return {
           text,
-          spokenText: text,
+          spokenText:
+            lang === 'en'
+              ? 'Live Tajweed studio streams every Friday night at 3:30.'
+              : 'ዘወትር ጁምዓ ምሽት 3:30 ቀጥታ የተጅዊድ ስርጭት አለን።',
           route: '/live',
           actionLabel: lang === 'en' ? 'Watch Live' : 'ቀጥታ ስርጭት ክፈት',
         };
@@ -443,7 +463,10 @@ export function CenterVoiceAssistantBot() {
             : 'ጎግል ክላስ ሩም እና የቀጥታ መማሪያ ክፍሎች (/classroom) ያለ ምንም ሎጊን ለተማሪዎችና ለኡስታዞች ክፍት ናቸው። ስምዎን ብቻ በመጻፍ በቀጥታ መግባት ይችላሉ!';
         return {
           text,
-          spokenText: text,
+          spokenText:
+            lang === 'en'
+              ? 'Open Classroom directly with just your name, no login needed.'
+              : 'ስምዎን ብቻ በመጻፍ ያለ ሎጊን ክላስ ሩም መግባት ይችላሉ።',
           route: '/classroom',
           actionLabel: lang === 'en' ? 'Open Classroom' : 'ክላስ ሩም ክፈት',
         };
@@ -451,8 +474,10 @@ export function CenterVoiceAssistantBot() {
 
       if (
         t.includes('ቁርአን') ||
+        t.includes('ቁርዓን') ||
         t.includes('ተጅዊድ') ||
         t.includes('አስጠኝ') ||
+        t.includes('አስጠኚ') ||
         t.includes('quran') ||
         t.includes('tajwid') ||
         t.includes('tajweed')
@@ -463,15 +488,43 @@ export function CenterVoiceAssistantBot() {
             : 'ቁርዓን ለሁሉም (/quran) 604 ከለር የተቀባ ሙስሐፍ፣ 10 ታዋቂ ቃሪኦች (7x+ መደጋገም) እና በፍቅር ስህተትን የሚያርም AI አስጠኝ ይዟል።';
         return {
           text,
-          spokenText: text,
+          spokenText:
+            lang === 'en'
+              ? 'Quran for All has 604 Mushaf pages, 10 Qaris, and a live AI tutor.'
+              : 'ቁርዓን ለሁሉም 604 ገጽ ሙስሐፍ፣ 10 ቃሪኦች እና AI አስጠኚ ይዟል።',
           route: '/quran',
           actionLabel: lang === 'en' ? 'Open Quran Tutor' : 'ቁርዓን አስጠኝ ክፈት',
         };
       }
 
       if (
+        t.includes('ኦፍላይን') ||
+        t.includes('offline') ||
+        t.includes('ያለ ኢንተርኔት') ||
+        t.includes('ኢንተርኔት')
+      ) {
+        const text =
+          lang === 'en'
+            ? 'Al-Falah supports offline PWA mode: once opened, pages and saved data remain available offline and sync automatically when internet returns.'
+            : 'አል-ፈላህ ኦፍላይን (PWA) ድጋፍ አለው፤ አንዴ ከተከፈተ በኋላ ያለ ኢንተርኔት መጠቀም ይችላሉ፤ ኢንተርኔት ሲመለስም በራሱ ያመሳስላል።';
+        return {
+          text,
+          spokenText:
+            lang === 'en'
+              ? 'The app works offline and syncs automatically when back online.'
+              : 'መድረኩ ያለ ኢንተርኔት ይሰራል፤ ኢንተርኔት ሲመለስ በራሱ ያመሳስላል።',
+        };
+      }
+
+      if (
         t.includes('ስልክ') ||
+        t.includes('ስልኩ') ||
         t.includes('ዋትስአፕ') ||
+        t.includes('ኢሞ') ||
+        t.includes('imo') ||
+        t.includes('ጥሪ') ||
+        t.includes('መደወል') ||
+        t.includes('call') ||
         t.includes('ቴሌግራም') ||
         t.includes('አድራሻ') ||
         t.includes('contact') ||
@@ -481,9 +534,15 @@ export function CenterVoiceAssistantBot() {
       ) {
         const text =
           lang === 'en'
-            ? `Direct Contact:\n• Phone / WhatsApp / IMO: ${phone}\n• Telegram: ${telegramUrl}\n• Email: ${email}`
-            : `የማዕከሉ ቀጥታ አድራሻ፦\n• ስልክ / ዋትስአፕ / ኢሞ፦ ${phone}\n• ቴሌግራም፦ ${telegramUrl}\n• ኢሜይል፦ ${email}`;
-        return { text, spokenText: text };
+            ? `Direct Contact:\n• Phone / WhatsApp / IMO: ${phone}\n• You can also call staff directly from the website!\n• Telegram: ${telegramUrl}\n• Email: ${email}`
+            : `የማዕከሉ ቀጥታ አድራሻ፦\n• ስልክ / ዋትስአፕ / ኢሞ፦ ${phone}\n• ከድረ-ገጹ በቀጥታ ወደ ስታፎች መደወልም ይችላሉ!\n• ቴሌግራም፦ ${telegramUrl}\n• ኢሜይል፦ ${email}`;
+        return {
+          text,
+          spokenText:
+            lang === 'en'
+              ? `Contact us on phone, WhatsApp, or IMO at ${phone}, or call staff directly on the site.`
+              : `በ${phone} በስልክ፣ በዋትስአፕ ወይም በኢሞ ያግኙን፤ በድረ-ገጹም በቀጥታ መደወል ይችላሉ።`,
+        };
       }
 
       if (
@@ -709,20 +768,46 @@ export function CenterVoiceAssistantBot() {
       rec.continuous = false;
       rec.interimResults = true;
       let latest = '';
+      let silenceTimer: number | null = null;
+      let submitted = false;
+      const submitNow = () => {
+        if (silenceTimer !== null) {
+          window.clearTimeout(silenceTimer);
+          silenceTimer = null;
+        }
+        if (submitted) return;
+        const cleaned = latest.trim();
+        if (cleaned.length >= 2) {
+          submitted = true;
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
+          setListeningMic(false);
+          void sendQuestion(cleaned);
+        }
+      };
       rec.onresult = (ev) => {
         let joined = '';
         for (let i = 0; i < ev.results.length; i++) {
           joined += ' ' + (ev.results[i][0]?.transcript ?? '');
         }
         latest = joined.trim();
-        if (latest) setInput(latest);
-      };
-      rec.onerror = () => setListeningMic(false);
-      rec.onend = () => {
-        setListeningMic(false);
-        if (latest.trim().length >= 2) {
-          void sendQuestion(latest.trim());
+        if (latest) {
+          setInput(latest);
+          if (silenceTimer !== null) window.clearTimeout(silenceTimer);
+          silenceTimer = window.setTimeout(submitNow, 750);
         }
+      };
+      rec.onerror = () => {
+        if (silenceTimer !== null) window.clearTimeout(silenceTimer);
+        setListeningMic(false);
+      };
+      rec.onend = () => {
+        if (silenceTimer !== null) window.clearTimeout(silenceTimer);
+        setListeningMic(false);
+        submitNow();
       };
       speechRecRef.current = rec;
       setListeningMic(true);

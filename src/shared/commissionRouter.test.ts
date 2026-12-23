@@ -444,6 +444,35 @@ test('staff can request an increase or accounting correction only for their own 
   } finally { await api.close(); }
 });
 
+test('accounting commission adjustments require and persist an explicit direction', async () => {
+  let insertValues: unknown[] | undefined;
+  const api = await withApi('finance', async (sql, values) => {
+    if (sql.includes('SELECT id,employee_id,status FROM commission_earnings')) {
+      return { rows: [{ id: 'earning-1', employee_id: 'staff-a', status: 'approved' }] };
+    }
+    if (sql.includes('INSERT INTO commission_adjustments')) {
+      insertValues = values;
+      return { rows: [{ id: 'adjustment-accounting', accounting_direction: 'decrease' }] };
+    }
+    return { rows: [] };
+  });
+  try {
+    const missingDirection = await fetch(api.url + '/api/commission/adjustments', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ earning_id: 'earning-1', adjustment_type: 'accounting', amount_etb: 12, reason: 'Correction' }),
+    });
+    assert.equal(missingDirection.status, 400);
+    assert.equal(insertValues, undefined);
+
+    const response = await fetch(api.url + '/api/commission/adjustments', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ earning_id: 'earning-1', adjustment_type: 'accounting', accounting_direction: 'decrease', amount_etb: 12, reason: 'Correction' }),
+    });
+    assert.equal(response.status, 201);
+    assert.equal(insertValues?.[7], 'decrease');
+  } finally { await api.close(); }
+});
+
 test('staff cannot request an adjustment for another employee earning', async () => {
   let adjustmentWrites = 0;
   const api = await withApi('operator', async (sql) => {

@@ -62,6 +62,15 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
     );
     await client.query('ROLLBACK');
 
+    const zeroTotalRun: PayrollRun = {
+      ...run, id: 'integration-run-zero', month: '2026-11',
+      lines: [{ user_id: 'staff-zero', base: 0, bonuses: 0, deductions: 0,
+        net: 0, paid: true, paid_at: run.paid_at }],
+    };
+    await client.query('BEGIN');
+    await upsertSqlPayrollRunAndLedgerInTransaction(client, zeroTotalRun);
+    await client.query('COMMIT');
+
     await client.query('BEGIN');
     await upsertSqlPayrollRunAndLedgerInTransaction(client, run, ledger);
     await client.query('COMMIT');

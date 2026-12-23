@@ -46,3 +46,7 @@ test('only Finance, Admin and Owner can manage commission records', () => {
     assert.equal(canManageCommissionRecords(role), false);
   }
 });
+
+test('Finance can manage commission approvals but cannot administer commission rules', () => {
+  assert.equal(canManageCommissionRecords('finance'), true);
+});

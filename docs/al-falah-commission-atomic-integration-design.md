@@ -183,3 +183,27 @@ The ledger supports a performance source, but Finance/business owners have not a
 ## Release disposition
 
 This design deliberately leaves commission SQL disabled by default. The review branch can deliver the rule, source-event, employment, self-service, review and adjustment workflows, but automated enrollment/payment creation and payroll settlement are separate release gates until the current JSON-first authority is replaced or a proven transactionally durable bridge is in place.
+
+## Review-branch implementation checkpoint (2026-12-23)
+
+The following route-level behavior was rechecked in `server.ts` on the review branch. This is a code observation, not a production verification:
+
+- `POST /api/payroll/runs/:id/pay` currently loads the JSON store, changes the run to `paid`, creates the `PAYROLL:<runId>` expense in the JSON finance transaction list, marks each line paid, and calls `saveDb()`.
+- Only after that JSON save succeeds does it call `syncSqlPayrollRunAndLedger(run, payrollLedger)`. The call is fire-and-forget; its failure is logged but does not roll back the JSON paid state or change the successful HTTP response.
+- `POST /api/payroll/runs/:id/approve` likewise saves the approved run in JSON and then asynchronously mirrors it with `upsertSqlPayrollRun`.
+- Payroll preparation/re-preparation follows the same JSON-first, asynchronous-mirror pattern.
+- The current SQL helper makes the SQL payroll-run/expense-ledger pair atomic with each other. It does not make the preceding JSON write part of that SQL transaction.
+- The live payroll preparation path still supplies zero commission values to the protected-base calculator. Therefore commission earnings and approved adjustments are not yet included in the live payroll amount calculation or reserved against a payroll run.
+
+### Consequence and implementation stop condition
+
+Do not make the existing pay endpoint await the mirror and describe that as atomicity: if the SQL transaction fails after the JSON save, the two stores still disagree. Do not add a direct SQL commission read to the JSON-first preparation handler either: it can create an inconsistent snapshot and does not reserve earnings safely.
+
+The next implementation unit must be a separate SQL-authoritative payroll command path, behind a disabled feature flag, that:
+1. loads and locks the approved earnings and approved adjustment rows for the canonical employee accounts;
+2. computes payable registration/performance commission and permitted deductions in integer cents, while preserving base salary;
+3. creates normalized payroll run/line snapshots and links each earning to one run;
+4. commits the payroll state, earning settlement, expense posting, idempotency response, and notification outbox in one PostgreSQL transaction;
+5. exposes parity/preflight results before any controlled cutover.
+
+The command path must not be enabled until canonical employee identity reconciliation, policy snapshot semantics, adjustment accounting treatment, concurrency tests, and read-only JSON/SQL parity checks are complete. Existing JSON routes remain unchanged until that gate is met.

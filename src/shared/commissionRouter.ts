@@ -1059,7 +1059,7 @@ export function createCommissionRouter(deps: {
     try {
       const adjustment = await deps.withTransaction(async (client) => {
         const pending = await client.query(
-          `SELECT a.id,a.earning_id,a.adjustment_type,a.amount_etb,a.reason,a.requested_by,e.calculated_amount_etb
+          `SELECT a.id,a.earning_id,a.adjustment_type,a.amount_etb,a.accounting_direction,a.reason,a.requested_by,e.calculated_amount_etb
            FROM commission_adjustments a
            JOIN commission_earnings e ON e.id=a.earning_id
            WHERE a.id=$1 AND a.approved_by IS NULL
@@ -1081,12 +1081,12 @@ export function createCommissionRouter(deps: {
         const result = await client.query(
           `UPDATE commission_adjustments SET approved_by=$2,approved_at=now()
            WHERE id=$1 AND approved_by IS NULL AND requested_by<>$2
-           RETURNING id,earning_id,adjustment_type,amount_etb,reason,requested_by,approved_by,approved_at`,
+           RETURNING id,earning_id,adjustment_type,amount_etb,accounting_direction,reason,requested_by,approved_by,approved_at`,
           [req.params.id,auth.user.id]
         );
         if (!result.rows[0]) return null;
         await client.query('INSERT INTO commission_audit_events (id,actor_id,action,entity_type,entity_id,metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
-          [randomUUID(),auth.user.id,'adjustment_approved','adjustment',req.params.id,JSON.stringify({ approval_reason:body.reason })]);
+          [randomUUID(),auth.user.id,'adjustment_approved','adjustment',req.params.id,JSON.stringify({ approval_reason:body.reason, adjustment_type:item.adjustment_type, accounting_direction:item.accounting_direction ?? null, amount_etb:Number(item.amount_etb) })]);
         return result.rows[0];
       });
       if (!adjustment) return fail(res,409,'ADJUSTMENT_NOT_APPROVABLE_OR_SELF_APPROVAL');

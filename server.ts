@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { isActivePayrollTarget } from './src/shared/payrollEligibility.ts';
 import { calculateProtectedPayrollAmounts } from './src/shared/payrollCalculation.ts';
+import { buildPayrollPayCommand } from './src/shared/payrollPaymentCommand.ts';
 import { consumeSupportWatchTicket, issueSupportWatchTicket } from './src/shared/supportWatchTicket.ts';
 import { readBoundedPublicText } from './src/shared/publicRegistrationInput.ts';
 import { isStudentStatus } from './src/shared/studentStatus.ts';
@@ -6032,6 +6033,22 @@ async function startServer() {
     const run = db.payrollRuns.find((r) => r.id === req.params.id);
     if (!run || run.status !== 'approved') {
       res.status(400).json({ error: 'Payroll run must be approved before marking paid' });
+      return;
+    }
+    // Final payment preflight: reject legacy deductions that cannot be proven
+    // to come from an earned commission balance. Base salary remains protected.
+    try {
+      buildPayrollPayCommand({
+        run,
+        actorId: req.authUser!.id,
+        idempotencyKey: `payroll-run-${run.id}-payment`,
+      });
+    } catch (error) {
+      console.error('[finance:payroll-pay-preflight]', error);
+      res.status(409).json({
+        error: 'PAYROLL_REQUIRES_FINANCE_REVIEW',
+        message: 'የደመወዝ መረጃው ከመሠረታዊ ደመወዝ ጥበቃ ሕግ ጋር መጣጣሙ አልተረጋገጠም። ፋይናንስ እንዲያረጋግጠው ይላኩ።',
+      });
       return;
     }
     const now = new Date().toISOString();

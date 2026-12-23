@@ -146,7 +146,7 @@ export const perms = {
   viewAllAutoReports: allow('owner', 'admin'),
   viewOwnGroupAutoReports: allow('supervisor'),
   viewBonusPenaltyReports: allow('owner', 'admin', 'finance'),
-  manageCommissionRules: allow('owner', 'admin', 'finance'),
+  manageCommissionRules: allow('owner', 'admin'),
   createCommissionEarnings: allow('owner', 'admin', 'finance'),
   reviewCommissionEarnings: allow('owner', 'admin', 'finance'),
   approveCommissionAdjustments: allow('owner', 'admin', 'finance'),

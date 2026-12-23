@@ -154,7 +154,7 @@ Important limitations that remain before activation:
 - Approved adjustment records are append-only, but the resulting net commission balance is not yet included in a normalized payroll settlement calculation.
 - Commission earnings are not yet snapshotted into normalized payroll run lines, and the existing JSON payroll preparation route still passes zero commission. No commission is currently payable through payroll.
 - Admin/Finance UI for rule management, event review, earning review, adjustment review, and staff self-service screens is not complete.
-- Route-level tests, disposable-Postgres migration tests, concurrency/rollback tests, and a verified build/typecheck are still required.
+- Commission calculation, access/scope, schema consistency, API route, disposable-PostgreSQL migration smoke, TypeScript, and production-build checks have passed in CI on the current review-branch revision. This does not establish production data parity or prove the end-to-end payroll settlement path. Additional concurrency/rollback and canonical-source integration tests remain required.
 
 ## 9. Activation gate
 
@@ -168,3 +168,17 @@ Finance/Admin may correct the business date, received amount, student link and e
 For an already verified event, lowering the amount is not a generic correction: it must use the pre-approval retained-payment refund route. This prevents source correction from bypassing the percentage recalculation or fixed-fee refund policy. A verified amount increase may be corrected only before earnings exist and always returns the event to pending for new verification.
 
 A source event with any earning row is not eligible for detail correction. A pre-approval percentage refund uses the retained amount to recalculate pending earnings; a fixed-ETB partial refund is blocked until Finance defines its treatment. Full refunds reject pending earnings and reverse the event. Already-approved/settled earnings must use audited Finance adjustments. Reversed events cannot be reopened through the correction workflow.
+
+
+## 10. Settlement policy gates — not yet approved
+
+The accounting-direction migration makes accounting corrections explicit, but it does not decide how adjustments affect payroll. Before implementing or enabling settlement, Finance/Admin must approve and document all of the following:
+
+1. **Balance calculation:** whether the payable commission balance is calculated per earning or per employee/payroll period; how approved increases, decreases, refunds, and accounting corrections combine; and the exact point at which a negative balance is blocked or carried as a separately tracked receivable. The system must never silently reduce base salary.
+2. **Adjustment limits:** the current route caps approved commission decreases/refunds against the original earning. Finance must decide whether increases can offset earlier decreases/refunds and whether accounting corrections have a separate cap. Until this is settled, do not assume the pure normalization helper is a complete balance policy.
+3. **Period assignment:** an adjustment approved after a payroll month is closed must be assigned either to a separately approved next-period adjustment run or to a formally reopened period. The paid payroll snapshot must never be edited. This choice must be explicit and audited.
+4. **Atomic settlement:** payroll preparation, earning reservation/allocation, adjustment inclusion, payment posting, and idempotency response must be committed as one SQL-authoritative transaction (or an equivalent durable transactional outbox design). The existing JSON-first asynchronous SQL mirror is not sufficient.
+5. **Concurrency:** lock or atomically claim each approved earning/adjustment so two concurrent payroll runs cannot settle it twice. Retries must return the original result.
+6. **Canonical identity/source parity:** resolve employees, employment dates, effective-dated roles, enrollment IDs, and retained payment amounts against canonical records before any earning is considered payable.
+
+Until these gates are resolved and tested, keep the commission feature flag disabled and do not include commission in payroll payment totals.

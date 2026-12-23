@@ -6,14 +6,14 @@ import type { PoolClient } from 'pg';
 import { createCommissionRouter } from './commissionRouter.ts';
 
 async function withApi(
-  role: 'finance' | 'operator',
+  role: 'finance' | 'admin' | 'owner' | 'operator',
   query: (sql: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>
 ) {
   const app = express();
   app.use(express.json());
   const auth: RequestHandler = (req, _res, next) => {
     const request = req as typeof req & { authUser?: unknown; activeRole?: unknown };
-    request.authUser = { id: role === 'operator' ? 'staff-a' : 'finance-a', roles: [role], is_active: true };
+    request.authUser = { id: role === 'operator' ? 'staff-a' : role === 'finance' ? 'finance-a' : 'admin-a', roles: [role], is_active: true };
     request.activeRole = role;
     next();
   };
@@ -89,7 +89,7 @@ test('non-privileged staff cannot create commission source events', async () => 
 
 test('commission rule retirement is audited and does not delete historical rows', async () => {
   const statements: string[] = [];
-  const api = await withApi('finance', async (sql) => {
+  const api = await withApi('admin', async (sql) => {
     statements.push(sql);
     if (sql.includes('UPDATE commission_rules')) return { rows: [{ id: 'rule-1', enabled: false }] };
     return { rows: [] };
@@ -194,7 +194,7 @@ test('commission source event rejects impossible calendar dates before writing',
 
 test('enabled commission rules cannot overlap within the same source type', async () => {
   const statements: string[] = [];
-  const api = await withApi('finance', async (sql) => {
+  const api = await withApi('admin', async (sql) => {
     statements.push(sql);
     if (sql.includes('SELECT id FROM commission_rules')) return { rows: [{ id: 'existing-rule' }] };
     return { rows: [] };
@@ -1369,6 +1369,23 @@ test('verified source correction cannot bypass the retained-payment refund polic
     assert.equal(response.status, 409);
     const body = await response.json() as { error: string };
     assert.equal(body.error, 'VERIFIED_AMOUNT_DECREASE_REQUIRES_REFUND_RECONCILIATION');
+    assert.equal(writes, 0);
+  } finally { await api.close(); }
+});
+
+test('Finance cannot create, disable or close commission rules', async () => {
+  let writes = 0;
+  const api = await withApi('finance', async (sql) => { writes += 1; return { rows: [] }; });
+  try {
+    const create = await fetch(api.url + '/api/commission/rules', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source_type: 'registration', calculation_method: 'fixed_etb', fixed_amount_etb: 100, eligible_roles: ['operator'], effective_from: '2026-12-01', effective_to: null, enabled: true }),
+    });
+    const disable = await fetch(api.url + '/api/commission/rules/rule-1/disable', { method: 'POST' });
+    const close = await fetch(api.url + '/api/commission/rules/rule-1/close', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ effective_to: '2026-12-31' }),
+    });
+    assert.deepEqual([create.status, disable.status, close.status], [403, 403, 403]);
     assert.equal(writes, 0);
   } finally { await api.close(); }
 });

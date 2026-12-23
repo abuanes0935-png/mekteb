@@ -104,6 +104,33 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
     );
     assert.equal(preparedStored.rows[0]?.status, 'prepared');
 
+    const approvedRun: PayrollRun = {
+      ...preparedRun, id: 'integration-run-approved', month: '2027-03',
+      status: 'approved', approved_by: 'owner',
+      approved_at: '2027-03-01T09:00:00.000Z',
+    };
+    await client.query('BEGIN');
+    await upsertSqlPayrollRunAndLedgerInTransaction(client, approvedRun);
+    await client.query('COMMIT');
+    await client.query('BEGIN');
+    await assert.rejects(() => upsertSqlPayrollRunAndLedgerInTransaction(client, {
+      ...approvedRun, lines: [{ ...approvedRun.lines[0]!, base: 600, net: 600 }],
+    }), /Approved payroll amounts are immutable/);
+    await client.query('ROLLBACK');
+
+    await client.query('BEGIN');
+    await upsertSqlPayrollRunAndLedgerInTransaction(client, {
+      ...approvedRun, status: 'paid', paid_by: 'finance',
+      paid_at: '2027-03-02T10:00:00.000Z',
+      lines: [{ ...approvedRun.lines[0]!, paid: true, paid_at: '2027-03-02T10:00:00.000Z' }],
+    });
+    await client.query('COMMIT');
+    const paidApproved = await client.query(
+      'SELECT status, lines_json FROM finance_payroll_runs WHERE month = $1', [approvedRun.month]
+    );
+    assert.equal(paidApproved.rows[0]?.status, 'paid');
+    assert.match(paidApproved.rows[0]?.lines_json ?? '', /500/);
+
     await client.query(
       `INSERT INTO finance_transactions
         (external_id,type,category,amount_etb,description,payment_method,reference,occurred_at,created_by,created_at)

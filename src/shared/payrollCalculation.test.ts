@@ -47,6 +47,24 @@ test('uses integer cents for precise monetary calculations', () => {
   assert.equal(result.net, 1000.9);
 });
 
+test('rejects amounts with more than two decimal places instead of silently rounding', () => {
+  assert.throws(() => calculateProtectedPayrollAmounts({
+    base: 1000.001, bonuses: 0, registrationCommission: 0,
+    performanceCommission: 0, requestedDeductions: 0,
+  }), /Invalid non-negative/);
+  assert.throws(() => calculateProtectedPayrollAmounts({
+    base: 1000, bonuses: 0, registrationCommission: 0.009,
+    performanceCommission: 0, requestedDeductions: 0,
+  }), /Invalid non-negative/);
+});
+
+test('rejects unsafe aggregate totals even when individual inputs are valid', () => {
+  assert.throws(() => calculateProtectedPayrollAmounts({
+    base: Number.MAX_SAFE_INTEGER / 100, bonuses: Number.MAX_SAFE_INTEGER / 100,
+    registrationCommission: 0, performanceCommission: 0, requestedDeductions: 0,
+  }), /gross total exceeds safe precision/);
+});
+
 test('rejects negative, non-finite, and unsafe money amounts', () => {
   assert.throws(() => calculateProtectedPayrollAmounts({
     base: -1, bonuses: 0, registrationCommission: 0,

@@ -482,6 +482,29 @@ export async function readSqlFinanceTransactions(): Promise<FinanceTransaction[]
   }
 }
 
+function payrollFinancialLinesSnapshot(linesJson: string): string {
+  const parsed: unknown = JSON.parse(linesJson);
+  if (!Array.isArray(parsed)) throw new Error('Payroll run contains malformed line data.');
+  return JSON.stringify(parsed.map((raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('Payroll run contains malformed line data.');
+    }
+    const line = raw as Record<string, unknown>;
+    return {
+      user_id: line.user_id,
+      base: line.base,
+      bonuses: line.bonuses,
+      deductions: line.deductions,
+      net: line.net,
+      registration_commission: line.registration_commission ?? null,
+      performance_commission: line.performance_commission ?? null,
+      requested_deductions: line.requested_deductions ?? null,
+      commission_deductions: line.commission_deductions ?? null,
+      outstanding_deductions: line.outstanding_deductions ?? null,
+    };
+  }));
+}
+
 export async function upsertSqlPayrollRunAndLedgerInTransaction(
   client: import('pg').PoolClient,
   run: PayrollRun,
@@ -530,6 +553,26 @@ export async function upsertSqlPayrollRunAndLedgerInTransaction(
         existing.lines_json === linesJson;
       if (!identical) {
         throw new Error('Paid payroll runs are immutable; use an approved Finance adjustment.');
+      }
+    } else if (existing.status === 'approved') {
+      const sameApproval =
+        existing.prepared_by === run.prepared_by &&
+        existing.prepared_at === run.prepared_at &&
+        existing.approved_by === (run.approved_by ?? null) &&
+        existing.approved_at === (run.approved_at ?? null);
+      const sameFinancialLines =
+        payrollFinancialLinesSnapshot(existing.lines_json) === payrollFinancialLinesSnapshot(linesJson);
+      if (!sameApproval || !sameFinancialLines) {
+        throw new Error('Approved payroll amounts are immutable; use an approved Finance adjustment.');
+      }
+      if (run.status === 'paid') {
+        await client.query(
+          `UPDATE finance_payroll_runs
+              SET status = 'paid', paid_by = $2, paid_at = $3,
+                  lines_json = $4, updated_at = now()
+            WHERE external_id = $1`,
+          [run.id, run.paid_by ?? null, run.paid_at ?? null, linesJson]
+        );
       }
     } else {
       await client.query(

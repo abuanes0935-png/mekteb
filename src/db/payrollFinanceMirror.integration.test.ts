@@ -153,6 +153,11 @@ test('payroll run and aggregate ledger mirror commit or roll back together', { s
       ...approvedRun, status: 'paid', paid_by: 'finance',
       paid_at: '2027-03-02T10:00:00.000Z',
       lines: [{ ...approvedRun.lines[0]!, paid: true, paid_at: '2027-03-02T10:00:00.000Z' }],
+    }, {
+      ...ledger, id: 'integration-ledger-approved', amount_etb: 500,
+      reference: 'PAYROLL:integration-run-approved',
+      occurred_at: '2027-03-02T10:00:00.000Z',
+      created_at: '2027-03-02T10:00:00.000Z',
     });
     await client.query('COMMIT');
     const paidApproved = await client.query(

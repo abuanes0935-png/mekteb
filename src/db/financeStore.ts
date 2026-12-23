@@ -115,7 +115,7 @@ export async function upsertSqlAdjustment(adj: PayrollAdjustment): Promise<void>
 
 export async function upsertSqlPayrollRun(run: PayrollRun): Promise<void> {
   if (typeof run.id !== 'string' || !run.id.trim() || run.id.trim() !== run.id || run.id.length > 256 ||
-      typeof run.month !== 'string' || !/^\\d{4}-(0[1-9]|1[0-2])$/.test(run.month)) {
+      typeof run.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(run.month)) {
     throw new Error('Payroll run identity is invalid.');
   }
   try {

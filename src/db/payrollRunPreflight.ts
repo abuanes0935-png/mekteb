@@ -220,3 +220,138 @@ export function inspectPayrollPayeeIdentitySnapshot(input: {
     result.duplicatePayeesWithinRuns === 0 && result.missingAccountReferences === 0;
   return result;
 }
+
+/**
+ * Full cross-domain identity parity gate for a future SQL-authoritative payroll
+ * settlement. IDs are compared exactly; no mutable personal attributes are
+ * accepted as aliases. Counts only are returned to keep the report aggregate.
+ */
+export interface PayrollCommissionIdentityPreflightResult {
+  payrollRuns: number;
+  payrollLines: number;
+  commissionEarnings: number;
+  employmentRecords: number;
+  invalidCanonicalAccountIds: number;
+  duplicateCanonicalAccountIds: number;
+  malformedPayrollRuns: number;
+  malformedPayrollLines: number;
+  malformedCommissionEarnings: number;
+  malformedEmploymentRecords: number;
+  duplicateEmploymentRecords: number;
+  duplicatePayrollPayeesWithinRuns: number;
+  missingPayrollAccountReferences: number;
+  missingCommissionAccountReferences: number;
+  missingEmploymentAccountReferences: number;
+  payrollPayeesWithoutEmployment: number;
+  commissionEmployeesWithoutEmployment: number;
+  safeToApply: boolean;
+}
+
+export function inspectPayrollCommissionIdentitySnapshot(input: {
+  payrollRuns: readonly unknown[];
+  commissionEarnings: readonly unknown[];
+  employmentRecords: readonly unknown[];
+  canonicalAccountIds: readonly unknown[];
+}): PayrollCommissionIdentityPreflightResult {
+  const result: PayrollCommissionIdentityPreflightResult = {
+    payrollRuns: input.payrollRuns.length,
+    payrollLines: 0,
+    commissionEarnings: input.commissionEarnings.length,
+    employmentRecords: input.employmentRecords.length,
+    invalidCanonicalAccountIds: 0,
+    duplicateCanonicalAccountIds: 0,
+    malformedPayrollRuns: 0,
+    malformedPayrollLines: 0,
+    malformedCommissionEarnings: 0,
+    malformedEmploymentRecords: 0,
+    duplicateEmploymentRecords: 0,
+    duplicatePayrollPayeesWithinRuns: 0,
+    missingPayrollAccountReferences: 0,
+    missingCommissionAccountReferences: 0,
+    missingEmploymentAccountReferences: 0,
+    payrollPayeesWithoutEmployment: 0,
+    commissionEmployeesWithoutEmployment: 0,
+    safeToApply: false,
+  };
+
+  const canonicalCounts = new Map<string, number>();
+  for (const id of input.canonicalAccountIds) {
+    if (typeof id !== 'string' || !id.trim() || id.trim() !== id || id.length > 256) {
+      result.invalidCanonicalAccountIds++;
+      continue;
+    }
+    canonicalCounts.set(id, (canonicalCounts.get(id) ?? 0) + 1);
+  }
+  const canonicalIds = new Set<string>();
+  for (const [id, count] of canonicalCounts) {
+    if (count === 1) canonicalIds.add(id);
+    else result.duplicateCanonicalAccountIds += count;
+  }
+
+  const employmentCounts = new Map<string, number>();
+  for (const record of input.employmentRecords) {
+    if (!isRecord(record) || typeof record.employee_id !== 'string' ||
+        !record.employee_id.trim() || record.employee_id.trim() !== record.employee_id ||
+        record.employee_id.length > 256) {
+      result.malformedEmploymentRecords++;
+      continue;
+    }
+    employmentCounts.set(record.employee_id, (employmentCounts.get(record.employee_id) ?? 0) + 1);
+  }
+  const employedIds = new Set<string>();
+  for (const [id, count] of employmentCounts) {
+    if (count > 1) result.duplicateEmploymentRecords += count - 1;
+    else employedIds.add(id);
+    if (!canonicalIds.has(id)) result.missingEmploymentAccountReferences++;
+  }
+
+  for (const run of input.payrollRuns) {
+    if (!isRecord(run) || !Array.isArray(run.lines)) {
+      result.malformedPayrollRuns++;
+      continue;
+    }
+    const seenPayees = new Set<string>();
+    for (const line of run.lines) {
+      result.payrollLines++;
+      if (!isRecord(line) || typeof line.user_id !== 'string' ||
+          !line.user_id.trim() || line.user_id.trim() !== line.user_id ||
+          line.user_id.length > 256) {
+        result.malformedPayrollLines++;
+        continue;
+      }
+      const id = line.user_id;
+      if (seenPayees.has(id)) result.duplicatePayrollPayeesWithinRuns++;
+      else seenPayees.add(id);
+      if (!canonicalIds.has(id)) result.missingPayrollAccountReferences++;
+      if (!employedIds.has(id)) result.payrollPayeesWithoutEmployment++;
+    }
+  }
+
+  for (const earning of input.commissionEarnings) {
+    if (!isRecord(earning) || typeof earning.employee_id !== 'string' ||
+        !earning.employee_id.trim() || earning.employee_id.trim() !== earning.employee_id ||
+        earning.employee_id.length > 256) {
+      result.malformedCommissionEarnings++;
+      continue;
+    }
+    const id = earning.employee_id;
+    if (!canonicalIds.has(id)) result.missingCommissionAccountReferences++;
+    if (!employedIds.has(id)) result.commissionEmployeesWithoutEmployment++;
+  }
+
+  result.safeToApply =
+    result.invalidCanonicalAccountIds === 0 &&
+    result.duplicateCanonicalAccountIds === 0 &&
+    result.malformedPayrollRuns === 0 &&
+    result.malformedPayrollLines === 0 &&
+    result.malformedCommissionEarnings === 0 &&
+    result.malformedEmploymentRecords === 0 &&
+    result.duplicateEmploymentRecords === 0 &&
+    result.duplicatePayrollPayeesWithinRuns === 0 &&
+    result.missingPayrollAccountReferences === 0 &&
+    result.missingCommissionAccountReferences === 0 &&
+    result.missingEmploymentAccountReferences === 0 &&
+    result.payrollPayeesWithoutEmployment === 0 &&
+    result.commissionEmployeesWithoutEmployment === 0;
+  return result;
+}

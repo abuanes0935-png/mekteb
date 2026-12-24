@@ -302,7 +302,6 @@ interface FirebaseCtx {
     target: string
   ) => Promise<void>;
   syncCloudPayment: (payment: StudyExamPayment) => Promise<void>;
-  syncCloudAttempt: (attempt: StudyExamAttempt) => Promise<void>;
   syncAcademyRecord: (input: {
     recordType:
       | 'student'
@@ -828,32 +827,6 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const syncCloudAttempt = useCallback(async (attempt: StudyExamAttempt) => {
-    const user = auth.currentUser;
-    if (!user || !user.emailVerified) return;
-    const uid = sanitizeId(user.uid);
-    const attemptId = sanitizeId(attempt.id);
-    const path = `studyAttempts/${attemptId}`;
-    try {
-      await setDoc(doc(db, 'studyAttempts', attemptId), {
-        userId: uid,
-        fullName: clampStr(attempt.full_name || user.displayName || 'Student', 120) || 'Student',
-        feedback: clampStr(attempt.feedback, 1000),
-        totalQuestions: Math.max(1, Math.min(500, Math.floor(attempt.total_questions || 1))),
-        correctCount: Math.max(0, Math.min(500, Math.floor(attempt.correct_count || 0))),
-        scorePct: Math.max(0, Math.min(100, Math.floor(attempt.score_pct || 0))),
-        isFull: Boolean(attempt.is_full),
-        certificateIssued: Boolean(attempt.certificate_issued_at),
-        createdAt: serverTimestamp(),
-      });
-      setLastSyncedAt(new Date().toISOString());
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.CREATE, path);
-      }
-    }
-  }, []);
-
   const syncAcademyRecord = useCallback(
     async (input: {
       recordType:
@@ -1142,7 +1115,6 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       subscribeStaffMessages,
       logCloudStudyEvent,
       syncCloudPayment,
-      syncCloudAttempt,
       syncAcademyRecord,
       syncUstazSlotToCloud,
       syncMeetingAssignmentToCloud,
@@ -1173,7 +1145,6 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       subscribeStaffMessages,
       logCloudStudyEvent,
       syncCloudPayment,
-      syncCloudAttempt,
       syncAcademyRecord,
       syncUstazSlotToCloud,
       syncMeetingAssignmentToCloud,
